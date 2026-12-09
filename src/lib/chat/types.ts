@@ -1,0 +1,402 @@
+/**
+ * 서버와 화면이 함께 쓰는 계약. Node 전용 모듈을 import 하지 않는다(브라우저 번들에 들어간다).
+ */
+
+export type ChatTargetId = "claude" | "codex" | "agy";
+
+export const CHAT_TARGET_IDS: readonly ChatTargetId[] = ["claude", "codex", "agy"];
+
+export const CHAT_TARGET_LABEL: Record<ChatTargetId, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  agy: "Agy",
+};
+
+/**
+ * 한 번의 전송에서 고른 대상.
+ * model·effort 를 비우면 그 도구에 설정된 기본값으로 실행한다(인자를 붙이지 않는다).
+ * 값은 targets 응답의 models[].id / models[].efforts 에 있는 것만 받는다 — 없는 값은 400.
+ */
+export interface ChatTargetSelection {
+  id: ChatTargetId;
+  model?: string;
+  /** 추론 강도. 고른 모델의 efforts 에 있는 값만. */
+  effort?: string;
+}
+
+export interface ChatTargetModel {
+  id: string;
+  /** 화면에 보여 줄 짧은 이름(예: "GPT-6.1 Terra"). */
+  label: string;
+  /** 이 모델에서 고를 수 있는 추론 강도. 없거나 비면 강도를 고를 수 없다. */
+  efforts?: string[];
+  /** 강도를 비웠을 때 도구가 쓰는 값을 알면 적는다(표시용). */
+  defaultEffort?: string;
+}
+
+export interface ChatTargetInfo {
+  id: ChatTargetId;
+  label: string;
+  /** false 면 고를 수 없다. 다른 대상으로 대신 보내지 않는다. */
+  available: boolean;
+  /** available=false 인 이유. 화면에 그대로 보여준다. */
+  reason?: string;
+  /** 고를 수 있는 모델. 목록을 얻지 못하면 비어 있고, 그때는 기본값으로만 실행한다. */
+  models?: ChatTargetModel[];
+  /** 모델을 비웠을 때 도구가 쓰는 모델 id 를 알면 적는다(표시용). */
+  defaultModel?: string;
+  /** models 를 얻지 못한 이유(있으면 화면에 작게 보여 준다). */
+  modelsNote?: string;
+  /** true 면 "기본" 없이 늘 모델 하나를 골라 보낸다(비우면 defaultModel). */
+  requiresModel?: boolean;
+}
+
+/** 질문에 붙인 사진·파일. 서버가 저장하고, 각 도구에는 저장된 파일 경로로 넘긴다. */
+export interface ChatAttachment {
+  id: string;
+  kind: "image" | "file";
+  name: string;
+  mime: string;
+  size: number;
+  /** 화면에서 보여 주거나 내려받는 주소(같은 출처). */
+  url: string;
+}
+
+/** chat: 보통 대화 / meeting: 회의실(모델들이 차례로 발언한다). */
+export type ChatConversationKind = "chat" | "meeting";
+
+export interface ChatConversationSummary {
+  id: string;
+  /** 없으면 "chat" 으로 본다(옛 응답). */
+  kind?: ChatConversationKind;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  archived: boolean;
+  /** 진행 중인 실행이 하나라도 있는지. 회의가 진행 상태(다음 발언을 곧 시작)여도 true. */
+  running: boolean;
+  /** 이 대화에서 답(종합 포함)을 한 대상. 처음 참여한 순서. */
+  participants: ChatTargetId[];
+}
+
+export interface ChatTurn {
+  id: string;
+  conversationId: string;
+  /** 대화 안에서 1부터 늘어나는 순번. */
+  seq: number;
+  text: string;
+  targets: ChatTargetSelection[];
+  attachments: ChatAttachment[];
+  createdAt: string;
+}
+
+// ── 회의실 ───────────────────────────────────────────────────────────
+
+/** 회의의 한 자리. 같은 대상(모델)이 역할을 달리해 여러 자리에 앉을 수 있다. */
+export interface MeetingSeat {
+  /** 회의 안에서의 자리 id. 참석자는 "s1","s2"…, 모델 간사는 "f". */
+  id: string;
+  target: ChatTargetId;
+  model?: string;
+  effort?: string;
+  /** 발언록과 화면에 쓰는 이름. 비워 보내면 서버가 채운다("Codex", 같은 대상이 둘이면 "Codex 2"). */
+  name: string;
+  /** 맡은 역할·관점(자유 글). 없을 수 있다. */
+  role?: string;
+  /** 쉬는 자리. true 면 차례를 건너뛴다(자리와 지난 발언은 남는다). 방 안에서 "seat" 조작으로 켜고 끈다. */
+  off?: boolean;
+}
+
+/** 보낼 때의 자리. id 는 서버가 붙인다. */
+export interface MeetingSeatInput {
+  target: ChatTargetId;
+  model?: string;
+  effort?: string;
+  name?: string;
+  role?: string;
+}
+
+/**
+ * 간사.
+ * none: 없음 — 정한 바퀴를 끝까지 돈다.
+ * user: 사용자 — 바퀴가 끝날 때마다 멈추고 기다린다(발언을 보내거나 "다음 바퀴").
+ * seat: 모델 — 바퀴가 끝날 때마다 정리와 다음 쟁점을 말하고, 마지막 바퀴 뒤에 결론을 쓴다.
+ */
+export type MeetingFacilitator = { type: "none" } | { type: "user" } | { type: "seat"; seat: MeetingSeat };
+export type MeetingFacilitatorInput = { type: "none" } | { type: "user" } | { type: "seat"; seat: MeetingSeatInput };
+
+/** speak: 참석자 발언 / facilitate: 간사의 바퀴 정리 / conclude: 결론. */
+export type MeetingPart = "speak" | "facilitate" | "conclude";
+
+/**
+ * running: 진행 중(발언 중이거나 다음 발언을 곧 시작) / waiting: 사용자(간사)를 기다림 /
+ * done: 정한 바퀴를 다 돌았음 / stopped: 멈춤 / error: 발언 하나가 실패해 멈춤 /
+ * ready: 방은 열렸고 주제(과제)를 아직 받지 않았다. 발언이 없고 next 도 없다. 첫 remark 가 주제가 되며 그때 시작한다.
+ */
+export type MeetingState = "ready" | "running" | "waiting" | "done" | "stopped" | "error";
+
+/**
+ * meeting: 회의(의견을 나눈다, 바퀴를 돈다).
+ * pipeline: 단계 진행(자리 순서가 곧 단계다. 각 단계의 결과를 서버가 다음 단계 요청문에 그대로 넣는다. 간사 없음, 한 번 돈다).
+ */
+export type MeetingMode = "meeting" | "pipeline";
+
+export interface ChatMeeting {
+  /** 없으면 meeting. */
+  mode?: MeetingMode;
+  /** pipeline 에서 단계들이 함께 쓰는 작업 폴더(절대 경로). */
+  workDir?: string;
+  topic: string;
+  seats: MeetingSeat[];
+  facilitator: MeetingFacilitator;
+  /**
+   * 열린 회의(채팅처럼 쓴다): 사용자 글 한 번에 켜진 참석자가 한 번씩 답하고 사용자 차례(done)로 돌아온다.
+   * 바퀴 수를 미리 정하지 않으며 한도도 없다. rounds·round 는 "몇 번째 차례인지"일 뿐이다.
+   * 만들 때 rounds 와 facilitator 를 모두 비우면 열린 회의다(화면은 항상 그렇게 만든다).
+   */
+  open?: boolean;
+  /** 계획한 바퀴 수. "more"·발언으로 늘어날 수 있다. */
+  rounds: number;
+  /** 지금 돌고 있는(또는 마지막으로 돈) 바퀴. 1부터. */
+  round: number;
+  state: MeetingState;
+  /** 다음 차례(진행 중이면 지금 말하는 자리). done 이면 없다. */
+  next?: { round: number; seatId: string; part: MeetingPart };
+  /** stopped·error 의 사유 등 화면에 그대로 보여 줄 한 줄. */
+  note?: string;
+}
+
+/** 회의 발언인 실행에만 붙는다. */
+export interface ChatRunMeta {
+  seatId: string;
+  seatName: string;
+  role?: string;
+  round: number;
+  part: MeetingPart;
+}
+
+export const MEETING_LIMITS = {
+  minSeats: 2,
+  maxSeats: 6,
+  maxRounds: 10,
+  maxNameChars: 20,
+  maxRoleChars: 300,
+} as const;
+
+export interface CreateMeetingRequest {
+  /** 없으면 meeting. pipeline 이면 seats 가 단계 순서이고 자리마다 role(맡을 일)이 있어야 한다. rounds·facilitator 는 무시한다(1바퀴, 간사 없음). */
+  mode?: MeetingMode;
+  /**
+   * 주제. 회의실 대화의 첫 질문이 된다. pipeline 에서는 맡길 과제.
+   * 비우면 방만 연다(state "ready", turn 없음) — 방에 들어가 채팅하듯 첫 글을 보내면(remark) 그 글이 주제가 되어 시작한다.
+   */
+  topic?: string;
+  seats: MeetingSeatInput[];
+  /** 비우면 없음. */
+  facilitator?: MeetingFacilitatorInput;
+  /** 1 ~ MEETING_LIMITS.maxRounds. facilitator 와 함께 비우면 열린 회의(ChatMeeting.open)다. */
+  rounds?: number;
+  clientRequestId: string;
+  attachmentIds?: string[];
+}
+
+export interface CreateMeetingResponse {
+  conversation: ChatConversationSummary;
+  /** 주제 없이 방만 열었으면 없다. */
+  turn?: ChatTurn;
+  meeting: ChatMeeting;
+  lastEventId: number;
+}
+
+/**
+ * 회의 조작. POST /api/chat/conversations/{id}/meeting
+ * stop: 지금 발언을 중단하고 멈춘다(받은 부분 답은 남는다).
+ * resume: stopped·error 에서 멈춘 차례부터 다시.
+ * next: waiting(사용자 간사)에서 발언 없이 다음 바퀴.
+ * more: rounds(기본 1)만큼 바퀴를 더하고 이어 간다(done·waiting·stopped·error). 열린 회의·단계 진행은 합계 한도가 없다.
+ * remark: 사용자 발언. 발언록에 질문으로 남고 그 뒤 발언자들이 읽는다.
+ *   running 이면 진행은 그대로, waiting 이면 다음 바퀴 시작, stopped·error 면 이어 가기,
+ *   done 이면 rounds(기본 1)만큼 바퀴를 더해 이어 간다.
+ * conclude: seatId 자리가 결론을 쓴다(done·waiting·stopped). 간사 자리는 "f".
+ * seat: 자리를 켜고 끈다(active false = 쉼). 어느 상태에서나 되고, 지금 말하는 발언은 끝까지 간다. 다음 차례부터 건너뛴다.
+ *   켜진 자리가 하나는 남아야 한다(마지막 하나를 끄면 400). ready 에서도 된다. 응답의 meeting.seats[].off 로 확인한다.
+ */
+export type MeetingActionRequest =
+  | { action: "stop" }
+  | { action: "resume" }
+  | { action: "next" }
+  | { action: "more"; rounds?: number }
+  | { action: "remark"; text: string; clientRequestId: string; rounds?: number; attachmentIds?: string[] }
+  | { action: "conclude"; seatId: string }
+  | { action: "seat"; seatId: string; active: boolean };
+
+export interface MeetingActionResponse {
+  meeting: ChatMeeting;
+  /** remark 일 때 만들어진 질문. */
+  turn?: ChatTurn;
+  lastEventId: number;
+}
+
+export type ChatRunKind = "answer" | "synthesis";
+export type ChatRunStatus = "running" | "done" | "error" | "interrupted";
+
+/** 이 실행에 앞 대화를 어떻게 붙여 보냈는지. 화면에 사실대로 표시한다. */
+export interface ChatCarryInfo {
+  /** none: 붙인 것 없음 / verbatim: 원문 그대로 / summarized: 로컬 모델 요약 / truncated: 앞부분만 남김 */
+  mode: "none" | "verbatim" | "summarized" | "truncated";
+  /** 붙인 앞 질문 수. */
+  turns: number;
+  /** 붙인 글자 수. */
+  chars: number;
+}
+
+export interface ChatRunStep {
+  at: string;
+  text: string;
+}
+
+/**
+ * 구독 한도 사용률 한 칸. 도구가 실행 중에 알려 준 값 그대로다(Claude Code: rate_limit_event, Codex: 세션 기록의 rate_limits).
+ * 알려 주지 않는 도구(Agy)에는 없다. 같은 계정을 다른 곳에서도 쓰므로 변화량이 이 실행만의 몫은 아니다.
+ */
+export interface ChatUsageLimit {
+  /** "5h": 5시간 창, "7d": 주간 창. 그 밖의 길이는 "<분>m". */
+  window: string;
+  /** 이 실행에서 마지막으로 본 사용률(0~100). */
+  usedPct: number;
+  /** 이 실행에서 처음 본 사용률. 한 번만 봤으면 없다. */
+  startPct?: number;
+  /** 창이 초기화되는 시각(ISO). */
+  resetsAt?: string;
+}
+
+/** 도구가 실제로 알려 준 값만 채운다. 모르는 값은 비운다(0 으로 쓰지 않는다). */
+export interface ChatRunUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  /** 도구가 따로 알려 준 생각(추론) 토큰. 출력 토큰의 내역으로 오는 값이라 출력에 더하지 않는다. */
+  thinkingTokens?: number;
+  /**
+   * 도구가 알려 준 비용(달러). Claude Code 는 구독으로 써도 API 정가로 셈한 값을 준다 —
+   * limits 가 함께 있으면 실제 청구액이 아니라 정가 환산이다.
+   */
+  costUsd?: number;
+  /** true 면 costUsd 는 도구가 준 값이 아니라 서버가 토큰 수에 공개 단가를 곱해 셈한 값이다(단가를 모르는 모델은 셈하지 않는다). */
+  costEstimated?: boolean;
+  /** 입력 토큰 가운데 캐시에서 읽은 몫(도구가 알려 줄 때만). inputTokens 에 이미 들어 있다. */
+  cachedInputTokens?: number;
+  /** 구독 한도 사용률. 있으면 이 도구는 구독으로 돈 것이다. */
+  limits?: ChatUsageLimit[];
+  /** 도구가 알려 준 구독 요금제 이름(예: Codex "prolite"). */
+  plan?: string;
+  /** 첫 출력이 나온 시각. */
+  firstOutputAt?: string;
+  /** 출력 토큰 ÷ (끝난 시각 − 첫 출력 시각). 둘 중 하나라도 모르면 비운다. */
+  tokensPerSec?: number;
+}
+
+export interface ChatRun {
+  id: string;
+  conversationId: string;
+  turnId: string;
+  target: ChatTargetId;
+  /** 고른 모델. 비어 있으면 도구 기본값으로 실행한 것. */
+  model?: string;
+  effort?: string;
+  /** 도구가 응답에서 알려 준 실제 모델 이름(있을 때만). */
+  servedModel?: string;
+  kind: ChatRunKind;
+  status: ChatRunStatus;
+  /** 지금까지 받은 답. 진행 중이면 부분, 끝났으면 최종. */
+  text: string;
+  /** 진행 중 한 줄 상태(예: "웹 검색 중"). 끝나면 비운다. */
+  statusText?: string;
+  /** 접어 두는 작업 상세(도구 사용 등). 최근 것만 bounded. */
+  steps: ChatRunStep[];
+  errorText?: string;
+  carry: ChatCarryInfo;
+  usage?: ChatRunUsage;
+  /** 회의 발언이면 자리·바퀴 정보. */
+  meta?: ChatRunMeta;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+/**
+ * 순번이 붙은 기록. id 는 대화와 무관하게 단조 증가한다.
+ * 화면은 마지막으로 반영한 id 보다 큰 것만 반영한다 — 끊겨도 빠지거나 겹치지 않는 근거.
+ */
+export type ChatEvent =
+  | { id: number; at: string; type: "turn.created"; turn: ChatTurn; runs: ChatRun[] }
+  | { id: number; at: string; type: "run.started"; run: ChatRun }
+  | { id: number; at: string; type: "run.status"; runId: string; text: string; step?: boolean }
+  /** 답 뒤에 이어 붙인다. */
+  | { id: number; at: string; type: "run.delta"; runId: string; text: string }
+  /** 지금까지의 답을 통째로 바꾼다(부분 답을 통으로 받는 대상). */
+  | { id: number; at: string; type: "run.replace"; runId: string; text: string }
+  | { id: number; at: string; type: "run.finished"; run: ChatRun }
+  /** 회의 상태가 바뀌었다(바퀴·차례·멈춤·끝). */
+  | { id: number; at: string; type: "meeting.updated"; meeting: ChatMeeting };
+
+export interface ChatSnapshot {
+  conversation: ChatConversationSummary;
+  turns: ChatTurn[];
+  runs: ChatRun[];
+  /** 회의실 대화일 때만. */
+  meeting?: ChatMeeting;
+  /** 이 스냅샷에 이미 반영된 마지막 기록 id. 이후 기록은 events?after= 로 읽는다. */
+  lastEventId: number;
+}
+
+export interface ChatEventsResponse {
+  events: ChatEvent[];
+  lastEventId: number;
+  running: boolean;
+}
+
+export interface SendTurnRequest {
+  text: string;
+  targets: ChatTargetSelection[];
+  /** 같은 값으로 다시 보내면 새로 만들지 않고 처음 결과를 돌려준다(재전송 중복 방지). */
+  clientRequestId: string;
+  /** uploads 로 먼저 올린 첨부의 id. */
+  attachmentIds?: string[];
+  /**
+   * 중간 개입. true 면 고른 대상 가운데 이 대화에서 실행 중인 것을 먼저 중단(부분 답 보존)하고 이 질문을 보낸다.
+   * false·생략이면 실행 중인 대상이 있을 때 409(busyTargets)로 거절한다.
+   */
+  interrupt?: boolean;
+}
+
+export interface UploadResponse {
+  attachment: ChatAttachment;
+}
+
+export interface SendTurnResponse {
+  turn: ChatTurn;
+  runs: ChatRun[];
+  lastEventId: number;
+}
+
+export interface SynthesizeRequest {
+  target: ChatTargetSelection;
+  clientRequestId: string;
+}
+
+export const CHAT_LIMITS = {
+  /** 사용자 입력 한 건의 최대 글자 수. */
+  maxTextChars: 20_000,
+  /** 앞 대화를 원문 그대로 붙이는 한도. 넘으면 요약하거나 앞부분만 남긴다. */
+  carryVerbatimChars: 12_000,
+  /** 한 실행에 보내는 전체 프롬프트 상한. */
+  maxPromptChars: 60_000,
+  /** 실행 하나에 보관하는 작업 상세 줄 수. */
+  maxSteps: 40,
+  /** 질문 하나에 붙일 수 있는 첨부 수. */
+  maxAttachments: 5,
+  maxImageBytes: 10 * 1024 * 1024,
+  maxFileBytes: 20 * 1024 * 1024,
+} as const;
+
+export const CHAT_IMAGE_MIMES: readonly string[] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+export const CHAT_FILE_EXTENSIONS: readonly string[] = [".pdf", ".txt", ".md", ".csv", ".json", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"];

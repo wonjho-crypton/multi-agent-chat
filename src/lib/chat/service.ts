@@ -1,0 +1,666 @@
+import { randomUUID } from "node:crypto";
+import { AttachmentError, getStoredAttachment, resolveAttachmentIds, saveUpload, uploadDir, type StoredAttachment } from "./attachments.ts";
+import { prepareCarry, type CarryRun } from "./carryOver.ts";
+import {
+  appendEvent,
+  chatDb,
+  getConversation,
+  getMeetingPlan,
+  getRun,
+  getTargetSession,
+  getTurn,
+  lastEventId,
+  listConversationRows,
+  listRunningMeetingIds,
+  listRunningRuns,
+  listRuns,
+  listTurns,
+  nowIso,
+  patchRun,
+  publicRun,
+  readEventsAfter,
+  readTx,
+  rowToRun,
+  rowToTurn,
+  saveMeetingPlan,
+  saveTargetSession,
+  touchConversation,
+  tx,
+  type Row,
+  type RunRow,
+} from "./db.ts";
+import { afterStep, buildMeetingPrompt, buildPipelinePrompt, publicMeeting, seatOf, settle, type StoredMeeting, type TranscriptEntry } from "./meetingPlan.ts";
+import { agyModels, claudeModels, codexModels, runAgyModelsCommand, type ModelList } from "./models.ts";
+import {
+  catchUp,
+  cliBinPath,
+  cliEnv,
+  defaultChatCwd,
+  ensureTicker,
+  getSummarizer,
+  markPreparing,
+  notifyConversation,
+  registerTickHook,
+  spawnCli,
+  spawnCwdFor,
+  stopRun,
+  waitForConversationEvent,
+} from "./runner.ts";
+import {
+  CHAT_LIMITS,
+  CHAT_TARGET_IDS,
+  CHAT_TARGET_LABEL,
+  type ChatAttachment,
+  type ChatConversationSummary,
+  type ChatEventsResponse,
+  type ChatRun,
+  type ChatRunMeta,
+  type ChatSnapshot,
+  type ChatTargetId,
+  type ChatTargetInfo,
+  type ChatTargetSelection,
+  type ChatTurn,
+  type SendTurnResponse,
+} from "./types.ts";
+
+/**
+ * 라우트가 부르는 함수들.
+ * 오류는 ChatError(status, body) 로 던지고 라우트가 그대로 응답한다.
+ */
+
+export class ChatError extends Error {
+  status: number;
+  body: Record<string, unknown>;
+  constructor(status: number, message: string, extra: Record<string, unknown> = {}) {
+    super(message);
+    this.status = status;
+    this.body = { error: message, ...extra };
+  }
+}
+
+export function toHttpError(error: unknown): { status: number; body: Record<string, unknown> } {
+  if (error instanceof ChatError) return { status: error.status, body: error.body };
+  if (error instanceof AttachmentError) return { status: error.status, body: { error: error.message } };
+  return { status: 500, body: { error: error instanceof Error ? error.message : String(error) } };
+}
+
+const DEFAULT_TITLE = "새 대화";
+const MAX_EVENT_WAIT_SEC = 20;
+
+export function validId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 200 && !/[\r\n\0/\\]/.test(value);
+}
+
+function isTarget(value: unknown): value is ChatTargetId {
+  return typeof value === "string" && (CHAT_TARGET_IDS as readonly string[]).includes(value);
+}
+
+// ── 대상 ─────────────────────────────────────────────────────────────
+
+/** 목록 화면이 `agy models`(수 초, 네트워크)를 기다리다 칩이 늦게 뜨지 않게 하는 한도. 전송 검증은 끝까지 기다린다. */
+const AGY_MODELS_LIST_WAIT_MS = 1200;
+export const AGY_MODELS_LOADING_NOTE = "Agy 모델 목록을 불러오는 중입니다.";
+/** 실행 파일을 찾지 못한 도구에 붙는 이유. 화면에 그대로 보인다. */
+export const NOT_INSTALLED = "설치 안 됨";
+
+export async function targetInfo(id: ChatTargetId, opts: { quick?: boolean } = {}): Promise<ChatTargetInfo> {
+  const label = CHAT_TARGET_LABEL[id];
+  const bin = cliBinPath(id);
+  if (!bin) return { id, label, available: false, reason: NOT_INSTALLED };
+  let list: ModelList;
+  if (id === "claude") list = claudeModels();
+  else if (id === "codex") list = codexModels();
+  else {
+    const pending = agyModels(() => runAgyModelsCommand(bin, spawnCwdFor("agy", defaultChatCwd()), cliEnv()));
+    if (opts.quick) {
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<ModelList>((resolve) => { timer = setTimeout(() => resolve({ models: [], modelsNote: AGY_MODELS_LOADING_NOTE }), AGY_MODELS_LIST_WAIT_MS); });
+      list = await Promise.race([pending, late]);
+      clearTimeout(timer);
+    } else list = await pending;
+  }
+  return {
+    id,
+    label,
+    available: true,
+    models: list.models,
+    ...(list.defaultModel ? { defaultModel: list.defaultModel } : {}),
+    ...(list.modelsNote ? { modelsNote: list.modelsNote } : {}),
+  };
+}
+
+export async function listTargets(): Promise<ChatTargetInfo[]> {
+  return Promise.all(CHAT_TARGET_IDS.map((id) => targetInfo(id, { quick: true })));
+}
+
+// ── 대화 ─────────────────────────────────────────────────────────────
+
+export function listConversations(limit = 50): ChatConversationSummary[] {
+  const n = Number.isFinite(limit) ? Math.min(200, Math.max(1, Math.floor(limit))) : 50;
+  return listConversationRows(chatDb(), n);
+}
+
+function cleanTitle(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const one = value.replace(/\s+/g, " ").trim();
+  return one ? one.slice(0, 120) : null;
+}
+
+export function createConversation(input: { title?: unknown } = {}): ChatConversationSummary {
+  if (input.title !== undefined && input.title !== null && typeof input.title !== "string") throw new ChatError(400, "제목 형식이 올바르지 않습니다.");
+  const id = randomUUID();
+  const now = nowIso();
+  return tx((db) => {
+    db.prepare(`INSERT INTO chat_conversations (id, title, created_at, updated_at, archived) VALUES (?, ?, ?, ?, 0)`).run(id, cleanTitle(input.title) ?? DEFAULT_TITLE, now, now);
+    return getConversation(db, id)!;
+  });
+}
+
+export function updateConversation(id: string, input: { title?: unknown; archived?: unknown }): ChatConversationSummary {
+  if (input.title !== undefined && !cleanTitle(input.title)) throw new ChatError(400, "제목을 입력해 주세요.");
+  if (input.archived !== undefined && typeof input.archived !== "boolean") throw new ChatError(400, "archived 는 true/false 여야 합니다.");
+  return tx((db) => {
+    if (!getConversation(db, id)) throw new ChatError(404, "대화를 찾지 못했습니다.");
+    if (input.title !== undefined) db.prepare(`UPDATE chat_conversations SET title = ? WHERE id = ?`).run(cleanTitle(input.title)!, id);
+    if (input.archived !== undefined) db.prepare(`UPDATE chat_conversations SET archived = ? WHERE id = ?`).run(input.archived ? 1 : 0, id);
+    touchConversation(db, id);
+    return getConversation(db, id)!;
+  });
+}
+
+export async function getSnapshot(id: string): Promise<ChatSnapshot> {
+  await catchUp(id);
+  const snap = readTx((db) => {
+    const conversation = getConversation(db, id);
+    if (!conversation) return null;
+    const plan = getMeetingPlan(db, id);
+    return {
+      conversation,
+      turns: listTurns(db, id),
+      runs: listRuns(db, id).map(publicRun),
+      ...(plan ? { meeting: publicMeeting(plan) } : {}),
+      lastEventId: lastEventId(db, id),
+    };
+  });
+  if (!snap) throw new ChatError(404, "대화를 찾지 못했습니다.");
+  if (snap.conversation.running) ensureTicker();
+  return snap;
+}
+
+// ── 전송 ─────────────────────────────────────────────────────────────
+
+export function findCreatingEventId(db: ReturnType<typeof chatDb>, relatedId: string, type: string): number {
+  const row = db.prepare(`SELECT id FROM chat_events WHERE run_id = ? AND type = ? ORDER BY id LIMIT 1`).get(relatedId, type) as Row | undefined;
+  return Number(row?.id ?? 0) || 0;
+}
+
+/** 모양만 본다. 목록에 있는 값인지는 assertAvailable 이 대상 정보로 확인한다. */
+export function parseSelection(value: unknown): ChatTargetSelection {
+  const raw = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  if (!raw || !isTarget(raw.id)) throw new ChatError(400, "대상을 다시 골라 주세요.");
+  const out: ChatTargetSelection = { id: raw.id };
+  for (const key of ["model", "effort"] as const) {
+    const v = raw[key];
+    if (v === undefined || v === null || v === "") continue;
+    if (typeof v !== "string" || v.length > 200) throw new ChatError(400, `${key} 형식이 올바르지 않습니다.`, { target: raw.id });
+    out[key] = v;
+  }
+  return out;
+}
+
+/**
+ * 고른 모델·강도가 대상 정보의 목록에 있는지 확인하고, 실제로 실행할 강도를 돌려준다.
+ * agy 는 계열 id 만으로 실행할 수 없어(실측 목록에 없다) 강도를 비우면 그 계열의 defaultEffort 를 쓴다 — 화면 목록에 보이는 값이다.
+ */
+export function validateSelection(sel: ChatTargetSelection, info: ChatTargetInfo): { effort?: string } {
+  const label = info.label;
+  const models = info.models ?? [];
+  const model = sel.model ? models.find((m) => m.id === sel.model) : undefined;
+  if (sel.model && !model) {
+    const why = models.length ? "목록에 없는 모델입니다" : `모델 목록을 확인하지 못했습니다${info.modelsNote ? ` (${info.modelsNote})` : ""}`;
+    throw new ChatError(400, `${label}: ${why}.`, { target: sel.id });
+  }
+  if (sel.id === "agy") {
+    if (sel.effort && !model) throw new ChatError(400, "Agy 는 모델을 먼저 골라야 강도를 고를 수 있습니다.", { target: sel.id });
+    if (model?.efforts?.length) {
+      const effort = sel.effort ?? model.defaultEffort;
+      if (!effort || !model.efforts.includes(effort)) throw new ChatError(400, `${label}: ${model.label} 에서 고를 수 없는 강도입니다.`, { target: sel.id });
+      return { effort };
+    }
+    if (sel.effort) throw new ChatError(400, `${label}: ${model?.label ?? sel.model} 은 강도를 고를 수 없습니다.`, { target: sel.id });
+    return {};
+  }
+  if (!sel.effort) return {};
+  const base = model ?? models.find((m) => m.id === info.defaultModel);
+  const allowed = base ? base.efforts ?? [] : [...new Set(models.flatMap((m) => m.efforts ?? []))];
+  if (!allowed.includes(sel.effort)) throw new ChatError(400, `${label}: 고를 수 없는 강도입니다.`, { target: sel.id });
+  return { effort: sel.effort };
+}
+
+export function parseClientRequestId(value: unknown): string {
+  if (!validId(value)) throw new ChatError(400, "clientRequestId 가 필요합니다.");
+  return value;
+}
+
+async function assertAvailable(targets: ChatTargetSelection[]): Promise<Map<ChatTargetId, ChatTargetInfo & { effort?: string }>> {
+  const infos = new Map<ChatTargetId, ChatTargetInfo & { effort?: string }>();
+  for (const t of targets) {
+    const info = await targetInfo(t.id);
+    if (!info.available) throw new ChatError(400, `${info.label}: ${info.reason ?? "지금 쓸 수 없습니다"}`, { target: t.id });
+    infos.set(t.id, { ...info, ...validateSelection(t, info) });
+  }
+  return infos;
+}
+
+function busyTargets(db: ReturnType<typeof chatDb>, conversationId: string, targets: ChatTargetId[]): ChatTargetId[] {
+  const running = listRunningRuns(db, conversationId);
+  const busy = new Set(running.filter((r) => targets.includes(r.target)).map((r) => r.target));
+  return [...busy];
+}
+
+function hasUnseen(db: ReturnType<typeof chatDb>, conversationId: string, turnSeq: number, target: ChatTargetId, synthesis: boolean): boolean {
+  // 빠른 판단용(상태 글 "앞 대화 정리 중"). 실제 계산은 launch 에서 carryOver 가 한다.
+  const maxSeq = synthesis ? turnSeq : turnSeq - 1;
+  if (maxSeq < 1) return false;
+  const runs = listRuns(db, conversationId);
+  const seenTurns = new Set(runs.filter((r) => r.target === target).flatMap((r) => [r.turnId, ...r.carriedTurnIds]));
+  const seenRuns = new Set(runs.filter((r) => r.target === target).flatMap((r) => [r.id, ...r.carriedRunIds]));
+  const turns = listTurns(db, conversationId).filter((t) => t.seq <= maxSeq);
+  if (turns.some((t) => !seenTurns.has(t.id))) return true;
+  const turnIds = new Set(turns.map((t) => t.id));
+  return runs.some((r) => turnIds.has(r.turnId) && r.target !== target && r.status === "done" && !seenRuns.has(r.id));
+}
+
+export function insertRun(
+  db: ReturnType<typeof chatDb>,
+  input: { conversationId: string; turnId: string; turnSeq: number; selection: ChatTargetSelection; defaultModel?: string; effort?: string; kind: "answer" | "synthesis"; clientRequestId: string | null; meta?: ChatRunMeta }
+): RunRow {
+  const id = randomUUID();
+  // 고른 값만 적는다(비어 있으면 도구 기본값으로 실행한 것). 모델을 꼭 골라야 하는 도구는 실제로 보낼 모델을 적는다.
+  const model = input.selection.model ?? input.defaultModel ?? null;
+  const effort = input.effort ?? null;
+  // 회의 발언은 앞 대화를 붙이지 않고 발언록을 요청문에 직접 넣는다.
+  const statusText = !input.meta && hasUnseen(db, input.conversationId, input.turnSeq, input.selection.id, input.kind === "synthesis") ? "앞 대화 정리 중" : "시작 중";
+  db.prepare(
+    `INSERT INTO chat_runs (id, conversation_id, turn_id, target, model, effort, kind, status, text, status_text, client_request_id, started_at, meta_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'running', '', ?, ?, ?, ?)`
+  ).run(id, input.conversationId, input.turnId, input.selection.id, model, effort, input.kind, statusText, input.clientRequestId, nowIso(), input.meta ? JSON.stringify(input.meta) : null);
+  return getRun(db, id)!;
+}
+
+export function firstLineTitle(text: string, attachments: ChatAttachment[] = []): string {
+  const line = text.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? "";
+  return line.slice(0, 40) || attachments[0]?.name.slice(0, 40) || DEFAULT_TITLE;
+}
+
+export async function sendTurn(conversationId: string, body: unknown): Promise<SendTurnResponse> {
+  const raw = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+  const clientRequestId = parseClientRequestId(raw.clientRequestId);
+
+  const replay = () =>
+    readTx((db) => {
+      const row = db.prepare(`SELECT * FROM chat_turns WHERE client_request_id = ?`).get(clientRequestId) as Row | undefined;
+      if (!row) return null;
+      const turn = rowToTurn(row);
+      if (turn.conversationId !== conversationId) throw new ChatError(409, "다른 대화에서 이미 쓴 접수 번호입니다.");
+      const runs = (db.prepare(`SELECT * FROM chat_runs WHERE turn_id = ? AND kind = 'answer' ORDER BY rowid`).all(turn.id) as Row[]).map(rowToRun).map(publicRun);
+      return { turn, runs, lastEventId: findCreatingEventId(db, turn.id, "turn.created") };
+    });
+  const existing = replay();
+  if (existing) return existing;
+
+  const text = typeof raw.text === "string" ? raw.text.trim() : "";
+  if (raw.interrupt !== undefined && raw.interrupt !== null && typeof raw.interrupt !== "boolean") throw new ChatError(400, "interrupt 는 true/false 여야 합니다.");
+  const interrupt = raw.interrupt === true;
+  const attachments = readTx((db) => resolveAttachmentIds(db, raw.attachmentIds));
+  if (!text && !attachments.length) throw new ChatError(400, "보낼 내용을 입력해 주세요.");
+  if (text.length > CHAT_LIMITS.maxTextChars) throw new ChatError(400, `한 번에 ${CHAT_LIMITS.maxTextChars.toLocaleString()}자까지 보낼 수 있습니다.`);
+  if (!Array.isArray(raw.targets) || raw.targets.length === 0) throw new ChatError(400, "대상을 하나 이상 골라 주세요.");
+  const selections: ChatTargetSelection[] = [];
+  for (const entry of raw.targets) {
+    const sel = parseSelection(entry);
+    if (!selections.some((s) => s.id === sel.id)) selections.push(sel);
+  }
+  const conversation = readTx((db) => getConversation(db, conversationId));
+  if (!conversation) throw new ChatError(404, "대화를 찾지 못했습니다.");
+  if (conversation.kind === "meeting") throw new ChatError(400, "회의실에서는 발언으로 보내 주십시오.");
+  const infos = await assertAvailable(selections);
+
+  if (interrupt) {
+    // 중간 개입: 고른 대상 가운데 이 대화에서 실행 중인 것을 먼저 중단(부분 답 보존)하고, 그 기록이 남은 뒤 접수한다.
+    // 같은 접수 번호의 재전송은 위 replay 에서 이미 돌아갔으므로 두 번 멈추지 않는다.
+    const ids = new Set(selections.map((s) => s.id));
+    const running = readTx((db) => listRunningRuns(db, conversationId)).filter((r) => ids.has(r.target));
+    for (const run of running) await stopRun(run.id, { waitExit: true });
+  }
+
+  const created = tx((db) => {
+    // 가용성 확인(await) 사이에 같은 요청이 접수됐을 수 있다.
+    const again = db.prepare(`SELECT id FROM chat_turns WHERE client_request_id = ?`).get(clientRequestId) as Row | undefined;
+    if (again) return null;
+    const conversation = getConversation(db, conversationId);
+    if (!conversation) throw new ChatError(404, "대화를 찾지 못했습니다.");
+    const busy = busyTargets(db, conversationId, selections.map((s) => s.id));
+    if (busy.length) throw new ChatError(409, `실행 중인 대상이 있습니다: ${busy.map((b) => CHAT_TARGET_LABEL[b]).join(", ")}`, { busyTargets: busy });
+    const seqRow = db.prepare(`SELECT COALESCE(MAX(seq), 0) AS seq FROM chat_turns WHERE conversation_id = ?`).get(conversationId) as Row;
+    const seq = Number(seqRow.seq) + 1;
+    const turnId = randomUUID();
+    const createdAt = nowIso();
+    db.prepare(`INSERT INTO chat_turns (id, conversation_id, seq, text, targets_json, attachments_json, client_request_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      turnId, conversationId, seq, text, JSON.stringify(selections), JSON.stringify(attachments), clientRequestId, createdAt
+    );
+    const runs = selections.map((selection) => {
+      const info = infos.get(selection.id);
+      return insertRun(db, { conversationId, turnId, turnSeq: seq, selection, defaultModel: info?.requiresModel ? info.defaultModel : undefined, effort: info?.effort, kind: "answer", clientRequestId: null });
+    });
+    if (seq === 1 && (conversation.title === DEFAULT_TITLE || !conversation.title.trim())) {
+      db.prepare(`UPDATE chat_conversations SET title = ? WHERE id = ?`).run(firstLineTitle(text, attachments), conversationId);
+    }
+    const turn = getTurn(db, turnId)!;
+    const publicRuns = runs.map(publicRun);
+    // turn.created 의 run_id 칸에는 turn id 를 넣는다(재전송 때 처음 기록 id 를 찾으려는 것).
+    const eventId = appendEvent(db, conversationId, turnId, { type: "turn.created", turn, runs: publicRuns });
+    touchConversation(db, conversationId);
+    return { turn, runs: publicRuns, lastEventId: eventId };
+  });
+  if (!created) return replay()!;
+  for (const run of created.runs) markPreparing(run.id, true);
+  notifyConversation(conversationId);
+  ensureTicker();
+  for (const run of created.runs) void launch(run.id);
+  return created;
+}
+
+export async function synthesizeTurn(conversationId: string, turnId: string, body: unknown): Promise<{ run: ChatRun; lastEventId: number }> {
+  const raw = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+  const clientRequestId = parseClientRequestId(raw.clientRequestId);
+  const replay = () =>
+    readTx((db) => {
+      const row = db.prepare(`SELECT * FROM chat_runs WHERE client_request_id = ?`).get(clientRequestId) as Row | undefined;
+      if (!row) return null;
+      const run = rowToRun(row);
+      if (run.conversationId !== conversationId || run.turnId !== turnId) throw new ChatError(409, "다른 질문에서 이미 쓴 접수 번호입니다.");
+      return { run: publicRun(run), lastEventId: findCreatingEventId(db, run.id, "run.started") };
+    });
+  const existing = replay();
+  if (existing) return existing;
+
+  const selection = parseSelection(raw.target);
+  const check = readTx((db) => {
+    const turn = getTurn(db, turnId);
+    if (!turn || turn.conversationId !== conversationId) return { error: new ChatError(404, "질문을 찾지 못했습니다.") };
+    if (getMeetingPlan(db, conversationId)) return { error: new ChatError(400, "회의실에서는 결론 정리를 쓰십시오.") };
+    const done = listRuns(db, conversationId).filter((r) => r.turnId === turnId && r.kind === "answer" && r.status === "done");
+    if (done.length < 2) return { error: new ChatError(400, "끝난 답이 둘 이상일 때 종합할 수 있습니다.") };
+    return { turn };
+  });
+  if ("error" in check) throw check.error;
+  const infos = await assertAvailable([selection]);
+
+  const created = tx((db) => {
+    if (db.prepare(`SELECT id FROM chat_runs WHERE client_request_id = ?`).get(clientRequestId)) return null;
+    const busy = busyTargets(db, conversationId, [selection.id]);
+    if (busy.length) throw new ChatError(409, `실행 중인 대상이 있습니다: ${busy.map((b) => CHAT_TARGET_LABEL[b]).join(", ")}`, { busyTargets: busy });
+    const info = infos.get(selection.id);
+    const run = insertRun(db, { conversationId, turnId, turnSeq: check.turn.seq, selection, defaultModel: info?.requiresModel ? info.defaultModel : undefined, effort: info?.effort, kind: "synthesis", clientRequestId });
+    const eventId = appendEvent(db, conversationId, run.id, { type: "run.started", run: publicRun(run) });
+    touchConversation(db, conversationId);
+    return { run: publicRun(run), lastEventId: eventId };
+  });
+  if (!created) return replay()!;
+  markPreparing(created.run.id, true);
+  notifyConversation(conversationId);
+  ensureTicker();
+  void launch(created.run.id);
+  return created;
+}
+
+/** 앞 대화를 준비하고 실행을 시작한다. 전송 응답(202) 뒤에 비동기로 돈다. */
+async function launch(runId: string): Promise<void> {
+  markPreparing(runId, true);
+  let conversationId: string | null = null;
+  try {
+    const ctx = readTx((db) => {
+      const run = getRun(db, runId);
+      if (!run || run.status !== "running") return null;
+      const turn = getTurn(db, run.turnId)!;
+      const conversation = getConversation(db, run.conversationId)!;
+      const turns = listTurns(db, run.conversationId);
+      const stored = new Map<string, StoredAttachment | null>();
+      for (const t of turns) for (const a of t.attachments) if (!stored.has(a.id)) stored.set(a.id, getStoredAttachment(db, a.id));
+      return { run, turn, conversation, turns, runs: listRuns(db, run.conversationId), stored, plan: getMeetingPlan(db, run.conversationId) };
+    });
+    if (!ctx) return;
+    conversationId = ctx.run.conversationId;
+    const pathOf = (a: ChatAttachment) => {
+      const found = ctx.stored.get(a.id);
+      if (!found) throw new Error(`첨부 파일을 찾지 못했습니다: ${a.name}`);
+      return found.path;
+    };
+    // 앞 대화 붙이기에서 질문의 첨부는 "(첨부: 이름, 경로)" 한 줄씩.
+    const carryText = (t: ChatTurn) => [t.text, ...t.attachments.map((a) => `(첨부: ${a.name}, ${pathOf(a)})`)].filter(Boolean).join("\n");
+    const carryRuns: CarryRun[] = ctx.runs.map((r) => ({
+      id: r.id, turnId: r.turnId, target: r.target, kind: r.kind, status: r.status, text: r.text, startedAt: r.startedAt, carriedTurnIds: r.carriedTurnIds, carriedRunIds: r.carriedRunIds,
+      delivered: r.pid !== null,
+    }));
+    // 이번 질문의 첨부: codex 의 이미지는 --image 로, 그 외는 프롬프트 끝에 "첨부 파일: <절대경로>" 줄.
+    const imagesAsArgs = ctx.run.target === "codex";
+    const images = imagesAsArgs && !ctx.run.meta ? ctx.turn.attachments.filter((a) => a.kind === "image").map(pathOf) : [];
+    const lines = ctx.turn.attachments.filter((a) => !(imagesAsArgs && a.kind === "image")).map((a) => `첨부 파일: ${pathOf(a)}`);
+    const userText = [ctx.turn.text, lines.join("\n")].filter(Boolean).join("\n\n");
+    // 회의 발언: 앞 대화를 붙이는 대신 주제·참석자·발언록을 요청문에 직접 넣고, 매번 새 세션으로 보낸다.
+    const meeting = ctx.run.meta && ctx.plan ? { meta: ctx.run.meta, plan: ctx.plan } : null;
+    let carry: { prompt: string; carry: ChatRun["carry"]; carriedTurnIds: string[]; carriedRunIds: string[] };
+    if (meeting) {
+      const seat = seatOf(meeting.plan, meeting.meta.seatId);
+      if (!seat) throw new Error("회의 자리를 찾지 못했습니다.");
+      const attachLines = (t: ChatTurn) => t.attachments.map((a) => `첨부 파일: ${pathOf(a)}`).join("\n");
+      const first = ctx.turns[0];
+      const transcript: TranscriptEntry[] = [];
+      for (const t of ctx.turns) {
+        if (t.id !== first.id) transcript.push({ kind: "user", text: [t.text, attachLines(t)].filter(Boolean).join("\n") });
+        for (const r of ctx.runs) {
+          if (r.turnId !== t.id || r.id === runId || r.status !== "done" || !r.meta || !r.text.trim()) continue;
+          transcript.push({ kind: "speech", name: r.meta.seatName, round: r.meta.round, part: r.meta.part, text: r.text });
+        }
+      }
+      const built = (meeting.plan.mode === "pipeline" ? buildPipelinePrompt : buildMeetingPrompt)({
+        plan: meeting.plan,
+        seat,
+        step: { seatId: meeting.meta.seatId, part: meeting.meta.part, round: meeting.meta.round },
+        transcript,
+        topicExtra: attachLines(first),
+      });
+      carry = { prompt: built.prompt, carry: built.carry, carriedTurnIds: [], carriedRunIds: [] };
+    } else {
+      carry = await prepareCarry({
+        turns: ctx.turns.map((t) => ({ id: t.id, seq: t.seq, text: carryText(t) })),
+        runs: carryRuns,
+        target: ctx.run.target,
+        currentTurnId: ctx.turn.id,
+        synthesis: ctx.run.kind === "synthesis",
+        excludeRunId: runId,
+        userText,
+        summarizer: getSummarizer(),
+      });
+    }
+    const hasAttachments = ctx.turns.some((t) => t.attachments.length > 0);
+    const carryPatch = { carry: carry.carry, carriedTurnIds: carry.carriedTurnIds, carriedRunIds: carry.carriedRunIds };
+
+    tx((db) => {
+      const cur = getRun(db, runId);
+      if (!cur || cur.status !== "running") return;
+      const session = getTargetSession(db, cur.conversationId, cur.target);
+      const cwd = session?.cwd || defaultChatCwd();
+      if (!session?.cwd) saveTargetSession(db, cur.conversationId, cur.target, { cwd });
+      const resume = cur.meta ? null : session?.sessionId ?? null;
+      // spawn 은 동기다 — 트랜잭션 안에서 pid 를 바로 기록해, 중간에 죽어도 pid 없는 실행 중 프로세스가 남지 않게 한다.
+      const pid = spawnCli({
+        runId,
+        target: cur.target,
+        prompt: carry.prompt,
+        cwd,
+        resumeSessionId: resume,
+        options: {
+          ...(cur.model ? { model: cur.model } : {}),
+          ...(cur.effort ? { effort: cur.effort } : {}),
+          ...(images.length ? { images } : {}),
+          ...(hasAttachments && cur.target !== "codex" ? { addDirs: [uploadDir()] } : {}),
+        },
+      });
+      patchRun(db, runId, { ...carryPatch, pid, cwd, sessionId: resume, outOffset: 0, statusText: "응답 기다리는 중" });
+      appendEvent(db, cur.conversationId, runId, { type: "run.started", run: publicRun(getRun(db, runId)!) });
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    tx((db) => {
+      const cur = getRun(db, runId);
+      if (!cur || cur.status !== "running") return;
+      conversationId = cur.conversationId;
+      patchRun(db, runId, { status: "error", statusText: null, errorText: message, finishedAt: nowIso() });
+      appendEvent(db, cur.conversationId, runId, { type: "run.finished", run: publicRun(getRun(db, runId)!) });
+      touchConversation(db, cur.conversationId);
+    });
+  } finally {
+    markPreparing(runId, false);
+    if (conversationId) notifyConversation(conversationId);
+    ensureTicker();
+  }
+}
+
+// ── 회의 진행 ─────────────────────────────────────────────────────────
+
+/** 회의 상태를 저장하고 화면에 알린다(트랜잭션 안). */
+export function writeMeeting(db: ReturnType<typeof chatDb>, conversationId: string, plan: StoredMeeting): number {
+  saveMeetingPlan(db, conversationId, plan);
+  const eventId = appendEvent(db, conversationId, null, { type: "meeting.updated", meeting: publicMeeting(plan) });
+  touchConversation(db, conversationId);
+  return eventId;
+}
+
+/**
+ * 진행 상태인 회의에서, 끝난 발언을 반영하고 다음 발언을 시작한다. 발언 중이면 아무것도 하지 않는다.
+ * 진행 타이머와 회의 조작(시작·다음 바퀴·이어서)이 부른다. 여러 번 불러도 발언이 겹치지 않는다(트랜잭션 안에서 확인).
+ */
+export function advanceMeeting(conversationId: string): void {
+  let changed = false;
+  const started = tx((db) => {
+    let plan = getMeetingPlan(db, conversationId);
+    if (!plan || plan.state !== "running") return null;
+    if (listRunningRuns(db, conversationId).length) return null;
+    if (plan.pending) {
+      const last = getRun(db, plan.pending.runId);
+      const step = plan.pending.step;
+      if (last?.status === "done" && last.text.trim()) {
+        plan = afterStep(plan, step);
+      } else {
+        // 실패·중단: 차례를 넘기지 않고 멈춘다. "이어서"는 같은 자리부터 다시 한다.
+        const who = last?.meta?.seatName ?? "발언";
+        const failed = last?.status !== "interrupted";
+        const next: StoredMeeting = { ...plan, state: failed ? "error" : "stopped", note: failed ? `${who}: ${last?.errorText || "답을 받지 못했습니다."}` : `${who} ${plan.mode === "pipeline" ? "단계" : "발언"}에서 멈췄습니다.` };
+        delete next.pending;
+        writeMeeting(db, conversationId, next);
+        changed = true;
+        return null;
+      }
+    }
+    const settled = settle(plan);
+    plan = settled.plan;
+    if (!settled.step) {
+      delete plan.note;
+      writeMeeting(db, conversationId, plan);
+      changed = true;
+      return null;
+    }
+    const seat = seatOf(plan, settled.step.seatId);
+    if (!seat) {
+      writeMeeting(db, conversationId, { ...plan, state: "error", note: "회의 자리를 찾지 못했습니다." });
+      changed = true;
+      return null;
+    }
+    const turns = listTurns(db, conversationId);
+    const turn = turns[turns.length - 1];
+    if (!turn) return null;
+    const meta: ChatRunMeta = { seatId: seat.id, seatName: seat.name, ...(seat.role ? { role: seat.role } : {}), round: settled.step.round, part: settled.step.part };
+    const run = insertRun(db, {
+      conversationId,
+      turnId: turn.id,
+      turnSeq: turn.seq,
+      selection: { id: seat.target, ...(seat.model ? { model: seat.model } : {}) },
+      effort: seat.effort,
+      kind: "answer",
+      clientRequestId: null,
+      meta,
+    });
+    const next: StoredMeeting = { ...plan, pending: { runId: run.id, step: settled.step } };
+    delete next.note;
+    appendEvent(db, conversationId, run.id, { type: "run.started", run: publicRun(run) });
+    writeMeeting(db, conversationId, next);
+    changed = true;
+    return run;
+  });
+  if (started) {
+    markPreparing(started.id, true);
+    void launch(started.id);
+  }
+  if (changed) notifyConversation(conversationId);
+  ensureTicker();
+}
+
+/** 진행 타이머에서: 진행 상태인 회의를 모두 살핀다. */
+export function advanceMeetings(): void {
+  for (const id of readTx((db) => listRunningMeetingIds(db))) {
+    try {
+      advanceMeeting(id);
+    } catch (error) {
+      console.error("[chat] 회의 진행 실패", id, error);
+    }
+  }
+}
+
+registerTickHook("meeting", advanceMeetings);
+
+// ── 기록 읽기·중단 ────────────────────────────────────────────────────
+
+export async function readEvents(conversationId: string, afterRaw: unknown, waitRaw: unknown, signal?: AbortSignal): Promise<ChatEventsResponse> {
+  const after = afterRaw === null || afterRaw === undefined || afterRaw === "" ? 0 : Number(afterRaw);
+  if (!Number.isSafeInteger(after) || after < 0) throw new ChatError(400, "after 값이 올바르지 않습니다.");
+  const waitNum = waitRaw === null || waitRaw === undefined || waitRaw === "" ? 0 : Number(waitRaw);
+  if (!Number.isFinite(waitNum) || waitNum < 0) throw new ChatError(400, "wait 값이 올바르지 않습니다.");
+  const waitMs = Math.min(MAX_EVENT_WAIT_SEC, waitNum) * 1000;
+
+  const read = () =>
+    readTx((db) => {
+      if (!getConversation(db, conversationId)) return null;
+      return { events: readEventsAfter(db, conversationId, after), running: listRunningRuns(db, conversationId).length > 0 || getMeetingPlan(db, conversationId)?.state === "running" };
+    });
+  await catchUp(conversationId);
+  let result = read();
+  if (!result) throw new ChatError(404, "대화를 찾지 못했습니다.");
+  if (!result.events.length && waitMs > 0 && result.running && !signal?.aborted) {
+    ensureTicker();
+    await waitForConversationEvent(conversationId, waitMs, signal);
+    result = read() ?? result;
+  }
+  if (result.running) ensureTicker();
+  const last = result.events.length ? result.events[result.events.length - 1].id : after;
+  return { events: result.events, lastEventId: last, running: result.running };
+}
+
+export async function stopChatRun(runId: string): Promise<{ run: ChatRun }> {
+  const run = await stopRun(runId);
+  if (!run) throw new ChatError(404, "실행을 찾지 못했습니다.");
+  return { run: publicRun(run) };
+}
+
+// ── 첨부 ─────────────────────────────────────────────────────────────
+
+export function uploadAttachment(input: { name: string; mime: string; bytes: Uint8Array }): { attachment: ChatAttachment } {
+  return { attachment: tx((db) => saveUpload(db, input)) };
+}
+
+export function readAttachment(id: string): StoredAttachment {
+  const found = readTx((db) => getStoredAttachment(db, id));
+  if (!found) throw new ChatError(404, "첨부를 찾지 못했습니다.");
+  return found;
+}

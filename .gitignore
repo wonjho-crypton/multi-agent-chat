@@ -1,0 +1,13 @@
+/node_modules
+/.next/
+/out/
+/build
+/coverage
+.DS_Store
+*.pem
+*.key
+npm-debug.log*
+.env*
+*.tsbuildinfo
+next-env.d.ts
+__pycache__/

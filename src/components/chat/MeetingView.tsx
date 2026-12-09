@@ -1,0 +1,804 @@
+"use client";
+
+import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Check, ChevronRight, Flag, Folder, Loader2, Play, Repeat, SendHorizontal, Square, User, X } from "lucide-react";
+import {
+  CHAT_LIMITS,
+  CHAT_TARGET_LABEL,
+  type ChatMeeting,
+  type ChatRun,
+  type ChatTargetId,
+  type ChatTargetInfo,
+  type MeetingActionRequest,
+  type MeetingState,
+} from "@/lib/chat/types";
+import {
+  isMeetingReady,
+  isOpenMeeting,
+  isPipelineMeeting,
+  meetingConcludeSeats,
+  meetingFacilitatorLabel,
+  meetingStatusText,
+  pipelineStatusText,
+  shortWorkDir,
+  type MeetingCost,
+  type MeetingCostLimit,
+  type MeetingCostTarget,
+  type MeetingCostTight,
+  type MeetingTranscriptItem,
+  type SeatUsage,
+} from "@/lib/chat/clientState";
+import { RoundStepper } from "./MeetingSetup";
+import { RunPanel } from "./RunPanel";
+import { SOFT_ACCENT_BORDER } from "./TargetPicker";
+import { UserBubble } from "./TurnView";
+import { AGENT_STATE_LABEL, AgentAvatar, ICON_BUTTON, TARGET_SHORT_LABEL, TargetLogo, formatTokens, runAgentState } from "./agentVisual";
+
+const LINE_PX = 20;
+const MAX_LINES = 6;
+/** 바퀴를 정해 둔 옛 회의가 끝났을 때 한 번에 더 돌릴 수 있는 바퀴. */
+const MAX_EXTRA_ROUNDS = 3;
+
+const MEETING_STATE_COLOR: Record<MeetingState, string> = {
+  ready: "var(--chat-text-muted)",
+  running: "var(--chat-accent)",
+  waiting: "var(--chat-accent)",
+  done: "var(--chat-ok)",
+  stopped: "var(--chat-idle)",
+  error: "var(--chat-warn)",
+};
+
+/**
+ * 머리줄의 회의 상태 한 줄. 열린 회의: 지금 답하는 자리와 순서("Codex 답하는 중 · 2/3") 또는 "내 차례".
+ * 바퀴를 정해 둔 옛 회의: 바퀴 · 지금 차례 · 간사. 단계 진행은 단계 · 지금 하는 일(간사 없음). 주제를 받기 전에는 "주제를 기다리는 중".
+ */
+export function MeetingStatusLine({ meeting }: { meeting: ChatMeeting }) {
+  const text = isPipelineMeeting(meeting) ? pipelineStatusText(meeting) : [meetingStatusText(meeting), meetingFacilitatorLabel(meeting)].filter(Boolean).join(" · ");
+  // 열린 회의의 done 은 끝이 아니라 내 차례다 — 기다림과 같은 색.
+  const color = isOpenMeeting(meeting) && meeting.state === "done" ? MEETING_STATE_COLOR.waiting : MEETING_STATE_COLOR[meeting.state];
+  return (
+    <p role="status" className="flex min-w-0 items-center gap-1 text-[10px] leading-4" title={text}>
+      <span
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${meeting.state === "running" ? "motion-safe:animate-pulse" : ""}`}
+        style={{ background: color }}
+        aria-hidden="true"
+      />
+      <span className="min-w-0 truncate" style={{ color: "var(--chat-text-secondary)" }}>{text}</span>
+    </p>
+  );
+}
+
+/** 자리 머리 위의 토큰 숫자. 값이 바뀌면(발언이 끝나 사용량이 더해지면) 한 번 깜빡인다 — 처음 그릴 때는 가만히 둔다. */
+function SeatTokens({ usage }: { usage: SeatUsage | undefined }) {
+  const output = formatTokens(usage?.outputTokens);
+  const thinking = formatTokens(usage?.thinkingTokens);
+  const [first] = useState(output);
+  if (!output) return null;
+  return (
+    // key 로 다시 그려 깜빡임을 처음부터 돌린다. 말하는 동안 숫자를 지어 올리지 않는다.
+    // 좁은 화면은 두 줄(자리 폭이 3rem 까지 줄어든다), 넓은 화면은 "2.8k tok · 생각 2.6k" 한 줄 — 발언록 자리를 덜 차지하게.
+    <span key={output} className={`flex flex-col items-center leading-none sm:flex-row sm:items-baseline sm:gap-1 ${output !== first ? "motion-safe:animate-[pulse_700ms_ease-out_1]" : ""}`} aria-hidden="true">
+      <span className="whitespace-nowrap text-[11px] font-semibold tabular-nums" style={{ color: "var(--chat-text)" }}>
+        {output}
+        <span className="pl-0.5 text-[9px] font-normal" style={{ color: "var(--chat-text-muted)" }}>tok</span>
+      </span>
+      {thinking && <span className="whitespace-nowrap pt-1 text-[9px] tabular-nums sm:pt-0 sm:before:pr-1 sm:before:content-['·']" style={{ color: "var(--chat-text-muted)" }}>생각 {thinking}</span>}
+    </span>
+  );
+}
+
+function usageBreakdown(usage: SeatUsage | undefined): string | null {
+  const parts = [
+    typeof usage?.inputTokens === "number" ? `입력 ${usage.inputTokens.toLocaleString("ko-KR")}` : null,
+    typeof usage?.outputTokens === "number" ? `출력 ${usage.outputTokens.toLocaleString("ko-KR")}` : null,
+    typeof usage?.thinkingTokens === "number" ? `생각 ${usage.thinkingTokens.toLocaleString("ko-KR")}` : null,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+/* ---------- 회의 비용 ---------- */
+
+/** 달러. 1센트보다 작은 값은 넷째 자리까지 보인다. 모르는 값은 null(0 으로 채우지 않는다). */
+function formatUsd(value: number | undefined): string | null {
+  if (value === undefined || !Number.isFinite(value) || value < 0) return null;
+  return `$${value.toFixed(value > 0 && value < 0.01 ? 4 : 2)}`;
+}
+
+function formatPct(value: number): string {
+  return `${Math.round(value)}%`;
+}
+
+/** "7d" → "주간", "5h" → "5시간", 그 밖("<분>m")은 길이 그대로. */
+function limitWindowLabel(windowId: string): string {
+  if (windowId === "7d") return "주간";
+  if (windowId === "5h") return "5시간";
+  const minutes = /^(\d+)m$/.exec(windowId);
+  if (!minutes) return windowId;
+  const length = Number(minutes[1]);
+  if (length > 0 && length % 1440 === 0) return `${length / 1440}일`;
+  if (length > 0 && length % 60 === 0) return `${length / 60}시간`;
+  return `${length}분`;
+}
+
+/** "주간 39% → 41%". 회의 동안 바뀌지 않았으면 "주간 41%". */
+function formatLimit(limit: MeetingCostLimit): string {
+  const from = formatPct(limit.fromPct);
+  const to = formatPct(limit.toPct);
+  return `${limitWindowLabel(limit.window)} ${from === to ? to : `${from} → ${to}`}`;
+}
+
+/** "12/14 09:00 초기화"(이 기기의 시각). 읽지 못하는 값이면 null. */
+function formatReset(iso: string | undefined): string | null {
+  const at = iso ? new Date(iso) : null;
+  if (!at || !Number.isFinite(at.getTime())) return null;
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${at.getMonth() + 1}/${at.getDate()} ${two(at.getHours())}:${two(at.getMinutes())} 초기화`;
+}
+
+function sumKnown(...values: (number | undefined)[]): number | undefined {
+  const known = values.filter((value): value is number => value !== undefined);
+  return known.length > 0 ? known.reduce((sum, value) => sum + value, 0) : undefined;
+}
+
+/** 남은 양이 이 값(%) 이하면 경고색으로 그린다. */
+const LOW_REMAINING_PCT = 20;
+const WARN_COLOR = "var(--chat-warn)";
+
+/** 줄어든 양(%p). 10 미만은 소수 한 자리까지("2", "0.8"), 반올림해 0 이 되는 양은 "<0.1". */
+function formatPoints(value: number): string {
+  if (value >= 10) return String(Math.round(value));
+  const rounded = Math.round(value * 10) / 10;
+  return rounded > 0 ? String(rounded) : "<0.1";
+}
+
+/** 한도 정보를 알려 준 도구(게이지를 그릴 수 있는 도구). */
+type GaugeTarget = MeetingCostTarget & { tight: MeetingCostTight };
+
+/** 머리 버튼의 큰 글자: 환산 금액(일부 도구만 알면 "+"). 금액을 하나도 모르면 토큰 합(입력+출력). 둘 다 모르면 null. */
+function meetingCostHeadline(cost: MeetingCost): { usd: string | null; text: string | null } {
+  const amount = formatUsd(cost.costUsd);
+  const usd = amount ? `${amount}${cost.costPartial ? "+" : ""}` : null;
+  const tokens = formatTokens(sumKnown(cost.inputTokens, cost.outputTokens));
+  return { usd, text: usd ?? (tokens ? `${tokens} tok` : null) };
+}
+
+/** 펼침 맨 위의 한 줄: "5시간 한도 28% 남음 · 이 회의에서 −2%p · 이 속도면 약 14번 더". 한도 정보가 없으면 "한도 정보 없음". */
+function limitSentence(tight: MeetingCostTight | undefined, scope: string): string {
+  if (!tight) return "한도 정보 없음";
+  return [
+    `${limitWindowLabel(tight.window)} 한도 ${formatPct(tight.remainingPct)} 남음`,
+    tight.dropPct > 0 ? `${scope} −${formatPoints(tight.dropPct)}%p` : tight.measured ? `${scope} 변화 없음` : null,
+    tight.turnsLeft !== undefined ? `이 속도면 약 ${tight.turnsLeft.toLocaleString("ko-KR")}번 더` : null,
+  ].filter(Boolean).join(" · ");
+}
+
+/**
+ * 머리 버튼 안의 구독 잔여량 한 칸: 짧은 이름 · 막대(채운 부분 = 남은 양) · 남은 % · 이 회의에서 줄어든 양(▼, 0 이면 없음).
+ * 막대와 ▼ 는 sm 부터 보인다. compact 면 좁은 화면에서도 이름과 남은 % 를 보인다(남은 양이 가장 적은 도구 하나).
+ */
+function LimitGauge({ entry, compact }: { entry: GaugeTarget; compact: boolean }) {
+  const { tight } = entry;
+  const low = tight.remainingPct <= LOW_REMAINING_PCT;
+  return (
+    <span
+      className={`shrink-0 items-center gap-1 whitespace-nowrap ${compact ? "inline-flex max-[359px]:hidden" : "hidden sm:inline-flex"}`}
+      title={`${CHAT_TARGET_LABEL[entry.target]} · ${limitSentence(tight, "이 회의에서")}`}
+    >
+      <span style={{ color: "var(--chat-text-muted)" }}>{TARGET_SHORT_LABEL[entry.target]}</span>
+      <span className="hidden h-1 w-9 shrink-0 overflow-hidden rounded-full sm:block" style={{ background: "var(--chat-border)" }}>
+        <span
+          className="block h-full rounded-full transition-[width,background-color] duration-300"
+          style={{ width: `${Math.min(100, Math.max(0, tight.remainingPct))}%`, background: low ? WARN_COLOR : "var(--chat-text-secondary)" }}
+        />
+      </span>
+      <span className="font-semibold" style={{ color: low ? WARN_COLOR : "var(--chat-text)" }}>{formatPct(tight.remainingPct)}</span>
+      {tight.dropPct > 0 && <span className="hidden sm:inline" style={{ color: "var(--chat-text-muted)" }}>▼{formatPoints(tight.dropPct)}</span>}
+    </span>
+  );
+}
+
+const COST_DASH = "—";
+
+/** 입력·출력·생각·환산(실제 청구면 비용) 네 칸. 값이 없는 칸은 "—". */
+function CostFigures({
+  inputTokens,
+  outputTokens,
+  thinkingTokens,
+  usd,
+  usdLabel,
+}: {
+  inputTokens: number | undefined;
+  outputTokens: number | undefined;
+  thinkingTokens: number | undefined;
+  usd: string | null;
+  usdLabel: string;
+}) {
+  const cells: { label: string; value: string | null; title?: string }[] = [
+    { label: "입력", value: formatTokens(inputTokens), title: inputTokens?.toLocaleString("ko-KR") },
+    { label: "출력", value: formatTokens(outputTokens), title: outputTokens?.toLocaleString("ko-KR") },
+    { label: "생각", value: formatTokens(thinkingTokens), title: thinkingTokens?.toLocaleString("ko-KR") },
+    { label: usdLabel, value: usd },
+  ];
+  return (
+    <dl className="grid min-w-0 grid-cols-4 gap-x-2">
+      {cells.map((cell) => (
+        <div key={cell.label} className="flex min-w-0 flex-col">
+          <dt className="truncate text-[10px] leading-4" style={{ color: "var(--chat-text-muted)" }}>{cell.label}</dt>
+          <dd className="truncate text-[11px] font-semibold leading-4 tabular-nums" style={{ color: cell.value ? "var(--chat-text)" : "var(--chat-text-muted)" }} title={cell.title}>
+            {cell.value ?? COST_DASH}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/**
+ * 회의실 머리 오른쪽의 비용 버튼. 늘 보이는 것은 둘뿐이다 —
+ * 이 회의가 돈으로 얼마인지("$0.82", 일부 도구만 알면 "+", 하나도 모르면 토큰 합)와, 구독 잔여량이 얼마 남았고 이 회의에서 얼마나 줄었는지(도구별 게이지).
+ * 좁은 화면에서는 금액과 남은 양이 가장 적은 도구 하나("Claude 28%")만, 더 좁으면 금액만 남긴다. 값이 하나도 없으면(주제를 받기 전 등) 그리지 않는다.
+ * 누르면 도구별 한 줄(남은 한도 · 이 회의에서 줄어든 양 · 이 속도로 몇 번 더)과 세부가 머리 아래에 펼쳐진다 — 펼침은 가까운 position:relative 조상(머리줄) 폭 안에 놓인다.
+ */
+export function MeetingCostButton({ cost, pipeline = false }: { cost: MeetingCost; pipeline?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      buttonRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const headline = meetingCostHeadline(cost);
+  const gauges = cost.targets.filter((entry): entry is GaugeTarget => entry.tight !== undefined);
+  // 좁은 화면에 남기는 하나: 남은 양이 가장 적은 도구(같으면 앞의 것).
+  const tightest = gauges.reduce<GaugeTarget | null>((low, entry) => (!low || entry.tight.remainingPct < low.tight.remainingPct ? entry : low), null);
+  // 접근성 이름은 화면 폭과 무관하게 전체 글: "$0.82 · Claude 5시간 28% 남음 · Codex 주간 33% 남음".
+  const summary = [
+    headline.text,
+    ...gauges.map((entry) => `${TARGET_SHORT_LABEL[entry.target]} ${limitWindowLabel(entry.tight.window)} ${formatPct(entry.tight.remainingPct)} 남음`),
+  ].filter(Boolean).join(" · ");
+  if (!summary) return null;
+  const countLabel = pipeline ? "실행" : "발언";
+  const scope = pipeline ? "이 작업에서" : "이 회의에서";
+  const totalRuns = cost.targets.reduce((sum, entry) => sum + entry.runs, 0);
+
+  return (
+    // display:contents — 버튼은 머리줄에 그대로 놓이고, 바깥 누름 판정만 버튼과 펼침을 한데 묶는다.
+    <div ref={wrapRef} className="contents">
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={`회의 비용 ${summary}`}
+        title="회의 비용"
+        className="inline-flex min-h-11 min-w-11 max-w-[70%] shrink-0 items-center justify-center rounded-md border px-2 text-[10px] font-medium tabular-nums transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:text-[11px]"
+        style={{ borderColor: open ? SOFT_ACCENT_BORDER : "var(--chat-border)", color: "var(--chat-text-secondary)" }}
+      >
+        {/* 접근성 이름은 aria-label 이 맡는다(화면 폭과 무관한 전체 글). 안의 글은 눈으로 보는 요약이다. */}
+        <span className="flex min-w-0 items-center gap-2 overflow-hidden sm:gap-3">
+          {headline.text && <strong className="shrink-0 whitespace-nowrap text-xs font-semibold sm:text-[13px]" style={{ color: "var(--chat-text)" }}>{headline.text}</strong>}
+          {gauges.map((entry) => <LimitGauge key={entry.target} entry={entry} compact={entry === tightest} />)}
+        </span>
+      </button>
+      {open && (
+        <div
+          role="dialog"
+          aria-label="회의 비용"
+          className="absolute right-3 top-full z-40 mt-1 flex max-h-[min(70vh,28rem)] w-[min(22rem,calc(100%-1.5rem))] flex-col gap-3 overflow-y-auto rounded-lg border p-3 shadow-[var(--chat-shadow)] sm:right-4"
+          style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
+        >
+          {/* 맨 위: 도구마다 한 줄 — 남은 한도 · 이 회의에서 줄어든 양 · 이 속도로 몇 번 더. */}
+          <ul className="flex min-w-0 flex-col gap-1 border-b pb-3" style={{ borderColor: "var(--chat-border)" }} aria-label="남은 한도">
+            {cost.targets.map((entry) => (
+              <li
+                key={entry.target}
+                className="break-words text-[11px] leading-4 tabular-nums [overflow-wrap:anywhere]"
+                style={{ color: entry.tight && entry.tight.remainingPct <= LOW_REMAINING_PCT ? WARN_COLOR : entry.tight ? "var(--chat-text-secondary)" : "var(--chat-text-muted)" }}
+              >
+                <strong className="font-semibold" style={{ color: "var(--chat-text)" }}>{CHAT_TARGET_LABEL[entry.target]}</strong>
+                {" · "}
+                {limitSentence(entry.tight, scope)}
+              </li>
+            ))}
+          </ul>
+          <ul className="flex min-w-0 flex-col gap-3">
+            {cost.targets.map((entry) => (
+              <li key={entry.target} className="flex min-w-0 flex-col gap-1">
+                <div className="flex min-w-0 items-center gap-1 text-[11px] leading-4">
+                  <TargetLogo target={entry.target} size={14} />
+                  <strong className="min-w-0 truncate font-semibold">{CHAT_TARGET_LABEL[entry.target]}</strong>
+                  {entry.plan && <span className="min-w-0 truncate text-[10px]" style={{ color: "var(--chat-text-muted)" }}>{entry.plan}</span>}
+                  <span className="ml-auto shrink-0 whitespace-nowrap pl-1 text-[10px] tabular-nums" style={{ color: "var(--chat-text-secondary)" }}>{countLabel} {entry.runs}</span>
+                </div>
+                <CostFigures
+                  inputTokens={entry.inputTokens}
+                  outputTokens={entry.outputTokens}
+                  thinkingTokens={entry.thinkingTokens}
+                  usd={formatUsd(entry.costUsd)}
+                  usdLabel={entry.costLabel ?? "환산"}
+                />
+                <div className="flex min-w-0 gap-2 text-[10px] leading-4">
+                  <span className="shrink-0" style={{ color: "var(--chat-text-muted)" }}>한도</span>
+                  {entry.limits.length > 0 ? (
+                    <ul className="flex min-w-0 flex-col tabular-nums" style={{ color: "var(--chat-text-secondary)" }}>
+                      {entry.limits.map((limit) => (
+                        <li key={limit.window} className="break-words [overflow-wrap:anywhere]">{[formatLimit(limit), formatReset(limit.resetsAt)].filter(Boolean).join(" · ")}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <span style={{ color: "var(--chat-text-muted)" }}>{COST_DASH}</span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="flex min-w-0 flex-col gap-1 border-t pt-2" style={{ borderColor: "var(--chat-border)" }}>
+            <div className="flex min-w-0 items-center gap-1 text-[11px] leading-4">
+              <strong className="font-semibold">합계</strong>
+              <span className="ml-auto shrink-0 whitespace-nowrap text-[10px] tabular-nums" style={{ color: "var(--chat-text-secondary)" }}>{countLabel} {totalRuns}</span>
+            </div>
+            <CostFigures inputTokens={cost.inputTokens} outputTokens={cost.outputTokens} thinkingTokens={cost.thinkingTokens} usd={headline.usd} usdLabel={cost.costLabel ?? "환산"} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 단계 진행의 작업 폴더. 끝 두 토막만 보이고, 누르면 전체 경로를 복사한다. */
+function WorkDirButton({ dir }: { dir: string }) {
+  const [result, setResult] = useState<"copied" | "failed" | null>(null);
+  useEffect(() => {
+    if (!result) return;
+    const timer = setTimeout(() => setResult(null), 1500);
+    return () => clearTimeout(timer);
+  }, [result]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(dir);
+      setResult("copied");
+    } catch {
+      setResult("failed");
+    }
+  };
+  return (
+    <button
+      type="button"
+      onClick={() => void copy()}
+      title={dir}
+      aria-label={result === "copied" ? "작업 폴더 경로 복사됨" : "작업 폴더 경로 복사"}
+      className="ml-auto inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 rounded-md px-1 text-[10px] leading-4 transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-6"
+      style={{ color: "var(--chat-text-muted)" }}
+    >
+      {result === "copied" ? <Check size={10} aria-hidden="true" className="shrink-0" /> : <Folder size={10} aria-hidden="true" className="shrink-0" />}
+      <span className="shrink-0 whitespace-nowrap">작업 폴더</span>
+      <span className="min-w-0 truncate" style={{ color: "var(--chat-text-secondary)" }}>
+        {result === "copied" ? "복사됨" : result === "failed" ? "복사하지 못했습니다" : shortWorkDir(dir)}
+      </span>
+    </button>
+  );
+}
+
+/**
+ * 회의실 머리 아래의 자리 줄. 대상이 아니라 자리마다 하나씩 그린다 — 같은 대상이 두 자리에 앉아도 이름·상태·토큰이 각각 보인다.
+ * 자리마다 위에서부터 누적 출력 토큰(있으면 생각 토큰) · 로고(상태) · 이름. 아래를 맞춰 놓아 숫자가 없는 자리도 로고 줄이 나란하다.
+ * 자리 폭은 줄을 나눠 갖는다(최소 3rem) — 375px 에서 참석자 6 + 간사가 한 줄에 들어가고, 더 좁으면 줄을 바꾼다(가로로 넘치지 않는다).
+ * 이름은 두 줄까지 보인다: 한 줄로 자르면 "Codex"와 "Codex 2"가 같은 글자로 보인다(2026-12-09 375px 확인).
+ * 단계 진행: 자리가 단계 순서이고 자리 사이에 작은 화살표(장식)를 둔다. 간사는 없다. 작업 폴더가 있으면 같은 줄 오른쪽(자리가 없으면 아래 줄)에 둔다.
+ * 참석자 자리는 켜고 끄는 버튼이다(onToggleSeat 를 주면): 꺼진 자리(seat.off)는 흐리게 그리고 토큰 자리에 "쉼"을 적는다 — 줄 높이는 그대로다.
+ * 간사 자리("f")와 사용자 간사는 버튼이 아니다. 마지막 켜진 자리를 끄면 서버가 거절하고(400), 그 글은 아래 줄의 알림에 나온다.
+ */
+export function MeetingSeatStrip({
+  meeting,
+  latestBySeat,
+  usageBySeat,
+  onToggleSeat,
+  pendingSeats,
+}: {
+  meeting: ChatMeeting;
+  latestBySeat: Record<string, ChatRun>;
+  usageBySeat: Record<string, SeatUsage>;
+  /** 자리를 켜고 끈다(active: 켤지). 없으면 자리는 버튼이 아니다. */
+  onToggleSeat?: (seatId: string, active: boolean) => void;
+  /** 켜고 끄는 요청이 가는 중인 자리. 응답이 올 때까지 그 버튼만 잠근다. */
+  pendingSeats?: ReadonlySet<string>;
+}) {
+  const facilitatorSeat = meeting.facilitator.type === "seat" ? meeting.facilitator.seat : null;
+  const entries = [...meeting.seats.map((seat) => ({ seat, facilitator: false })), ...(facilitatorSeat ? [{ seat: facilitatorSeat, facilitator: true }] : [])];
+  const speakingId = meeting.state === "running" ? meeting.next?.seatId : undefined;
+  const pipeline = isPipelineMeeting(meeting);
+  const frameStyle = { borderColor: "var(--chat-border)", background: "var(--chat-surface)" };
+  // 단계 줄이 한 줄에 서는 데 필요한 폭(자리 4rem + 화살표 1.25rem). 작업 폴더까지 들어갈 자리가 없으면 폴더가 아래 줄로 내려간다 —
+  // 폴더 때문에 단계 줄이 좁아져 두 줄로 꺾이지 않게 한다(2026-12-09 375px, 4단계에서 확인).
+  // 이름을 한 줄로 둘 수 있는지: 자리가 5개 이하면 375px 에서도 "Claude Code"가 한 줄에 들어간다. 더 많으면 좁은 화면에서만 두 줄.
+  const seatCount = entries.length + (meeting.facilitator.type === "user" ? 1 : 0);
+  const nameLines = seatCount > 5 ? "line-clamp-2 h-6 sm:line-clamp-1 sm:h-3" : "line-clamp-1 h-3";
+  const stripBasis = `calc(${entries.length} * 4rem + ${Math.max(0, entries.length - 1)} * 1.25rem)`;
+  const list = (
+    <ul
+      className={pipeline ? "flex min-w-0 shrink grow flex-wrap items-end gap-y-1 sm:gap-x-1" : "flex min-w-0 flex-wrap items-end gap-y-1 border-b px-3 sm:gap-x-1 md:px-5"}
+      style={pipeline ? { flexBasis: stripBasis } : frameStyle}
+      aria-label={pipeline ? "단계와 토큰 사용량" : "참석자와 토큰 사용량"}
+    >
+      {entries.map(({ seat, facilitator }, index) => {
+        const run = latestBySeat[seat.id];
+        const state = runAgentState(run);
+        const active = run?.status === "running" || speakingId === seat.id;
+        const usage = usageBySeat[seat.id];
+        const breakdown = usageBreakdown(usage);
+        const detail = [pipeline ? `${index + 1}단계` : null, seat.name, facilitator ? "간사" : null, CHAT_TARGET_LABEL[seat.target], seat.role, !facilitator && seat.off ? "쉼" : null, AGENT_STATE_LABEL[state], breakdown].filter(Boolean).join(" · ");
+        // 참석자 자리만 켜고 끈다. 간사 자리는 버튼이 아니다.
+        const toggle = facilitator ? undefined : onToggleSeat;
+        const off = !facilitator && seat.off === true;
+        const pending = pendingSeats?.has(seat.id) ?? false;
+        const dim = off ? "opacity-40" : "";
+        // "쉼"은 토큰 숫자 한 줄보다 높지 않게 둔다(leading-none) — 자리를 꺼도 토큰이 보이는 자리 줄이 높아지지 않는다.
+        const body = (
+          <>
+            {off
+              ? <span className="text-[10px] font-semibold leading-none" style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">쉼</span>
+              : <SeatTokens usage={usage} />}
+            <AgentAvatar target={seat.target} state={state} size={24} className={`transition-opacity duration-150 ${dim}`} />
+            <span
+              className={`${nameLines} w-full min-w-0 break-words text-center text-[10px] leading-3 transition-opacity duration-150 [overflow-wrap:anywhere] ${dim} ${active ? "font-semibold" : "font-medium"}`}
+              style={{ color: active ? "var(--chat-accent)" : "var(--chat-text-secondary)" }}
+              aria-hidden="true"
+            >
+              {facilitator ? `간사 ${seat.name}` : seat.name}
+            </span>
+          </>
+        );
+        return (
+          <Fragment key={seat.id}>
+          {pipeline && index > 0 && (
+            // 앞 단계의 결과가 다음 단계로 넘어간다는 표시(장식). 아래 여백으로 로고 높이에 맞춘다.
+            <li aria-hidden="true" role="presentation" className={`flex w-2 shrink-0 justify-center sm:w-3 sm:pb-7 ${seatCount > 5 ? "pb-10" : "pb-7"}`} style={{ color: "var(--chat-text-muted)" }}>
+              <ChevronRight size={10} className="shrink-0" />
+            </li>
+          )}
+          <li
+            className="relative flex min-w-0 max-w-20 flex-[1_1_3rem] rounded-md transition-colors duration-150 sm:max-w-32"
+            style={{ background: active ? "var(--chat-accent-soft)" : "transparent" }}
+            title={detail}
+            aria-current={active ? "true" : undefined}
+          >
+            {toggle ? (
+              <button
+                type="button"
+                aria-pressed={!off}
+                aria-label={`${seat.name} ${off ? "쉼" : "켜짐"}`}
+                aria-busy={pending || undefined}
+                disabled={pending}
+                onClick={() => toggle(seat.id, off)}
+                className={`${SEAT_CELL} min-h-11 cursor-pointer transition-[background-color,opacity] duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] disabled:cursor-progress sm:min-h-0`}
+              >
+                {body}
+              </button>
+            ) : (
+              <div className={SEAT_CELL}>{body}</div>
+            )}
+            <span className="sr-only">{detail}</span>
+          </li>
+          </Fragment>
+        );
+      })}
+      {meeting.facilitator.type === "user" && (
+        <li className="flex min-w-0 max-w-20 flex-[1_1_3rem] flex-col items-center gap-1 py-1 text-center text-[10px] leading-3" style={{ color: "var(--chat-text-muted)" }}>
+          <User size={20} aria-hidden="true" />
+          <span className={`${nameLines} whitespace-nowrap`}>
+            간사 <span className="font-medium" style={{ color: "var(--chat-text-secondary)" }}>나</span>
+          </span>
+        </li>
+      )}
+    </ul>
+  );
+  if (!pipeline) return list;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 border-b px-3 md:px-5" style={frameStyle}>
+      {list}
+      {meeting.workDir && <WorkDirButton dir={meeting.workDir} />}
+    </div>
+  );
+}
+
+/**
+ * 회의 발언록. 질문(주제·내 글) 뒤에 그 질문에 붙은 발언을 시작한 순서대로 세로로 놓는다 —
+ * 보통 대화의 나란한 칸은 "같은 질문에 대한 여러 답"이라 순서가 없지만, 회의는 앞 발언을 읽고 말하므로 순서가 내용이다.
+ */
+export function MeetingTranscript({
+  items,
+  targetInfo,
+  now,
+  pipeline = false,
+}: {
+  items: MeetingTranscriptItem[];
+  targetInfo: Partial<Record<ChatTargetId, ChatTargetInfo>>;
+  now: number;
+  /** 단계 진행이면 첫 질문은 "과제", 그 뒤 질문은 "내 지시"다. */
+  pipeline?: boolean;
+}) {
+  const captions = pipeline ? { first: "과제", later: "내 지시" } : { first: "주제", later: "내 글" };
+  return (
+    <>
+      {items.map((item) => {
+        if (item.type === "turn") {
+          return <UserBubble key={item.key} turn={item.turn} caption={item.first ? captions.first : captions.later} showTargets={false} />;
+        }
+        if (item.type === "round") {
+          return (
+            <div key={item.key} role="separator" aria-label={item.label} className="flex min-w-0 items-center gap-2 text-[10px] font-semibold tabular-nums" style={{ color: "var(--chat-text-muted)" }}>
+              <span className="h-px min-w-0 flex-1" style={{ background: "var(--chat-border)" }} aria-hidden="true" />
+              {item.label}
+              <span className="h-px min-w-0 flex-1" style={{ background: "var(--chat-border)" }} aria-hidden="true" />
+            </div>
+          );
+        }
+        return <RunPanel key={item.key} run={item.run} target={targetInfo[item.run.target]} now={now} step={item.step} />;
+      })}
+    </>
+  );
+}
+
+/** 자리 한 칸의 안쪽 묶음(버튼이든 아니든 같은 모양): 토큰(또는 "쉼") · 로고 · 이름을 아래로 맞춰 쌓는다. */
+const SEAT_CELL = "flex w-full min-w-0 flex-col items-center justify-end gap-1 rounded-md py-1 sm:px-1";
+
+const BAR_BUTTON =
+  "inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-3 text-xs font-semibold transition-[filter,opacity,background-color] duration-150 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:min-h-8";
+
+function BarButton({
+  primary = false,
+  icon,
+  children,
+  ...props
+}: { primary?: boolean; icon?: ReactNode; children: ReactNode } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      {...props}
+      className={`${BAR_BUTTON} ${primary ? "hover:brightness-110" : "border hover:bg-[var(--chat-surface-muted)]"}`}
+      style={primary ? { background: "var(--chat-accent)", color: "var(--chat-bg)" } : { borderColor: "var(--chat-border)", color: "var(--chat-text-secondary)" }}
+    >
+      {icon}
+      {children}
+    </button>
+  );
+}
+
+/**
+ * 회의 조작 가운데 아래 줄의 버튼으로 보내는 것(발언은 입력칸으로, 자리 켜고 끄기는 자리 줄에서 따로 보낸다).
+ * 열린 회의의 "한 번 더"는 rounds 없이 { action: "more" } 만 보낸다.
+ */
+export type MeetingControlRequest =
+  | Exclude<MeetingActionRequest, { action: "remark" } | { action: "more" } | { action: "seat" }>
+  | { action: "more"; rounds?: number };
+
+/**
+ * 회의실의 아래 줄. 보통 대화의 입력칸 자리에 놓인다: 상태에 맞는 조작 버튼과 내 글 입력.
+ * 모델 칩은 없다 — 누가 말할지는 회의를 만들 때 정했다.
+ * 주제를 받기 전(ready): 조작 버튼 없이 입력창과 "시작"만 둔다. 보낸 첫 글이 주제(단계 진행은 과제)가 되어 시작한다.
+ * 단계 진행: 진행 중 "멈춤" / 끝남 "한 번 더"(전 단계를 한 번 더) / 멈춤·오류 "이어서". 결론 정리·다음 바퀴는 없다(서버가 받지 않는다).
+ * 열린 회의(meeting.open): 채팅처럼 돈다. 내 차례(done)에는 입력창("글 입력" · "보내기")과 "한 번 더"(글 없이 참석자끼리 한 번 더) · "정리"(결론을 쓸 자리 고르기)만 둔다.
+ *   바퀴 수 조절은 없고, 글을 보낼 때도 rounds 를 싣지 않는다. 진행 중에는 "멈춤"과 입력창(진행 중에 글 보내기)이다.
+ */
+export function MeetingBar({
+  meeting,
+  text,
+  onTextChange,
+  onRemark,
+  sending,
+  retrying,
+  busy,
+  onAction,
+  errorText,
+  onDismissError,
+  textareaRef,
+}: {
+  meeting: ChatMeeting;
+  text: string;
+  onTextChange: (value: string) => void;
+  /** 내 글 보내기. rounds 는 바퀴를 정해 둔 옛 회의가 끝났을 때 이어 돌릴 바퀴 수(열린 회의는 싣지 않는다). */
+  onRemark: (rounds?: number) => void;
+  sending: boolean;
+  /** 네트워크 실패 뒤 같은 발언을 다시 보내는 상태. */
+  retrying: boolean;
+  /** 지금 처리 중인 조작. 있으면 버튼을 잠근다. */
+  busy: MeetingActionRequest["action"] | null;
+  onAction: (request: MeetingControlRequest) => void;
+  errorText: string | null;
+  onDismissError: () => void;
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
+}) {
+  const [extra, setExtra] = useState(1);
+  const [concludeOpen, setConcludeOpen] = useState(false);
+  const concludeRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const area = textareaRef.current;
+    if (!area) return;
+    area.style.height = "auto";
+    area.style.height = `${Math.min(area.scrollHeight, LINE_PX * MAX_LINES + 16)}px`;
+  }, [text, textareaRef]);
+
+  // 방금 연 방(주제를 기다리는 중)에 들어오면 바로 적을 수 있게 입력창을 잡는다. 터치 기기는 화면 키보드가 올라와 방을 가리므로 두지 않는다.
+  const ready = isMeetingReady(meeting);
+  useEffect(() => {
+    if (!ready || !window.matchMedia("(pointer: fine)").matches) return;
+    const area = textareaRef.current;
+    if (!area) return;
+    area.focus();
+    // 채워 둔 초안이 있으면 그 끝에서 이어 적는다.
+    area.setSelectionRange(area.value.length, area.value.length);
+  }, [ready, textareaRef]);
+
+  useEffect(() => {
+    if (!concludeOpen) return;
+    concludeRef.current?.querySelector<HTMLButtonElement>("[role='menuitem']")?.focus();
+    const onPointer = (event: PointerEvent) => {
+      if (concludeRef.current && !concludeRef.current.contains(event.target as Node)) setConcludeOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setConcludeOpen(false); };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [concludeOpen]);
+
+  const state = meeting.state;
+  const pipeline = isPipelineMeeting(meeting);
+  const open = isOpenMeeting(meeting);
+  const locked = busy !== null || sending;
+  const canRemark = text.trim().length > 0 && !locked;
+  const remark = () => { if (canRemark) onRemark(open ? undefined : state === "done" ? (pipeline ? 1 : extra) : undefined); };
+  // 결론은 계약상 끝남·내 차례·멈춤에서 맡길 수 있다. 단계 진행에는 없다(마지막 단계의 결과가 결론이다).
+  const canConclude = !pipeline && (state === "done" || state === "waiting" || state === "stopped");
+  // 입력칸에 적는 것: 주제를 받기 전에는 주제(과제), 그 뒤에는 내 발언(지시). 열린 회의는 채팅처럼 "글".
+  const noun = ready ? (pipeline ? "과제" : "주제") : pipeline ? "지시" : open ? "글" : "발언";
+  const nounObject = `${noun}${noun === "발언" || noun === "글" ? "을" : "를"}`;
+  const concludeSeats = meetingConcludeSeats(meeting);
+  const facilitatorSeatId = meeting.facilitator.type === "seat" ? meeting.facilitator.seat.id : null;
+  const sendLabel = sending ? "보내는 중" : retrying ? "다시 보내기" : ready ? "시작" : open ? "보내기" : noun;
+  const sendTitle = retrying ? `같은 ${nounObject} 다시 보내기` : ready ? `${noun}로 시작` : open ? "보내기" : `${noun} 보내기`;
+
+  return (
+    <div className="border-t px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:px-5" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
+      <div className="relative mx-auto flex w-full min-w-0 max-w-[880px] flex-col gap-2">
+        {errorText && (
+          <div role="alert" className="flex min-w-0 items-start gap-1 text-xs leading-5" style={{ color: "var(--chat-text)" }}>
+            <p className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{errorText}</p>
+            <button type="button" onClick={onDismissError} className={ICON_BUTTON} style={{ color: "var(--chat-text-muted)" }} aria-label="알림 닫기">
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+        {meeting.note && (
+          <p className="break-words text-[11px] leading-4 [overflow-wrap:anywhere]" style={{ color: state === "error" ? "var(--chat-warn)" : "var(--chat-text-secondary)" }}>{meeting.note}</p>
+        )}
+        {!ready && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2" role="group" aria-label={pipeline ? "단계 진행" : "회의 진행"}>
+          {state === "running" && (
+            <BarButton onClick={() => onAction({ action: "stop" })} disabled={locked} icon={<Square size={12} aria-hidden="true" fill="currentColor" />}>
+              {busy === "stop" ? "멈추는 중" : "멈춤"}
+            </BarButton>
+          )}
+          {state === "waiting" && !pipeline && !open && (
+            <BarButton primary onClick={() => onAction({ action: "next" })} disabled={locked} icon={<Play size={12} aria-hidden="true" fill="currentColor" />}>
+              다음 바퀴
+            </BarButton>
+          )}
+          {state === "done" && pipeline && (
+            <BarButton primary onClick={() => onAction({ action: "more", rounds: 1 })} disabled={locked} icon={<Play size={12} aria-hidden="true" fill="currentColor" />}>
+              한 번 더
+            </BarButton>
+          )}
+          {(state === "done" || state === "waiting") && open && (
+            // 글 없이 참석자끼리 한 번 더 돈다. rounds 는 보내지 않는다. 내 차례의 으뜸 행동은 아래 입력창이라 으뜸색을 쓰지 않는다.
+            <BarButton onClick={() => onAction({ action: "more" })} disabled={locked} icon={<Repeat size={12} aria-hidden="true" />}>
+              한 번 더
+            </BarButton>
+          )}
+          {state === "done" && !pipeline && !open && (
+            <>
+              <RoundStepper value={extra} min={1} max={MAX_EXTRA_ROUNDS} onChange={setExtra} label="더 돌릴 바퀴" disabled={locked} />
+              <BarButton primary onClick={() => onAction({ action: "more", rounds: extra })} disabled={locked} icon={<Play size={12} aria-hidden="true" fill="currentColor" />}>
+                {extra === 1 ? "한 바퀴 더" : `${extra}바퀴 더`}
+              </BarButton>
+            </>
+          )}
+          {(state === "stopped" || state === "error") && (
+            <BarButton primary onClick={() => onAction({ action: "resume" })} disabled={locked} icon={<Play size={12} aria-hidden="true" fill="currentColor" />}>
+              이어서
+            </BarButton>
+          )}
+          {canConclude && concludeSeats.length > 0 && (
+            // display:contents — 버튼은 이 줄에 그대로 놓이고, 목록은 아래 줄 전체 폭을 기준으로 위에 뜬다(좁은 화면에서도 밖으로 나가지 않는다).
+            <div ref={concludeRef} className="contents">
+              <BarButton onClick={() => setConcludeOpen((open) => !open)} disabled={locked} aria-expanded={concludeOpen} aria-haspopup="menu" icon={<Flag size={12} aria-hidden="true" />}>
+                {open ? "정리" : "결론 정리"}
+              </BarButton>
+              {concludeOpen && (
+                <div
+                  role="menu"
+                  aria-label="결론을 쓸 자리"
+                  className="absolute bottom-full left-0 z-40 mb-1 flex max-h-[min(60vh,20rem)] w-[min(240px,100%)] flex-col overflow-y-auto rounded-lg border p-1 shadow-[var(--chat-shadow)]"
+                  style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
+                >
+                  {concludeSeats.map((seat) => {
+                    const detail = seat.id === facilitatorSeatId ? "간사" : seat.role;
+                    return (
+                      <button
+                        key={seat.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => { setConcludeOpen(false); onAction({ action: "conclude", seatId: seat.id }); }}
+                        title={[seat.name, CHAT_TARGET_LABEL[seat.target], detail].filter(Boolean).join(" · ")}
+                        className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[11px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8"
+                      >
+                        <TargetLogo target={seat.target} size={14} />
+                        <span className="min-w-0 truncate font-semibold">{seat.name}</span>
+                        {detail && <span className="min-w-0 flex-1 truncate text-[10px]" style={{ color: "var(--chat-text-muted)" }}>{detail}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+        )}
+        <div
+          className="flex w-full min-w-0 items-end gap-2 rounded-2xl border p-1 shadow-[var(--chat-shadow)] transition-shadow duration-150 focus-within:ring-1 focus-within:ring-[var(--chat-focus)]"
+          style={{ borderColor: "var(--chat-border)", background: "var(--chat-bg)" }}
+        >
+          <label className="sr-only" htmlFor="chat-meeting-remark">{ready ? noun : `내 ${noun}`}</label>
+          <textarea
+            id="chat-meeting-remark"
+            ref={textareaRef}
+            value={text}
+            rows={1}
+            maxLength={CHAT_LIMITS.maxTextChars}
+            onChange={(event) => onTextChange(event.target.value)}
+            onKeyDown={(event) => {
+              const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !touch) {
+                event.preventDefault();
+                remark();
+              }
+            }}
+            placeholder={`${noun} 입력`}
+            className="min-h-11 min-w-0 flex-1 resize-none bg-transparent px-2 py-2.5 text-[16px] leading-6 outline-none placeholder:text-[var(--chat-text-muted)] sm:min-h-9 sm:py-2 md:text-sm md:leading-5"
+            style={{ color: "var(--chat-text)", caretColor: "var(--chat-accent)" }}
+          />
+          <button
+            type="button"
+            onClick={remark}
+            disabled={!canRemark}
+            title={sendTitle}
+            aria-label={sendTitle}
+            className="inline-flex h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-xl px-3 text-xs font-semibold transition-[filter,opacity] duration-150 hover:brightness-110 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:h-9"
+            style={{ background: "var(--chat-accent)", color: "var(--chat-bg)" }}
+          >
+            {sending ? <Loader2 size={14} aria-hidden="true" className="motion-safe:animate-spin" /> : ready ? <Play size={12} aria-hidden="true" fill="currentColor" /> : <SendHorizontal size={14} aria-hidden="true" />}
+            <span className={retrying || ready ? "" : "sr-only sm:not-sr-only"}>{sendLabel}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

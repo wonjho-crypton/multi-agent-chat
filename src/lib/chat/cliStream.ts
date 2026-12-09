@@ -1,0 +1,332 @@
+import type { ChatRunUsage, ChatUsageLimit } from "./types.ts";
+import { claudeLimitsFromEvent } from "./usageLimits.ts";
+
+/**
+ * CLI 진행 출력 한 줄 → 기록. 순수 함수(파일·DB 접근 없음).
+ * 형식 근거: test/fixtures/chat/*.jsonl (2026-12-09 실제 CLI 출력).
+ * 모르는 줄·JSON 이 아닌 줄은 빈 배열을 돌려준다(죽지 않는다).
+ */
+
+export type CliTarget = "claude" | "codex" | "agy";
+
+export type StreamRecord =
+  /** 이어가기에 쓸 세션 ID. 보이는 즉시 저장한다. */
+  | { kind: "session"; sessionId: string }
+  /** 답 뒤에 이어 붙일 조각. */
+  | { kind: "delta"; text: string }
+  /** codex 의 완성된 답 한 덩어리(여러 개면 빈 줄로 이어 붙인다). */
+  | { kind: "answer"; text: string }
+  /** 진행 상태. step 이면 작업 상세에도 남긴다. */
+  | { kind: "status"; text: string; step: boolean }
+  /** 구독 한도 사용률(claude rate_limit_event). 같은 실행 안에서 여러 번 올 수 있다. */
+  | { kind: "limits"; limits: ChatUsageLimit[] }
+  /** 최종 결과 줄(claude result / agy result). */
+  | { kind: "final"; text: string | null; isError: boolean; errorText: string | null }
+  /**
+   * 사용량. mode 기본(set)은 덮어쓰기, add 는 이 실행 안에서 더하기(agy 단계별),
+   * fallback 은 더한 값이 하나도 없을 때만 쓴다(agy result — 대화 누적이라 첫 질문에서만 이 실행 값과 같다).
+   */
+  | { kind: "usage"; usage: ChatRunUsage; mode?: "set" | "add" | "fallback" }
+  /** 도구가 응답에서 알려 준 실제 모델 이름. */
+  | { kind: "model"; model: string }
+  | { kind: "error"; text: string };
+
+type Obj = Record<string, unknown>;
+
+function asObj(value: unknown): Obj | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Obj) : null;
+}
+
+function str(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function num(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function clip(text: string, max: number): string {
+  const one = text.replace(/\s+/g, " ").trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+}
+
+function cleanUsage(usage: ChatRunUsage): ChatRunUsage | null {
+  const out: ChatRunUsage = {};
+  if (usage.inputTokens !== undefined) out.inputTokens = usage.inputTokens;
+  if (usage.outputTokens !== undefined) out.outputTokens = usage.outputTokens;
+  if (usage.thinkingTokens !== undefined) out.thinkingTokens = usage.thinkingTokens;
+  if (usage.costUsd !== undefined) out.costUsd = usage.costUsd;
+  if (usage.cachedInputTokens !== undefined) out.cachedInputTokens = usage.cachedInputTokens;
+  return Object.keys(out).length ? out : null;
+}
+
+export function parseCliLine(target: CliTarget, line: string): StreamRecord[] {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{")) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return [];
+  }
+  const obj = asObj(parsed);
+  if (!obj) return [];
+  try {
+    if (target === "claude") return parseClaude(obj);
+    if (target === "codex") return parseCodex(obj);
+    return parseAgy(obj);
+  } catch {
+    return [];
+  }
+}
+
+function parseClaude(obj: Obj): StreamRecord[] {
+  const type = str(obj.type);
+  if (type === "system") {
+    if (obj.subtype === "init") {
+      const out: StreamRecord[] = [];
+      if (str(obj.session_id)) out.push({ kind: "session", sessionId: String(obj.session_id) });
+      if (str(obj.model)) out.push({ kind: "model", model: String(obj.model) });
+      return out;
+    }
+    if (obj.subtype === "status" && obj.status === "requesting") return [{ kind: "status", text: "응답 요청 중", step: false }];
+    return [];
+  }
+  if (type === "stream_event") {
+    const ev = asObj(obj.event);
+    if (!ev) return [];
+    if (ev.type === "content_block_delta") {
+      const delta = asObj(ev.delta);
+      if (delta?.type === "text_delta" && typeof delta.text === "string" && delta.text) return [{ kind: "delta", text: delta.text }];
+      return []; // thinking_delta, input_json_delta 등은 답에 넣지 않는다
+    }
+    if (ev.type === "content_block_start") {
+      const block = asObj(ev.content_block);
+      if (block?.type === "tool_use" || block?.type === "server_tool_use") {
+        const name = str(block.name) || "도구";
+        return [{ kind: "status", text: `도구: ${name}`, step: true }];
+      }
+      if (block?.type === "thinking") return [{ kind: "status", text: "생각 중", step: false }];
+      return [];
+    }
+    return [];
+  }
+  if (type === "rate_limit_event") {
+    const limits = claudeLimitsFromEvent(obj);
+    return limits.length ? [{ kind: "limits", limits }] : [];
+  }
+  if (type === "assistant") {
+    const message = asObj(obj.message);
+    const model = str(message?.model);
+    return model ? [{ kind: "model", model }] : [];
+  }
+  if (type === "result") {
+    const out: StreamRecord[] = [];
+    if (str(obj.session_id)) out.push({ kind: "session", sessionId: String(obj.session_id) });
+    const resultText = str(obj.result);
+    const isError = obj.is_error === true || (typeof obj.subtype === "string" && obj.subtype !== "success");
+    const errors = Array.isArray(obj.errors) ? obj.errors.filter((e): e is string => typeof e === "string") : [];
+    out.push({
+      kind: "final",
+      text: resultText && resultText.trim() ? resultText : null,
+      isError,
+      errorText: isError
+        ? (resultText && resultText.trim()) || errors.join("\n") || `Claude Code 종료 상태: ${String(obj.subtype ?? "error")}`
+        : null,
+    });
+    const usage = asObj(obj.usage);
+    const input = usage
+      ? (num(usage.input_tokens) ?? 0) + (num(usage.cache_creation_input_tokens) ?? 0) + (num(usage.cache_read_input_tokens) ?? 0)
+      : undefined;
+    const cleaned = cleanUsage({
+      inputTokens: usage ? input : undefined,
+      outputTokens: usage ? num(usage.output_tokens) : undefined,
+      thinkingTokens: num(asObj(usage?.output_tokens_details)?.thinking_tokens),
+      costUsd: num(obj.total_cost_usd),
+      cachedInputTokens: num(usage?.cache_read_input_tokens),
+    });
+    if (cleaned) out.push({ kind: "usage", usage: cleaned });
+    return out;
+  }
+  return [];
+}
+
+function codexItemSummary(item: Obj): string {
+  const type = str(item.type) || "item";
+  if (type === "command_execution") {
+    const cmd = str(item.command);
+    const code = num(item.exit_code);
+    return `명령 실행${cmd ? `: ${clip(cmd, 120)}` : ""}${code !== undefined ? ` (종료 ${code})` : ""}`;
+  }
+  if (type === "reasoning") {
+    const text = str(item.text);
+    return `생각${text ? `: ${clip(text, 120)}` : ""}`;
+  }
+  if (type === "file_change") {
+    const changes = Array.isArray(item.changes) ? item.changes.map(asObj).filter(Boolean) as Obj[] : [];
+    const paths = changes.map((c) => str(c.path)).filter(Boolean) as string[];
+    return `파일 변경${paths.length ? `: ${clip(paths.join(", "), 120)}` : ""}`;
+  }
+  if (type === "web_search") {
+    const q = str(item.query);
+    return `웹 검색${q ? `: ${clip(q, 120)}` : ""}`;
+  }
+  if (type === "mcp_tool_call") {
+    const server = str(item.server);
+    const tool = str(item.tool);
+    return `도구: ${[server, tool].filter(Boolean).join(".") || "MCP"}`;
+  }
+  if (type === "todo_list") {
+    const items = Array.isArray(item.items) ? item.items.length : 0;
+    return `할 일 목록 (${items}개)`;
+  }
+  if (type === "error") {
+    // 항목 단위 error 는 실행을 멈추지 않는 경고다(실측: 이어가기에서 모델을 바꾸면
+    // "This session was recorded with model …" 이 item.completed type=error 로 오고 답은 정상으로 나온다).
+    // 실행을 멈추는 오류는 최상위 error / turn.failed 로 온다.
+    const msg = str(item.message);
+    return `경고${msg ? `: ${clip(msg, 160)}` : ""}`;
+  }
+  return type;
+}
+
+function parseCodex(obj: Obj): StreamRecord[] {
+  const type = str(obj.type);
+  if (type === "thread.started" && str(obj.thread_id)) return [{ kind: "session", sessionId: String(obj.thread_id) }];
+  if (type === "turn.started") return [{ kind: "status", text: "작업 시작", step: false }];
+  if (type === "item.started" || type === "item.updated") {
+    const item = asObj(obj.item);
+    if (!item || item.type === "agent_message") return [];
+    return [{ kind: "status", text: codexItemSummary(item), step: false }];
+  }
+  if (type === "item.completed") {
+    const item = asObj(obj.item);
+    if (!item) return [];
+    if (item.type === "agent_message") {
+      const text = str(item.text);
+      return text && text.trim() ? [{ kind: "answer", text }] : [];
+    }
+    return [{ kind: "status", text: codexItemSummary(item), step: true }];
+  }
+  if (type === "turn.completed") {
+    const usage = asObj(obj.usage);
+    const cleaned = usage ? cleanUsage({ inputTokens: num(usage.input_tokens), outputTokens: num(usage.output_tokens), thinkingTokens: num(usage.reasoning_output_tokens), cachedInputTokens: num(usage.cached_input_tokens) }) : null;
+    return cleaned ? [{ kind: "usage", usage: cleaned }] : [];
+  }
+  if (type === "turn.failed") {
+    const err = asObj(obj.error);
+    return [{ kind: "error", text: str(err?.message) || "Codex 작업이 실패했습니다." }];
+  }
+  if (type === "error") {
+    return [{ kind: "error", text: str(obj.message) || "Codex 오류" }];
+  }
+  return [];
+}
+
+function parseAgy(obj: Obj): StreamRecord[] {
+  const event = str(obj.event);
+  if (event === "init") {
+    const out: StreamRecord[] = [];
+    const id = str(obj.conversation_id);
+    if (id) out.push({ kind: "session", sessionId: id });
+    const model = str(asObj(obj.init)?.model);
+    if (model) out.push({ kind: "model", model });
+    return out;
+  }
+  if (event === "step_update") {
+    const step = asObj(obj.step_update);
+    if (!step) return [];
+    const stepType = str(step.step_type) || "step";
+    const out: StreamRecord[] = [];
+    const stepUsage = asObj(step.usage);
+    if (stepUsage) {
+      const cleaned = cleanUsage({ inputTokens: num(stepUsage.input_tokens), outputTokens: num(stepUsage.output_tokens), thinkingTokens: num(stepUsage.thinking_tokens) });
+      if (cleaned) out.push({ kind: "usage", usage: cleaned, mode: "add" });
+    }
+    if (stepType === "agent_response") {
+      const text = str(step.text_delta);
+      return text ? [{ kind: "delta", text }, ...out] : out;
+    }
+    if (stepType === "user_input") return out;
+    const done = step.state === "DONE";
+    const tool = stepType === "tool" ? str(step.tool_name) : null;
+    return [{ kind: "status", text: tool ? `도구: ${tool}` : stepType, step: done }, ...out];
+  }
+  if (event === "result") {
+    const result = asObj(obj.result);
+    if (!result) return [];
+    const out: StreamRecord[] = [];
+    if (str(result.conversation_id)) out.push({ kind: "session", sessionId: String(result.conversation_id) });
+    const response = str(result.response);
+    const status = String(result.status ?? "").toUpperCase();
+    const denied = Array.isArray(result.denied_actions) && result.denied_actions.length > 0;
+    const error = str(result.error);
+    const isError = Boolean(result.error) || (status !== "" && status !== "SUCCESS") || denied;
+    out.push({
+      kind: "final",
+      text: response && response.trim() ? response : null,
+      isError,
+      errorText: !isError
+        ? null
+        : denied
+          ? "Agy 가 승인이 필요한 작업을 만나 멈췄습니다. Antigravity 에서 같은 대화를 열어 승인 여부를 정해 주세요."
+          : error || (status ? `Agy 종료 상태: ${status}` : "Agy 실행 오류"),
+    });
+    // result.usage 는 대화 누적이다(실측: 이어가기 result 의 input = 첫 질문 + 이번 질문). 이 실행만의 값일 때(num_turns 1)만 쓴다.
+    const usage = asObj(result.usage);
+    const cleaned = usage && result.num_turns === 1 ? cleanUsage({ inputTokens: num(usage.input_tokens), outputTokens: num(usage.output_tokens), thinkingTokens: num(usage.thinking_tokens) }) : null;
+    if (cleaned) out.push({ kind: "usage", usage: cleaned, mode: "fallback" });
+    return out;
+  }
+  if (event === "error") {
+    return [{ kind: "error", text: str(obj.message) || str(obj.error) || "Agy 오류" }];
+  }
+  return [];
+}
+
+export interface CliRunOptions {
+  /** 고른 모델(agy 는 계열 id). 비우면 인자를 붙이지 않는다. */
+  model?: string;
+  effort?: string;
+  /** codex 에 --image 로 넘길 이미지 절대경로. */
+  images?: string[];
+  /** claude·agy 에 --add-dir 로 더 넘길 폴더(첨부 폴더). */
+  addDirs?: string[];
+}
+
+/**
+ * 실측으로 확인한 실행 인자(2026-12-09). 프롬프트는 인자 하나로 그대로 넘긴다(셸 해석 없음).
+ * codex 는 --image 가 여러 값을 받으므로(`-i <FILE>...`) `--image=<path>` 로 주고, 위치 인자 앞에 `--` 를 둔다.
+ */
+export function buildCliCommand(
+  target: CliTarget,
+  bin: string,
+  prompt: string,
+  cwd: string,
+  resumeSessionId: string | null,
+  lastMessageFile: string,
+  options: CliRunOptions = {}
+): { cmd: string; args: string[] } {
+  const addDirs = (options.addDirs ?? []).flatMap((d) => ["--add-dir", d]);
+  if (target === "claude") {
+    const args = ["-p", prompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "auto"];
+    if (options.model) args.push("--model", options.model);
+    if (options.effort) args.push("--effort", options.effort);
+    args.push(...addDirs);
+    if (resumeSessionId) args.push("--resume", resumeSessionId);
+    return { cmd: bin, args };
+  }
+  if (target === "codex") {
+    const common = ["--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-o", lastMessageFile];
+    if (options.model) common.push("-m", options.model);
+    if (options.effort) common.push("-c", `model_reasoning_effort="${options.effort}"`);
+    for (const image of options.images ?? []) common.push(`--image=${image}`);
+    return resumeSessionId
+      ? { cmd: bin, args: ["exec", "resume", ...common, "--", resumeSessionId, prompt] }
+      : { cmd: bin, args: ["exec", ...common, "-C", cwd, "--", prompt] };
+  }
+  const args = ["-p", prompt, "--output-format", "stream-json", "--mode", "auto", "--add-dir", cwd, ...addDirs];
+  if (options.model) args.push("--model", options.effort ? `${options.model}-${options.effort}` : options.model);
+  if (resumeSessionId) args.push("--conversation", resumeSessionId);
+  return { cmd: bin, args };
+}

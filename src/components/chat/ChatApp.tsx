@@ -1,0 +1,1056 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { ChevronsLeft, List, Plus, Users, Workflow } from "lucide-react";
+import {
+  EMPTY_CHAT_STATE,
+  applyEvents,
+  applyMeetingResponse,
+  applyRunAccepted,
+  applySendResponse,
+  hasRunningRun,
+  isChatLive,
+  isMeetingReady,
+  isOpenMeeting,
+  isPipelineMeeting,
+  latestRunBySeat,
+  latestRunByTarget,
+  meetingCost,
+  meetingTranscript,
+  normalizeConversation,
+  parseStoredSelection,
+  runsOfTurn,
+  sanitizePreference,
+  seatUsageTotals,
+  stateFromMeetingCreated,
+  stateFromSnapshot,
+  toSelection,
+  type ChatClientState,
+  type StoredChatSelection,
+  type TargetPreference,
+} from "@/lib/chat/clientState";
+import {
+  CHAT_FILE_EXTENSIONS,
+  CHAT_IMAGE_MIMES,
+  CHAT_LIMITS,
+  CHAT_TARGET_IDS,
+  type ChatConversationSummary,
+  type ChatEventsResponse,
+  type ChatRun,
+  type ChatSnapshot,
+  type ChatTargetId,
+  type ChatTargetInfo,
+  type ChatTurn,
+  type CreateMeetingRequest,
+  type CreateMeetingResponse,
+  type MeetingMode,
+  type MeetingActionRequest,
+  type MeetingActionResponse,
+  type SendTurnRequest,
+  type SendTurnResponse,
+  type SynthesizeRequest,
+  type UploadResponse,
+} from "@/lib/chat/types";
+import { compressChatImageIfNeeded } from "@/lib/chat/clientFiles";
+import { AgentStrip } from "./AgentStrip";
+import { Composer, type ComposerAttachment } from "./Composer";
+import { ConversationList } from "./ConversationList";
+import { MeetingSetup, type MeetingStartRequest } from "./MeetingSetup";
+import { MeetingBar, MeetingCostButton, MeetingSeatStrip, MeetingStatusLine, MeetingTranscript, type MeetingControlRequest } from "./MeetingView";
+import { TurnView } from "./TurnView";
+import { ICON_BUTTON } from "./agentVisual";
+
+const API = "/api/chat";
+const STORAGE_KEY = "mmc:selection";
+const ASIDE_KEY = "mmc:asideCollapsed";
+const NEAR_BOTTOM_PX = 80;
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function readError(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as { error?: unknown };
+    if (typeof body.error === "string" && body.error) return body.error;
+  } catch { /* 본문 없음 */ }
+  return `요청에 실패했습니다 (${response.status})`;
+}
+
+async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(url, { signal, cache: "no-store" });
+  if (!response.ok) throw new HttpError(response.status, await readError(response));
+  return (await response.json()) as T;
+}
+
+function newId(): string {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+function readStoredSelection(): StoredChatSelection | null {
+  try { return parseStoredSelection(localStorage.getItem(STORAGE_KEY)); } catch { return null; }
+}
+
+function fileExtension(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot >= 0 ? name.slice(dot).toLowerCase() : "";
+}
+
+interface PendingSend {
+  sig: string;
+  clientRequestId: string;
+  /** 이 시도에서 이미 만든 대화. 다시 보낼 때 빈 대화를 또 만들지 않는다. */
+  conversationId: string | null;
+  conversation: ChatConversationSummary | null;
+}
+
+/**
+ * 대화 주소 바꾸기. router.replace 는 ?c=… 에서 쿼리 없는 같은 경로로 갈 때 주소가 바뀌지 않는 일이 있어 history API 를 쓴다.
+ * history API 는 Next 라우터와 연동되어 useSearchParams 가 따라온다(Next 문서의 Native History API).
+ */
+function writeChatUrl(url: string, mode: "push" | "replace") {
+  if (window.location.pathname + window.location.search === url) return;
+  if (mode === "push") window.history.pushState(null, "", url);
+  else window.history.replaceState(null, "", url);
+}
+
+function writeConversationUrl(id: string | null, mode: "push" | "replace") {
+  writeChatUrl(id ? `/?c=${encodeURIComponent(id)}` : "/", mode);
+}
+
+/** 회의 준비 화면도 주소에 둔다 — 뒤로 가기·새 대화·대화 고르기로 자연스럽게 빠져나온다. */
+const MEETING_SETUP_URL = "/?meeting=new";
+
+/** 자리 켜고 끄기 요청의 키. 자리 id 는 회의마다 같아서 대화 id 와 묶는다. */
+function seatPendingKey(conversationId: string, seatId: string): string {
+  return JSON.stringify([conversationId, seatId]);
+}
+
+export function ChatApp() {
+  const searchParams = useSearchParams();
+  const cid = searchParams.get("c");
+  const setupOpen = !cid && searchParams.get("meeting") === "new";
+  // ?meeting=new&mode=pipeline 으로 들어오면 준비 화면이 단계 진행을 고른 채로 열린다. 없으면 마지막으로 고른 방식.
+  const modeParam = searchParams.get("mode");
+  const setupMode: MeetingMode | undefined = modeParam === "pipeline" || modeParam === "meeting" ? modeParam : undefined;
+
+  const [state, setState] = useState<ChatClientState>(EMPTY_CHAT_STATE);
+  const stateRef = useRef<ChatClientState>(EMPTY_CHAT_STATE);
+  const commit = useCallback((next: ChatClientState) => {
+    stateRef.current = next;
+    setState(next);
+  }, []);
+  const genRef = useRef(0);
+  const cidRef = useRef<string | null>(cid);
+  useEffect(() => { cidRef.current = cid; }, [cid]);
+  const kickRef = useRef<((snapshot?: boolean) => void) | null>(null);
+
+  const [reconnecting, setReconnecting] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<ChatConversationSummary[]>([]);
+  const [listError, setListError] = useState<string | null>(null);
+  const [targets, setTargets] = useState<ChatTargetInfo[]>([]);
+  const [targetsError, setTargetsError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<ChatTargetId[]>([]);
+  const [prefs, setPrefs] = useState<Partial<Record<ChatTargetId, TargetPreference>>>({});
+  const [input, setInput] = useState("");
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const attachmentsRef = useRef<ComposerAttachment[]>([]);
+  useEffect(() => { attachmentsRef.current = attachments; }, [attachments]);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const pendingRef = useRef<PendingSend | null>(null);
+  // 회의실 입력창의 글은 대화마다 따로 둔다 — 방을 열 때 넘어온 초안("단계를 글로 적기"의 앞머리 글)이 그 방에만 채워진다.
+  const [remarkDrafts, setRemarkDrafts] = useState<Record<string, string>>({});
+  const remarkText = cid ? remarkDrafts[cid] ?? "" : "";
+  const setRemarkDraft = useCallback((id: string, text: string) => {
+    setRemarkDrafts((current) => {
+      if ((current[id] ?? "") === text) return current;
+      const next = { ...current };
+      if (text) next[id] = text;
+      else delete next[id];
+      return next;
+    });
+  }, []);
+  const [remarkSending, setRemarkSending] = useState(false);
+  const [remarkRetrying, setRemarkRetrying] = useState(false);
+  const remarkPendingRef = useRef<{ sig: string; clientRequestId: string } | null>(null);
+  const [meetingBusy, setMeetingBusy] = useState<MeetingActionRequest["action"] | null>(null);
+  const [meetingStarting, setMeetingStarting] = useState(false);
+  const [meetingStartError, setMeetingStartError] = useState<string | null>(null);
+  const meetingStartRef = useRef<{ sig: string; clientRequestId: string } | null>(null);
+  // 켜고 끄는 요청이 가는 중인 자리(seatPendingKey). 같은 자리를 연달아 눌러도 요청은 하나씩 간다.
+  const [seatPending, setSeatPending] = useState<ReadonlySet<string>>(() => new Set());
+  const seatPendingRef = useRef<ReadonlySet<string>>(seatPending);
+  const [synthChoice, setSynthChoice] = useState<Record<string, ChatTargetId>>({});
+  const [synthesizing, setSynthesizing] = useState(false);
+  const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(new Set());
+  const [stoppingAll, setStoppingAll] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  // 이 화면은 브라우저에서만 그린다(page.tsx) — 저장값을 첫 렌더에 바로 읽는다.
+  const [asideCollapsed, setAsideCollapsed] = useState(() => { try { return localStorage.getItem(ASIDE_KEY) === "1"; } catch { return false; } });
+  const [now, setNow] = useState(() => Date.now());
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const remarkRef = useRef<HTMLTextAreaElement>(null);
+  const stickRef = useRef(true);
+  const storedRef = useRef<StoredChatSelection | null>(null);
+  const prefsLoadedRef = useRef(false);
+
+  const setCollapsed = (value: boolean) => {
+    setAsideCollapsed(value);
+    try { localStorage.setItem(ASIDE_KEY, value ? "1" : "0"); } catch { /* 저장소 없음 */ }
+  };
+
+  /* ---------- 대화 목록 ---------- */
+  const refreshList = useCallback(async () => {
+    try {
+      const data = await getJson<{ conversations: ChatConversationSummary[] }>(`${API}/conversations?limit=50`);
+      setConversations(data.conversations.map(normalizeConversation));
+      setListError(null);
+    } catch {
+      setListError("대화 목록을 불러오지 못했습니다.");
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => void refreshList(), 0);
+    return () => clearTimeout(timer);
+  }, [refreshList]);
+
+  // 상대 시간·경과 시간 표시용 시계. 실행 중이면 1초, 아니면 30초.
+  const anyRunning = hasRunningRun(state);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), anyRunning ? 1000 : 30_000);
+    return () => clearInterval(timer);
+  }, [anyRunning]);
+
+  /* ---------- 대상 ---------- */
+  const loadTargets = useCallback(async () => {
+    try {
+      const data = await getJson<{ targets: ChatTargetInfo[] }>(`${API}/targets`);
+      setTargets(data.targets);
+      setTargetsError(null);
+    } catch {
+      setTargetsError("대상 목록을 불러오지 못했습니다.");
+    }
+  }, []);
+
+  useEffect(() => {
+    storedRef.current = readStoredSelection();
+    const timer = setTimeout(() => void loadTargets(), 0);
+    return () => clearTimeout(timer);
+  }, [loadTargets]);
+
+  // 서버는 늦는 모델 목록(Agy)을 비운 채 먼저 돌려주고 modelsNote 로 알린다 — 3초 뒤 다시 읽는다(최대 5회).
+  const targetRetryRef = useRef(0);
+  const modelsPending = targets.some((target) => target.available && (target.models?.length ?? 0) === 0 && !!target.modelsNote);
+  useEffect(() => {
+    if (!modelsPending || targetRetryRef.current >= 5) return;
+    const timer = setTimeout(() => {
+      targetRetryRef.current += 1;
+      void loadTargets();
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [modelsPending, targets, loadTargets]);
+
+  const onOpenModels = useCallback((id: ChatTargetId) => {
+    const target = targets.find((item) => item.id === id);
+    if (target && (target.models?.length ?? 0) === 0) void loadTargets();
+  }, [targets, loadTargets]);
+
+  // 대상 목록이 오면 기억해 둔 선택·모델·강도를 맞춘다(쓸 수 없는 대상, 목록에 없는 모델·강도는 뺀다).
+  useEffect(() => {
+    if (targets.length === 0) return;
+    const available = new Set(targets.filter((target) => target.available).map((target) => target.id));
+    setSelected((current) => {
+      const base = current.length > 0 ? current : storedRef.current?.targets ?? [];
+      const kept = base.filter((id) => available.has(id));
+      if (kept.length > 0 || current.length > 0 || storedRef.current) return kept;
+      const first = targets.find((target) => target.available);
+      return first ? [first.id] : [];
+    });
+    setPrefs((current) => {
+      const source = prefsLoadedRef.current ? current : { ...storedRef.current?.prefs, ...current };
+      const next: Partial<Record<ChatTargetId, TargetPreference>> = {};
+      for (const target of targets) {
+        // 쓸 수 없는 대상과 모델 목록이 아직 오지 않은 대상(Agy 는 늦게 온다)은 기억한 값을 그대로 둔다. 보낼 때는 toSelection 이 목록으로 거른다.
+        if (!target.available || (target.models?.length ?? 0) === 0) {
+          if (source[target.id]) next[target.id] = source[target.id];
+          continue;
+        }
+        next[target.id] = sanitizePreference(target, source[target.id]);
+      }
+      prefsLoadedRef.current = true;
+      return next;
+    });
+  }, [targets]);
+
+  useEffect(() => {
+    if (targets.length === 0 || !prefsLoadedRef.current) return;
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ targets: selected, prefs } satisfies StoredChatSelection)); } catch { /* 저장 불가 */ }
+  }, [selected, prefs, targets.length]);
+
+  const targetInfo = useMemo(() => {
+    const map: Partial<Record<ChatTargetId, ChatTargetInfo>> = {};
+    for (const target of targets) map[target.id] = target;
+    return map;
+  }, [targets]);
+
+  /* ---------- 읽기 루프 ---------- */
+  // 대화가 바뀌면 앞 대화의 연결 상태·오류 표시를 지운다(렌더 중에 맞춘다 — effect 안에서 바로 setState 하지 않는다).
+  const [shownCid, setShownCid] = useState(cid);
+  if (shownCid !== cid) {
+    setShownCid(cid);
+    setReconnecting(false);
+    setLoadError(null);
+  }
+  useEffect(() => {
+    const gen = ++genRef.current;
+    kickRef.current = null;
+    stickRef.current = true;
+    // 화면 상태는 읽기 루프가 보는 stateRef 와 함께 바뀌어야 한다. 대화를 옮기면 루프를 시작하는 이 자리에서 둘을 같이 비운다.
+    /* eslint-disable react-hooks/set-state-in-effect */
+    if (!cid) {
+      commit(EMPTY_CHAT_STATE);
+      return;
+    }
+    // 방금 전송으로 만든 대화는 이미 상태가 있다. 다른 대화로 옮겼다면 먼저 비운다.
+    if (stateRef.current.conversation?.id !== cid) commit(EMPTY_CHAT_STATE);
+    /* eslint-enable react-hooks/set-state-in-effect */
+
+    const isAlive = () => genRef.current === gen;
+    let looping = false;
+    let kicked = false;
+    let failures = 0;
+    let needSnapshot = stateRef.current.conversation?.id !== cid;
+    let lastSnapshotAt = Date.now();
+    // 서버가 마지막으로 알려 준 진행 여부. 기록은 한 번에 정해진 수까지만 오므로, 받은 묶음의 끝이
+    // "잠깐 멈춘 상태"여도 서버가 진행 중이라면 계속 읽는다(회의는 발언 사이에 실행 중인 것이 없다).
+    let serverRunning = !needSnapshot && stateRef.current.conversation?.running === true;
+    let poll: AbortController | null = null;
+    let wake: (() => void) | null = null;
+
+    const sleep = (ms: number) => new Promise<void>((resolve) => {
+      const timer = setTimeout(done, ms);
+      function done() { clearTimeout(timer); wake = null; resolve(); }
+      wake = done;
+    });
+    const backoff = () => Math.min(5000, 1000 * Math.max(1, failures));
+
+    const loop = async () => {
+      if (looping) return;
+      looping = true;
+      try {
+        while (isAlive()) {
+          kicked = false;
+          poll = new AbortController();
+          if (needSnapshot) {
+            try {
+              const snapshot = await getJson<ChatSnapshot>(`${API}/conversations/${encodeURIComponent(cid)}`, poll.signal);
+              if (!isAlive()) return;
+              commit(stateFromSnapshot(snapshot));
+              serverRunning = snapshot.conversation.running === true;
+              needSnapshot = false;
+              failures = 0;
+              lastSnapshotAt = Date.now();
+              setReconnecting(false);
+              setLoadError(null);
+            } catch (error) {
+              if (!isAlive()) return;
+              if (kicked) continue;
+              if (error instanceof HttpError && error.status === 404) {
+                setLoadError("대화를 찾을 수 없습니다.");
+                setReconnecting(false);
+                return;
+              }
+              failures += 1;
+              setReconnecting(true);
+              await sleep(backoff());
+            }
+            continue;
+          }
+          if (!isChatLive(stateRef.current) && !serverRunning) return;
+          try {
+            const data = await getJson<ChatEventsResponse>(
+              `${API}/conversations/${encodeURIComponent(cid)}/events?after=${stateRef.current.lastEventId}&wait=15`,
+              poll.signal,
+            );
+            if (!isAlive()) return;
+            commit(applyEvents(stateRef.current, data.events));
+            serverRunning = data.running === true;
+            failures = 0;
+            setReconnecting(false);
+            // 서버는 끝났다는데 화면에는 실행 중이 남았고 새 기록도 없다 — 스냅샷으로 맞춘다.
+            if (data.events.length === 0 && !data.running && isChatLive(stateRef.current)) needSnapshot = true;
+          } catch (error) {
+            if (!isAlive()) return;
+            if (kicked) continue;
+            if (error instanceof HttpError && error.status === 404) {
+              setLoadError("대화를 찾을 수 없습니다.");
+              setReconnecting(false);
+              return;
+            }
+            failures += 1;
+            setReconnecting(true);
+            if (failures >= 2) needSnapshot = true;
+            await sleep(backoff());
+          }
+        }
+      } finally {
+        looping = false;
+        poll = null;
+      }
+    };
+
+    // snapshot=true: 회의 조작 뒤처럼 상태가 기록 밖에서 바뀌었을 때 스냅샷부터 다시 읽는다.
+    const kick = (snapshot = false) => {
+      if (!isAlive()) return;
+      if (snapshot) needSnapshot = true;
+      kicked = true;
+      poll?.abort();
+      wake?.();
+      if (!looping) void loop();
+    };
+    kickRef.current = kick;
+
+    // 화면이 돌아오면 진행 중인 요청을 끊고 마지막 id 부터 바로 다시 읽는다. 실패하면 스냅샷.
+    const resume = () => {
+      if (document.visibilityState === "hidden") return;
+      failures = 0;
+      if (!isChatLive(stateRef.current) && Date.now() - lastSnapshotAt > 5000) needSnapshot = true;
+      kick();
+    };
+    const onVisibility = () => { if (document.visibilityState === "visible") resume(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", resume);
+    window.addEventListener("pageshow", resume);
+    window.addEventListener("focus", resume);
+
+    void loop();
+    return () => {
+      genRef.current += 1; // 이 대화의 늦은 응답을 버린다
+      poll?.abort();
+      wake?.();
+      kickRef.current = null;
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", resume);
+      window.removeEventListener("pageshow", resume);
+      window.removeEventListener("focus", resume);
+    };
+  }, [cid, commit]);
+
+  /* ---------- 파생 값 ---------- */
+  // 회의는 발언 사이에 실행 중인 것이 잠깐 없다 — 발언마다 목록을 다시 읽지 않게 회의 상태까지 본다.
+  const live = isChatLive(state);
+  const prevRunning = useRef(false);
+  useEffect(() => {
+    if (prevRunning.current && !live) void refreshList();
+    prevRunning.current = live;
+  }, [live, refreshList]);
+
+  const busyTargets = useMemo(() => {
+    const busy = new Set<ChatTargetId>();
+    for (const run of Object.values(state.runs)) if (run.status === "running") busy.add(run.target);
+    return busy;
+  }, [state.runs]);
+  const latest = useMemo(() => latestRunByTarget(state), [state]);
+
+  // 회의실 대화인지. 스냅샷이 오기 전에는 목록의 kind 로 먼저 안다(보통 입력칸이 잠깐 보였다 바뀌지 않게).
+  const meeting = state.conversation?.id === cid ? state.meeting : null;
+  const listedKind = useMemo(() => conversations.find((item) => item.id === cid)?.kind, [conversations, cid]);
+  const isMeeting = !!cid && (!!meeting || state.conversation?.kind === "meeting" || (!state.conversation && listedKind === "meeting"));
+  // 단계 진행인지는 회의 상태가 와야 안다(대화 목록에는 방식이 없다).
+  const isPipeline = isMeeting && isPipelineMeeting(meeting);
+  const transcript = useMemo(() => (isMeeting ? meetingTranscript(state) : []), [isMeeting, state]);
+  const latestBySeat = useMemo(() => (isMeeting ? latestRunBySeat(state) : {}), [isMeeting, state]);
+  const usageBySeat = useMemo(() => (isMeeting ? seatUsageTotals(state) : {}), [isMeeting, state]);
+  // 이 회의에 든 토큰·비용·구독 한도. 도구 순서는 자리 순서(간사는 맨 뒤).
+  const cost = useMemo(
+    () => (meeting ? meetingCost(Object.values(state.runs), [...meeting.seats, ...(meeting.facilitator.type === "seat" ? [meeting.facilitator.seat] : [])]) : null),
+    [meeting, state.runs],
+  );
+  // 이 대화에서 켜고 끄는 요청이 가는 중인 자리 id.
+  const pendingSeats = useMemo(
+    () => new Set(meeting && cid ? meeting.seats.filter((seat) => seatPending.has(seatPendingKey(cid, seat.id))).map((seat) => seat.id) : []),
+    [seatPending, meeting, cid],
+  );
+  const availableIds = useMemo(() => new Set(targets.filter((target) => target.available).map((target) => target.id)), [targets]);
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const sendable = useMemo(() => selected.filter((id) => availableIds.has(id)), [selected, availableIds]);
+  const interruptTargets = useMemo(() => sendable.filter((id) => busyTargets.has(id)), [sendable, busyTargets]);
+  const uploading = attachments.some((item) => item.status === "uploading");
+  const readyAttachments = attachments.filter((item) => item.status === "ready" && item.attachment);
+  const canSend = (input.trim().length > 0 || readyAttachments.length > 0) && sendable.length > 0 && !uploading;
+
+  // 헤더 로고: 이 대화에 참여한 대상 + 기록에 있는 대상 + 지금 고른 대상(정해진 순서).
+  const stripIds = useMemo(() => {
+    const ids = new Set<ChatTargetId>(state.conversation?.participants ?? []);
+    for (const run of Object.values(state.runs)) ids.add(run.target);
+    for (const id of selected) ids.add(id);
+    return CHAT_TARGET_IDS.filter((id) => ids.has(id));
+  }, [state.conversation?.participants, state.runs, selected]);
+
+  // 사용자가 맨 아래 근처에 있을 때만 새 글을 따라 내려간다.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
+  }, [state, reconnecting]);
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (el) stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
+  };
+
+  /* ---------- 동작 ---------- */
+  const goToConversation = useCallback((id: string | null, mode: "push" | "replace" = "push") => {
+    writeConversationUrl(id, mode);
+  }, []);
+
+  const startNewConversation = () => {
+    goToConversation(null, "push");
+    setListOpen(false);
+    setSendError(null);
+    pendingRef.current = null;
+    setRetrying(false);
+    // 시트가 닫히고 나서 포커스한다(모바일에서 키보드가 바로 올라오게).
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const openMeetingSetup = () => {
+    writeChatUrl(MEETING_SETUP_URL, "push");
+    setListOpen(false);
+    setSendError(null);
+    setMeetingStartError(null);
+  };
+
+  const toggleTarget = (id: ChatTargetId) => {
+    setSelected((current) => (current.includes(id) ? current.filter((value) => value !== id) : [...current, id]));
+  };
+
+  const changePref = (id: ChatTargetId, pref: TargetPreference) => {
+    setPrefs((current) => ({ ...current, [id]: pref }));
+    // 모델을 고르면 그 대상도 고른 것으로 본다.
+    setSelected((current) => (current.includes(id) || !availableIds.has(id) ? current : [...current, id]));
+  };
+
+  /* ---------- 첨부 ---------- */
+  const uploadOne = async (localId: string, file: File) => {
+    try {
+      const form = new FormData();
+      form.append("file", file, file.name);
+      const response = await fetch(`${API}/uploads`, { method: "POST", body: form });
+      if (!response.ok) throw new HttpError(response.status, await readError(response));
+      const data = (await response.json()) as UploadResponse;
+      setAttachments((current) => current.map((item) => (item.localId === localId ? { ...item, status: "ready", attachment: data.attachment, size: data.attachment.size } : item)));
+    } catch (error) {
+      const message = error instanceof HttpError ? error.message : "올리지 못했습니다(연결 확인)";
+      setAttachments((current) => current.map((item) => (item.localId === localId ? { ...item, status: "error", error: message } : item)));
+    }
+  };
+
+  const addFiles = async (files: File[]) => {
+    const problems: string[] = [];
+    let room = CHAT_LIMITS.maxAttachments - attachmentsRef.current.filter((item) => item.status !== "error").length;
+    for (const original of files) {
+      if (room <= 0) {
+        problems.push(`첨부는 질문 하나에 ${CHAT_LIMITS.maxAttachments}개까지입니다.`);
+        break;
+      }
+      const isImage = CHAT_IMAGE_MIMES.includes(original.type);
+      if (!isImage && !CHAT_FILE_EXTENSIONS.includes(fileExtension(original.name))) {
+        problems.push(`${original.name}: 올릴 수 없는 형식입니다(사진 ${CHAT_IMAGE_MIMES.map((mime) => mime.replace("image/", "")).join("·")}, 파일 ${CHAT_FILE_EXTENSIONS.join(" ")}).`);
+        continue;
+      }
+      let file = original;
+      if (isImage) {
+        try { file = (await compressChatImageIfNeeded(original)).file; } catch (error) {
+          problems.push(`${original.name}: ${error instanceof Error ? error.message : "사진을 줄이지 못했습니다."}`);
+          continue;
+        }
+      }
+      const limit = isImage ? CHAT_LIMITS.maxImageBytes : CHAT_LIMITS.maxFileBytes;
+      if (file.size > limit) {
+        problems.push(`${original.name}: ${Math.round(limit / 1024 / 1024)}MB 를 넘습니다.`);
+        continue;
+      }
+      room -= 1;
+      const localId = newId();
+      const item: ComposerAttachment = {
+        localId,
+        name: original.name,
+        kind: isImage ? "image" : "file",
+        size: file.size,
+        status: "uploading",
+        previewUrl: isImage ? URL.createObjectURL(file) : undefined,
+      };
+      setAttachments((current) => [...current, item]);
+      void uploadOne(localId, file);
+    }
+    setSendError(problems.length > 0 ? problems.join(" ") : null);
+  };
+
+  const revokePreviews = (items: ComposerAttachment[]) => {
+    for (const item of items) if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  };
+
+  const removeAttachment = (localId: string) => {
+    setAttachments((current) => {
+      revokePreviews(current.filter((item) => item.localId === localId));
+      return current.filter((item) => item.localId !== localId);
+    });
+  };
+
+  useEffect(() => () => revokePreviews(attachmentsRef.current), []);
+
+  /* ---------- 보내기 ---------- */
+  const send = async () => {
+    const text = input.trim();
+    const attachmentIds = attachmentsRef.current.flatMap((item) => (item.status === "ready" && item.attachment ? [item.attachment.id] : []));
+    if ((!text && attachmentIds.length === 0) || sending || sendable.length === 0) return;
+    if (attachmentsRef.current.some((item) => item.status === "uploading")) return;
+    const selections = sendable.map((id) => toSelection(targetInfo[id], id, prefs[id]));
+    const interrupt = sendable.some((id) => busyTargets.has(id));
+    const sig = JSON.stringify([text, selections, attachmentIds, interrupt, cidRef.current]);
+    let pending = pendingRef.current;
+    if (!pending || pending.sig !== sig) pending = { sig, clientRequestId: newId(), conversationId: null, conversation: null };
+    pendingRef.current = pending;
+    setSending(true);
+    setSendError(null);
+    try {
+      let convId = cidRef.current ?? pending.conversationId;
+      let created: ChatConversationSummary | null = cidRef.current ? null : pending.conversation;
+      if (!convId) {
+        const title = (text || attachmentsRef.current.find((item) => item.status === "ready")?.name || "새 대화").slice(0, 40);
+        const response = await fetch(`${API}/conversations`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title }),
+        });
+        if (!response.ok) throw new HttpError(response.status, await readError(response));
+        created = normalizeConversation(((await response.json()) as { conversation: ChatConversationSummary }).conversation);
+        convId = created.id;
+        pending.conversationId = convId;
+        pending.conversation = created;
+      }
+      const body: SendTurnRequest = {
+        text,
+        targets: selections,
+        clientRequestId: pending.clientRequestId,
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+        ...(interrupt ? { interrupt: true } : {}),
+      };
+      const response = await fetch(`${API}/conversations/${encodeURIComponent(convId)}/turns`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new HttpError(response.status, await readError(response));
+      const data = (await response.json()) as SendTurnResponse;
+      pendingRef.current = null;
+      setRetrying(false);
+      setInput("");
+      setAttachments((current) => {
+        const sent = new Set(attachmentIds);
+        const keep = current.filter((item) => !(item.attachment && sent.has(item.attachment.id)));
+        revokePreviews(current.filter((item) => !keep.includes(item)));
+        return keep;
+      });
+      stickRef.current = true;
+      if (created) {
+        // 새 대화: 상태를 먼저 채우고 주소를 바꾼다(읽기 루프는 주소가 바뀌면 시작한다). 방금 만든 대화라 기록을 쌓지 않는다.
+        commit(applySendResponse({ ...EMPTY_CHAT_STATE, conversation: { ...created, running: true } }, data));
+        goToConversation(convId, "replace");
+      } else if (stateRef.current.conversation?.id === convId) {
+        commit(applySendResponse(stateRef.current, data));
+        kickRef.current?.();
+      }
+      void refreshList();
+    } catch (error) {
+      if (error instanceof HttpError && error.status >= 400 && error.status < 500) {
+        // 서버가 접수하지 않았다. 문구를 그대로 보여주고 다음 시도는 새 요청으로 보낸다.
+        pendingRef.current = pending ? { ...pending, clientRequestId: newId() } : null;
+        setSendError(error.message);
+        setRetrying(false);
+      } else {
+        // 응답을 못 받았다. 입력을 지우지 않고 같은 id 로 다시 보낸다(서버는 한 번만 접수한다).
+        setSendError("전송 결과를 확인하지 못했습니다. 같은 요청으로 다시 보낼 수 있습니다.");
+        setRetrying(true);
+      }
+      void refreshList();
+    } finally {
+      setSending(false);
+    }
+  };
+
+  /* ---------- 회의실 ---------- */
+  const startMeeting = async (request: MeetingStartRequest, draftText?: string) => {
+    if (meetingStarting) return;
+    const sig = JSON.stringify(request);
+    let pending = meetingStartRef.current;
+    if (!pending || pending.sig !== sig) pending = { sig, clientRequestId: newId() };
+    meetingStartRef.current = pending;
+    setMeetingStarting(true);
+    setMeetingStartError(null);
+    try {
+      const body: CreateMeetingRequest = { ...request, clientRequestId: pending.clientRequestId };
+      const response = await fetch(`${API}/meetings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!response.ok) throw new HttpError(response.status, await readError(response));
+      const data = (await response.json()) as CreateMeetingResponse;
+      meetingStartRef.current = null;
+      stickRef.current = true;
+      // 새 대화와 같은 순서: 상태를 먼저 채우고 주소를 바꾼다(읽기 루프는 주소가 바뀌면 이 대화의 기록을 처음부터 읽는다).
+      commit(stateFromMeetingCreated(data));
+      // 주제를 기다리는 방이면 넘어온 초안을 입력창에 채워 둔다(보내지는 않는다).
+      if (draftText && isMeetingReady(data.meeting)) setRemarkDraft(data.conversation.id, draftText);
+      goToConversation(data.conversation.id, "replace");
+      void refreshList();
+    } catch (error) {
+      if (error instanceof HttpError && error.status >= 400 && error.status < 500) {
+        meetingStartRef.current = null;
+        setMeetingStartError(error.message);
+      } else {
+        // 응답을 못 받았다. 같은 id 로 다시 열면 서버는 회의실을 하나만 만든다.
+        setMeetingStartError("회의실이 열렸는지 확인하지 못했습니다. 같은 요청으로 다시 열 수 있습니다.");
+      }
+      void refreshList();
+    } finally {
+      setMeetingStarting(false);
+    }
+  };
+
+  // 열린 회의의 "한 번 더"는 rounds 없이 보낸다(MeetingControlRequest).
+  const postMeeting = async (convId: string, body: MeetingActionRequest | MeetingControlRequest) => {
+    const response = await fetch(`${API}/conversations/${encodeURIComponent(convId)}/meeting`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new HttpError(response.status, await readError(response));
+    const data = (await response.json()) as MeetingActionResponse;
+    if (stateRef.current.conversation?.id === convId) {
+      stickRef.current = true;
+      // 응답으로 바로 그리고, 스냅샷으로 다시 맞춘다 — 응답이 이미 읽은 기록보다 늦게 도착했어도 옛 상태로 남지 않는다.
+      commit(applyMeetingResponse(stateRef.current, data));
+      kickRef.current?.(true);
+    }
+    void refreshList();
+  };
+
+  const meetingControl = async (request: MeetingControlRequest) => {
+    const convId = cidRef.current;
+    if (!convId || meetingBusy || remarkSending) return;
+    setMeetingBusy(request.action);
+    setSendError(null);
+    try {
+      await postMeeting(convId, request);
+    } catch (error) {
+      setSendError(error instanceof HttpError ? error.message : `${isPipelineMeeting(stateRef.current.meeting) ? "요청" : "회의 요청"} 결과를 확인하지 못했습니다.`);
+      kickRef.current?.(true);
+    } finally {
+      setMeetingBusy(null);
+    }
+  };
+
+  // 참석자 자리를 켜고 끈다. 아래 줄의 조작(meetingBusy)과 따로 돈다 — 발언 중에도, 글을 보내는 중에도 된다.
+  // 마지막 켜진 자리를 끄면 서버가 400 으로 거절하고, 그 글을 아래 줄 알림에 그대로 보인다.
+  const toggleSeat = async (seatId: string, active: boolean) => {
+    const convId = cidRef.current;
+    if (!convId) return;
+    // 자리 id("s1"…)는 회의마다 같으므로 대화 id 와 묶어 둔다 — 요청 중에 다른 회의로 옮겨도 그쪽 자리가 잠기지 않는다.
+    const key = seatPendingKey(convId, seatId);
+    if (seatPendingRef.current.has(key)) return;
+    const mark = (on: boolean) => {
+      const next = new Set(seatPendingRef.current);
+      if (on) next.add(key);
+      else next.delete(key);
+      seatPendingRef.current = next;
+      setSeatPending(next);
+    };
+    mark(true);
+    setSendError(null);
+    try {
+      await postMeeting(convId, { action: "seat", seatId, active });
+    } catch (error) {
+      setSendError(error instanceof HttpError ? error.message : "자리를 바꿨는지 확인하지 못했습니다.");
+      kickRef.current?.(true);
+    } finally {
+      mark(false);
+    }
+  };
+
+  const sendRemark = async (rounds?: number) => {
+    const convId = cidRef.current;
+    const text = remarkText.trim();
+    if (!convId || !text || remarkSending || meetingBusy) return;
+    const sig = JSON.stringify([convId, text, rounds ?? null]);
+    let pending = remarkPendingRef.current;
+    if (!pending || pending.sig !== sig) pending = { sig, clientRequestId: newId() };
+    remarkPendingRef.current = pending;
+    setRemarkSending(true);
+    setSendError(null);
+    try {
+      await postMeeting(convId, { action: "remark", text, clientRequestId: pending.clientRequestId, ...(rounds ? { rounds } : {}) });
+      remarkPendingRef.current = null;
+      setRemarkRetrying(false);
+      setRemarkDraft(convId, "");
+    } catch (error) {
+      if (error instanceof HttpError && error.status >= 400 && error.status < 500) {
+        remarkPendingRef.current = null;
+        setSendError(error.message);
+        setRemarkRetrying(false);
+      } else {
+        // 응답을 못 받았다. 입력을 지우지 않고 같은 id 로 다시 보낸다(서버는 한 번만 접수한다).
+        const current = stateRef.current.meeting;
+        const noun = isMeetingReady(current) ? (isPipelineMeeting(current) ? "과제가" : "주제가") : isPipelineMeeting(current) ? "지시가" : isOpenMeeting(current) ? "글이" : "발언이";
+        setSendError(`${noun} 접수됐는지 확인하지 못했습니다. 같은 요청으로 다시 보낼 수 있습니다.`);
+        setRemarkRetrying(true);
+        kickRef.current?.(true);
+      }
+    } finally {
+      setRemarkSending(false);
+    }
+  };
+
+  const stopRun = async (runId: string) => {
+    setStoppingIds((current) => new Set(current).add(runId));
+    try {
+      const response = await fetch(`${API}/runs/${encodeURIComponent(runId)}/stop`, { method: "POST" });
+      if (!response.ok) throw new HttpError(response.status, await readError(response));
+      const data = (await response.json()) as { run: ChatRun };
+      if (stateRef.current.conversation?.id === data.run.conversationId) {
+        commit(applyRunAccepted(stateRef.current, data.run));
+        kickRef.current?.();
+      }
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : "중단하지 못했습니다.");
+    } finally {
+      setStoppingIds((current) => {
+        const next = new Set(current);
+        next.delete(runId);
+        return next;
+      });
+    }
+  };
+
+  const stopAll = async () => {
+    setStoppingAll(true);
+    try {
+      const running = Object.values(stateRef.current.runs).filter((run) => run.status === "running");
+      await Promise.all(running.map((run) => stopRun(run.id)));
+    } finally {
+      setStoppingAll(false);
+    }
+  };
+
+  const synthesize = async (turn: ChatTurn, target: ChatTargetId) => {
+    if (synthesizing) return;
+    setSynthesizing(true);
+    setSendError(null);
+    try {
+      // 그 질문에 썼던 모델·강도를 우선, 없으면 지금 고른 값.
+      const used = turn.targets.find((item) => item.id === target);
+      const selection = used?.model || used?.effort
+        ? toSelection(targetInfo[target], target, { model: used.model, effort: used.effort })
+        : toSelection(targetInfo[target], target, prefs[target]);
+      const body: SynthesizeRequest = { target: selection, clientRequestId: newId() };
+      const response = await fetch(`${API}/conversations/${encodeURIComponent(turn.conversationId)}/turns/${encodeURIComponent(turn.id)}/synthesize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new HttpError(response.status, await readError(response));
+      const data = (await response.json()) as { run: ChatRun; lastEventId: number };
+      if (stateRef.current.conversation?.id === turn.conversationId) {
+        stickRef.current = true;
+        commit(applyRunAccepted(stateRef.current, data.run));
+        kickRef.current?.();
+      }
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : "종합하지 못했습니다.");
+    } finally {
+      setSynthesizing(false);
+    }
+  };
+
+  const synthTargetsFor = (turn: ChatTurn): ChatTargetId[] =>
+    turn.targets.map((item) => item.id).filter((id) => availableIds.has(id) && !busyTargets.has(id));
+
+  const activeTitle = setupOpen ? "회의실" : state.conversation?.title || (cid ? "" : "새 대화");
+  const listProps = {
+    conversations,
+    activeId: cid,
+    loadError: listError,
+    now,
+    onNew: startNewConversation,
+    onMeeting: openMeetingSetup,
+  };
+
+  return (
+    <div className="flex h-full min-h-0 min-w-0 max-w-full overflow-hidden" style={{ background: "var(--chat-bg)", color: "var(--chat-text)" }}>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* relative: 회의 비용 펼침(MeetingCostButton)이 이 줄 폭 안에 놓인다. */}
+        <header className="relative flex min-h-12 min-w-0 items-center gap-2 border-b px-3 py-1 sm:min-h-14 sm:gap-3 sm:px-4" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
+          {/* 회의실에서는 대상별 로고 줄을 쓰지 않는다 — 같은 대상이 여러 자리에 앉으므로 아래 자리 줄(MeetingSeatStrip)이 대신한다. */}
+          {!setupOpen && !isMeeting && <AgentStrip ids={stripIds} latest={latest} now={now} />}
+          {(setupOpen || isMeeting) && (isPipeline
+            ? <Workflow size={16} aria-hidden="true" className="shrink-0" style={{ color: "var(--chat-text-muted)" }} />
+            : <Users size={16} aria-hidden="true" className="shrink-0" style={{ color: "var(--chat-text-muted)" }} />)}
+          <div className="flex min-w-0 flex-1 flex-col">
+            <h1 className="min-w-0 truncate text-xs font-semibold tracking-[-0.01em] sm:text-sm" title={activeTitle}>{activeTitle}</h1>
+            {isMeeting && meeting && <MeetingStatusLine meeting={meeting} />}
+          </div>
+          {reconnecting && <span role="status" className="shrink-0 text-[10px]" style={{ color: "var(--chat-text-secondary)" }}>다시 연결 중</span>}
+          {isMeeting && cost && <MeetingCostButton key={cid} cost={cost} pipeline={isPipeline} />}
+          <button
+            type="button"
+            onClick={() => setListOpen(true)}
+            className={`${ICON_BUTTON} gap-1 px-2 text-[11px] font-semibold md:hidden`}
+            style={{ color: "var(--chat-accent)" }}
+            aria-label="대화 목록 열기"
+          >
+            <List size={14} aria-hidden="true" />
+            대화
+          </button>
+        </header>
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {isMeeting && meeting && <MeetingSeatStrip meeting={meeting} latestBySeat={latestBySeat} usageBySeat={usageBySeat} onToggleSeat={(seatId, active) => void toggleSeat(seatId, active)} pendingSeats={pendingSeats} />}
+          <div
+            ref={scrollRef}
+            onScroll={onScroll}
+            role={setupOpen ? undefined : "log"}
+            aria-live={setupOpen ? undefined : "polite"}
+            aria-label={setupOpen ? "회의 준비" : "대화"}
+            className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 md:px-5"
+          >
+            <div className="mx-auto flex w-full min-w-0 max-w-[1200px] flex-col gap-4">
+              {loadError && <p className="text-sm" style={{ color: "var(--chat-text)" }}>{loadError}</p>}
+              {setupOpen && (targets.length > 0 ? (
+                <MeetingSetup
+                  key={setupMode ?? "stored"}
+                  initialMode={setupMode}
+                  targets={targets}
+                  selected={selected}
+                  prefs={prefs}
+                  onOpenModels={onOpenModels}
+                  starting={meetingStarting}
+                  errorText={meetingStartError}
+                  onStart={(request, draftText) => void startMeeting(request, draftText)}
+                />
+              ) : (
+                <p role="status" className="text-xs" style={{ color: "var(--chat-text-secondary)" }}>{targetsError ?? "모델 목록을 불러오는 중…"}</p>
+              ))}
+              {isMeeting && <MeetingTranscript items={transcript} targetInfo={targetInfo} now={now} pipeline={isPipeline} />}
+              {!setupOpen && !isMeeting && state.turns.map((turn) => (
+                <TurnView
+                  key={turn.id}
+                  turn={turn}
+                  runs={runsOfTurn(state, turn.id)}
+                  targetInfo={targetInfo}
+                  now={now}
+                  stoppingIds={stoppingIds}
+                  onStop={(runId) => void stopRun(runId)}
+                  synthTargets={synthTargetsFor(turn)}
+                  synthTarget={synthChoice[turn.id] ?? null}
+                  onSynthTargetChange={(turnId, target) => setSynthChoice((current) => ({ ...current, [turnId]: target }))}
+                  onSynthesize={(item, target) => void synthesize(item, target)}
+                  synthesizing={synthesizing}
+                />
+              ))}
+            </div>
+          </div>
+          {isMeeting && meeting && (
+            <MeetingBar
+              key={cid}
+              meeting={meeting}
+              text={remarkText}
+              onTextChange={(value) => { if (cid) setRemarkDraft(cid, value); }}
+              onRemark={(rounds) => void sendRemark(rounds)}
+              sending={remarkSending}
+              retrying={remarkRetrying}
+              busy={meetingBusy}
+              onAction={(request) => void meetingControl(request)}
+              errorText={sendError}
+              onDismissError={() => setSendError(null)}
+              textareaRef={remarkRef}
+            />
+          )}
+          {!setupOpen && !isMeeting && (
+            <Composer
+              targets={targets}
+              selected={selectedSet}
+              onToggle={toggleTarget}
+              prefs={prefs}
+              onPrefChange={changePref}
+              onOpenModels={onOpenModels}
+              busyTargets={busyTargets}
+              interruptTargets={interruptTargets}
+              text={input}
+              onTextChange={setInput}
+              onSend={() => void send()}
+              sending={sending}
+              canSend={canSend}
+              errorText={sendError}
+              onDismissError={() => setSendError(null)}
+              retrying={retrying}
+              targetsError={targetsError}
+              attachments={attachments}
+              onAddFiles={(files) => void addFiles(files)}
+              onRemoveAttachment={removeAttachment}
+              anyRunning={anyRunning}
+              onStopAll={() => void stopAll()}
+              stoppingAll={stoppingAll}
+              textareaRef={textareaRef}
+            />
+          )}
+        </main>
+      </div>
+
+      {asideCollapsed ? (
+        <aside className="hidden w-10 shrink-0 flex-col items-center gap-1 border-l pt-2 md:flex" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }} aria-label="접힌 대화 목록">
+          <button type="button" onClick={() => setCollapsed(false)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="대화 목록 펼치기" title="대화 목록 펼치기">
+            <ChevronsLeft aria-hidden="true" className="h-4 w-4" />
+          </button>
+          <button type="button" onClick={startNewConversation} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label="새 대화" title="새 대화">
+            <Plus aria-hidden="true" className="h-4 w-4" />
+          </button>
+          <button type="button" onClick={openMeetingSetup} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label="회의실" title="회의실">
+            <Users aria-hidden="true" className="h-4 w-4" />
+          </button>
+          <span className="mt-1 text-[9px] tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{conversations.length}</span>
+        </aside>
+      ) : (
+        <aside className="hidden w-60 shrink-0 border-l md:block lg:w-72" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
+          <ConversationList {...listProps} onSelect={(id) => goToConversation(id, "push")} onCollapse={() => setCollapsed(true)} />
+        </aside>
+      )}
+
+      {listOpen && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col pt-[env(safe-area-inset-top)] md:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="대화 목록"
+          style={{ background: "var(--chat-surface)", color: "var(--chat-text)" }}
+          onKeyDown={(event) => { if (event.key === "Escape") setListOpen(false); }}
+        >
+          <ConversationList
+            {...listProps}
+            onSelect={(id) => { goToConversation(id, "push"); setListOpen(false); }}
+            onClose={() => setListOpen(false)}
+          />
+        </div>
+      )}
+    </div>
+  );
+}

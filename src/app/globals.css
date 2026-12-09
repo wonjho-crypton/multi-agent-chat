@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+/*
+ * 색은 여기의 --chat-* 토큰으로만 쓴다. 컴포넌트에는 색 값을 직접 적지 않는다.
+ * 어두운 값이 기본이고, 시스템이 밝은 모드면 밝은 값을 쓴다.
+ */
+:root {
+  color-scheme: dark;
+  --chat-bg: #181715;
+  --chat-surface: #252320;
+  --chat-surface-muted: #1f1e1b;
+  --chat-border: #3c3934;
+  --chat-text: #faf9f5;
+  --chat-text-secondary: #d6d0c8;
+  --chat-text-muted: #a09d96;
+  --chat-accent: #cc785c;
+  --chat-accent-soft: rgb(204 120 92 / 0.16);
+  --chat-user-bg: #173b60;
+  --chat-user-border: #4276a5;
+  --chat-focus: #cc785c;
+  --chat-ok: #5db872;
+  --chat-warn: #f08a6b;
+  --chat-idle: #e8a55a;
+  --chat-tool-claude: #e0a070;
+  --chat-tool-codex: #5db8a6;
+  --chat-tool-agy: #6aa8f0;
+  --chat-shadow: 0 1px 3px rgb(20 20 19 / 0.24);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --chat-bg: #f3f3f0;
+    --chat-surface: #fbfbf9;
+    --chat-surface-muted: #ecece8;
+    --chat-border: #d8d7d0;
+    --chat-text: #20201e;
+    --chat-text-secondary: #45443f;
+    --chat-text-muted: #6d6b64;
+    --chat-accent: #0066cc;
+    --chat-accent-soft: rgb(0 102 204 / 0.1);
+    --chat-user-bg: #dcecff;
+    --chat-user-border: #8ab5e5;
+    --chat-focus: #0071e3;
+    --chat-ok: #15803d;
+    --chat-warn: #c2410c;
+    --chat-idle: #4b5563;
+    --chat-tool-claude: #b45309;
+    --chat-tool-codex: #0f766e;
+    --chat-tool-agy: #1d4ed8;
+    --chat-shadow: 0 1px 2px rgb(32 32 30 / 0.08);
+  }
+}
+
+@theme {
+  --font-sans: system-ui, -apple-system, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+html,
+body {
+  height: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+body {
+  background: var(--chat-bg);
+  color: var(--chat-text);
+}
+
+/* 긴 주소·코드가 화면을 옆으로 밀지 않게 한다. */
+main :where(p, li, td, th, pre, code, a, span, strong) {
+  overflow-wrap: anywhere;
+}
+
+/*
+ * 여러 답을 나란히 놓는 칸. 박스 대신 칸 사이에 얇은 세로·가로 선만 긋는다.
+ * 선은 칸의 왼쪽·위쪽 바깥에 그리고, 바깥 가장자리의 선은 잘라 낸다(overflow: clip).
+ */
+.chat-answer-grid {
+  column-gap: 1.5rem;
+  row-gap: 1rem;
+  overflow: hidden;
+  overflow: clip;
+  overflow-clip-margin: 4px;
+}
+.chat-answer-cell {
+  position: relative;
+}
+.chat-answer-grid > .chat-answer-cell::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -0.75rem;
+  width: 1px;
+  background: var(--chat-border);
+  pointer-events: none;
+}
+.chat-answer-grid > .chat-answer-cell::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -0.5rem;
+  height: 1px;
+  background: var(--chat-border);
+  pointer-events: none;
+}

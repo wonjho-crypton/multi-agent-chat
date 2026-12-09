@@ -1,0 +1,715 @@
+"use client";
+
+import { Fragment, useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, ChevronDown, ListOrdered, Loader2, Minus, Plus, Users, Workflow, X } from "lucide-react";
+import {
+  CHAT_LIMITS,
+  CHAT_TARGET_LABEL,
+  MEETING_LIMITS,
+  type ChatTargetId,
+  type ChatTargetInfo,
+  type CreateMeetingRequest,
+  type MeetingMode,
+  type MeetingSeatInput,
+} from "@/lib/chat/types";
+import {
+  defaultMeetingSetup,
+  parseStoredSetup,
+  pipelineStepsFromText,
+  sanitizePreference,
+  serializeStoredSetup,
+  toMeetingSeatInput,
+  type MeetingSetupDraft,
+  type StoredMeetingSetup,
+  type TargetPreference,
+} from "@/lib/chat/clientState";
+import { ModelPopover, SOFT_ACCENT_BORDER, chipDetail } from "./TargetPicker";
+import { ICON_BUTTON, TARGET_SHORT_LABEL, TargetLogo } from "./agentVisual";
+
+const STORAGE_KEY = "mmc:meetingSetup";
+
+/**
+ * 회의실을 여는 요청에서 화면이 채우는 부분. clientRequestId 는 보내는 쪽(ChatApp)이 붙인다.
+ * 주제(과제)는 싣지 않는다 — 방에 들어가서 첫 글로 보낸다.
+ */
+export type MeetingStartRequest = Omit<CreateMeetingRequest, "clientRequestId" | "topic" | "attachmentIds">;
+
+type SeatModel = Pick<MeetingSeatInput, "target" | "model" | "effort">;
+
+interface SeatDraft extends MeetingSeatInput {
+  /** 줄을 빼거나 더해도 입력 중인 줄이 바뀌지 않게 하는 화면 전용 키. */
+  key: string;
+}
+
+interface SetupState {
+  /** 회의(의견을 나눈다) 또는 단계 진행(앞 단계 결과를 다음 단계로 넘긴다). */
+  mode: MeetingMode;
+  seats: SeatDraft[];
+  /** 단계 진행의 단계 줄. 회의 참석자(seats)와 따로 둔다 — 방식을 바꿔도 서로 덮어쓰지 않는다. */
+  steps: SeatDraft[];
+}
+
+/** 기억할 부분. 손대지 않은(기본값인) 쪽은 저장하지 않는다. */
+type SetupPart = "meeting" | "steps";
+
+let seatSeq = 0;
+function withKey(seat: MeetingSeatInput): SeatDraft {
+  seatSeq += 1;
+  return { ...seat, key: `seat-${seatSeq}` };
+}
+
+function seatModel(seat: MeetingSeatInput): SeatModel {
+  return { target: seat.target, ...(seat.model ? { model: seat.model } : {}), ...(seat.effort ? { effort: seat.effort } : {}) };
+}
+
+function seatDraft(seat: SeatDraft): MeetingSeatInput {
+  return { ...seatModel(seat), ...(seat.name ? { name: seat.name } : {}), ...(seat.role ? { role: seat.role } : {}) };
+}
+
+function toDraft(state: SetupState): MeetingSetupDraft {
+  return { seats: state.seats.map(seatDraft) };
+}
+
+const LABEL_CLASS = "text-[11px] font-semibold";
+// 글자 크기: 좁은 화면은 16px(iOS 가 입력칸을 확대하지 않는 최소), sm 부터 12px.
+const FIELD_CLASS =
+  "min-h-11 w-full min-w-0 rounded-md border border-[color:var(--chat-border)] bg-transparent px-2 text-[16px] transition-colors duration-150 placeholder:text-[var(--chat-text-muted)] hover:border-[color:var(--chat-text-muted)] focus-visible:border-[color:var(--chat-accent)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8 sm:text-xs";
+// "단계를 글로 적기" 칸. FIELD_CLASS 와 같은 모양에 두 줄 높이(높이 클래스가 겹치지 않게 따로 적는다).
+const STEP_TEXT_CLASS =
+  "min-h-16 w-full min-w-0 resize-none rounded-md border border-[color:var(--chat-border)] bg-transparent px-2 py-2 text-[16px] leading-6 transition-colors duration-150 placeholder:text-[var(--chat-text-muted)] hover:border-[color:var(--chat-text-muted)] focus-visible:border-[color:var(--chat-accent)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--chat-focus)] sm:min-h-12 sm:text-xs sm:leading-5";
+const PILL_CLASS =
+  "inline-flex min-h-11 items-center gap-1 rounded-full border px-3 text-[11px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-7";
+const STEP_CLASS =
+  "inline-flex min-h-11 min-w-11 items-center justify-center transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:min-h-8 sm:min-w-8";
+
+/** − 값 + 로 고르는 작은 숫자 칸. 바퀴를 정해 둔 옛 회의의 "더 돌릴 바퀴"가 쓴다(준비 화면과 열린 회의에는 없다). */
+export function RoundStepper({
+  value,
+  min,
+  max,
+  onChange,
+  label,
+  disabled = false,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  onChange: (value: number) => void;
+  label: string;
+  disabled?: boolean;
+}) {
+  return (
+    <div role="group" aria-label={label} className="inline-flex shrink-0 items-center overflow-hidden rounded-md border" style={{ borderColor: "var(--chat-border)", color: "var(--chat-text-secondary)" }}>
+      <button type="button" onClick={() => onChange(Math.max(min, value - 1))} disabled={disabled || value <= min} className={STEP_CLASS} aria-label={`${label} 줄이기`}>
+        <Minus size={12} aria-hidden="true" />
+      </button>
+      <output aria-live="polite" className="min-w-8 px-1 text-center text-xs font-semibold tabular-nums" style={{ color: "var(--chat-text)" }}>{value}</output>
+      <button type="button" onClick={() => onChange(Math.min(max, value + 1))} disabled={disabled || value >= max} className={STEP_CLASS} aria-label={`${label} 늘리기`}>
+        <Plus size={12} aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
+/**
+ * 자리 하나의 대상·모델·추론 강도. 버튼을 누르면 아래로 목록이 열리고, 목록 머리에서 대상을 바꾼다.
+ * 목록은 가까운 position:relative 조상(자리 줄) 폭 안에 놓인다 — 좁은 화면에서도 밖으로 나가지 않는다.
+ */
+function SeatModelPicker({
+  targets,
+  value,
+  onChange,
+  prefs,
+  onOpenModels,
+  label,
+  className = "",
+}: {
+  targets: ChatTargetInfo[];
+  value: SeatModel;
+  onChange: (next: SeatModel) => void;
+  /** 보통 대화에서 대상별로 기억한 모델·강도. 대상을 바꿀 때 처음 값으로 쓴다. */
+  prefs: Partial<Record<ChatTargetId, TargetPreference>>;
+  onOpenModels?: (id: ChatTargetId) => void;
+  /** 접근성 이름 앞에 붙일 말(예: "1번 참석자"). */
+  label: string;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const name = CHAT_TARGET_LABEL[value.target];
+  const info: ChatTargetInfo = targets.find((target) => target.id === value.target) ?? { id: value.target, label: name, available: false };
+  const pref = sanitizePreference(info, value);
+  const reason = info.available ? null : info.reason ?? "쓸 수 없음";
+  const detail = reason ?? chipDetail(info, pref);
+
+  const pickTarget = (id: ChatTargetId) => {
+    const next = targets.find((target) => target.id === id);
+    if (!next?.available || id === value.target) return;
+    onChange({ target: id, ...sanitizePreference(next, prefs[id]) });
+    onOpenModels?.(id);
+  };
+
+  return (
+    // display:contents — 버튼은 자리 줄의 칸에 그대로 놓이고, 바깥 누름 판정만 버튼과 목록을 한데 묶는다.
+    <div ref={wrapRef} className="contents">
+      <button
+        type="button"
+        onClick={() => {
+          setOpen((current) => !current);
+          if (!open) onOpenModels?.(value.target);
+        }}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={`${label}: ${name}${detail ? ` (${detail})` : ""} · 모델 고르기`}
+        title={reason ?? "모델·추론 강도"}
+        className={`inline-flex min-h-11 min-w-0 items-center gap-1 rounded-md border px-2 text-left text-[11px] font-medium transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8 ${className}`}
+        style={{ borderColor: open ? SOFT_ACCENT_BORDER : "var(--chat-border)", color: "var(--chat-text)" }}
+      >
+        <TargetLogo target={value.target} size={16} className={reason ? "opacity-60 grayscale" : ""} />
+        <span className="shrink-0 whitespace-nowrap">{TARGET_SHORT_LABEL[value.target]}</span>
+        <span className="min-w-0 flex-1 truncate text-[10px] font-normal" style={{ color: reason ? "var(--chat-warn)" : "var(--chat-text-secondary)" }}>{detail}</span>
+        <ChevronDown size={12} aria-hidden="true" className={`shrink-0 transition-transform duration-150 ${open ? "rotate-180" : ""}`} style={{ color: "var(--chat-text-muted)" }} />
+      </button>
+      {open && (
+        <ModelPopover
+          key={info.id}
+          target={info}
+          pref={pref}
+          onChange={(next) => onChange({ target: info.id, ...next })}
+          onClose={() => setOpen(false)}
+          left={0}
+          placement="below"
+          header={
+            <div className="flex min-w-0 flex-col gap-1 px-1 pt-1">
+              <div role="radiogroup" aria-label="대상" className="flex min-w-0 flex-wrap gap-1">
+                {targets.map((target) => {
+                  const on = target.id === info.id;
+                  const targetName = CHAT_TARGET_LABEL[target.id];
+                  return (
+                    <button
+                      key={target.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      aria-label={targetName}
+                      disabled={!target.available}
+                      onClick={() => pickTarget(target.id)}
+                      title={target.available ? targetName : `${targetName}: ${target.reason ?? "쓸 수 없음"}`}
+                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-7 sm:min-w-7"
+                      style={{ borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)", background: on ? "var(--chat-accent-soft)" : "transparent" }}
+                    >
+                      <TargetLogo target={target.id} size={14} />
+                    </button>
+                  );
+                })}
+              </div>
+              <strong className="min-w-0 break-words text-[11px]">{name}</strong>
+              {reason && <p className="break-words text-[10px] [overflow-wrap:anywhere]" style={{ color: "var(--chat-warn)" }}>{reason}</p>}
+            </div>
+          }
+        />
+      )}
+    </div>
+  );
+}
+
+function loadSetup(
+  targets: ChatTargetInfo[],
+  selected: ChatTargetId[],
+  prefs: Partial<Record<ChatTargetId, TargetPreference>>,
+  initialMode: MeetingMode | undefined,
+): { setup: SetupState; kept: Record<SetupPart, boolean> } {
+  let stored: StoredMeetingSetup = { mode: "meeting", meeting: null, steps: null };
+  try { stored = parseStoredSetup(localStorage.getItem(STORAGE_KEY)); } catch { /* 저장소 없음 */ }
+  const fallback = defaultMeetingSetup(targets, selected, prefs);
+  // 옛 저장값의 바퀴 수·간사는 parseStoredSetup 이 버린다 — 참석자만 읽는다.
+  const draft = stored.meeting ?? fallback;
+  return {
+    setup: {
+      mode: initialMode ?? stored.mode,
+      seats: draft.seats.map(withKey),
+      steps: (stored.steps ?? fallback.seats).map(withKey),
+    },
+    kept: { meeting: stored.meeting !== null, steps: stored.steps !== null },
+  };
+}
+
+const MODE_OPTIONS: readonly { mode: MeetingMode; label: string }[] = [
+  { mode: "meeting", label: "회의" },
+  { mode: "pipeline", label: "단계 진행" },
+];
+
+// 단계 줄. 폭은 화면이 아니라 이 목록의 실제 폭으로 본다(768px 화면도 옆 목록이 열려 있으면 좁다):
+// 좁으면 두 줄(번호·모델·순서·빼기 / 이름·맡을 일), 38rem 부터 한 줄.
+const STEP_ROW_CLASS =
+  "relative grid min-w-0 grid-cols-[1.25rem_minmax(0,1fr)_auto_auto_auto] items-center gap-1 sm:gap-x-2 @[38rem]:grid-cols-[1.25rem_minmax(0,12rem)_minmax(0,7rem)_minmax(0,1fr)_auto_auto_auto]";
+const STEP_CELL_RESET = "@[38rem]:col-start-auto @[38rem]:row-start-auto";
+const NOTE_COLOR = { error: "var(--chat-warn)", info: "var(--chat-text-secondary)" } as const;
+
+/**
+ * 회의 준비. 맨 위에서 방식(회의 / 단계 진행)을 고른다.
+ * 회의: 참석자(같은 대상을 여러 자리에 둘 수 있다)만 정하고 방을 연다. 바퀴 수·간사는 없다 —
+ *   rounds·facilitator 를 보내지 않으면 서버가 열린 회의(meeting.open)로 만든다.
+ * 단계 진행: 단계(순서대로 한 번 돈다)와 단계마다 맡을 일을 정하고 방을 연다. 글로 적어 단계 줄로 나눌 수 있다.
+ * 주제(과제)는 여기서 받지 않는다 — 방에 들어가 채팅하듯 첫 글로 보낸다.
+ * 대상 목록이 온 뒤에만 그린다(첫 값을 그 목록으로 정한다).
+ */
+export function MeetingSetup({
+  targets,
+  selected,
+  prefs,
+  onOpenModels,
+  starting,
+  errorText,
+  onStart,
+  initialMode,
+}: {
+  targets: ChatTargetInfo[];
+  /** 보통 대화에서 지금 고른 대상 — 기억한 설정이 없을 때의 참석자. */
+  selected: ChatTargetId[];
+  prefs: Partial<Record<ChatTargetId, TargetPreference>>;
+  onOpenModels?: (id: ChatTargetId) => void;
+  starting: boolean;
+  errorText: string | null;
+  /** draftText: "단계를 글로 적기"에서 첫 이름 앞에 적힌 글. 방에 들어가면 입력창에 채워 둔다(보내지는 않는다). */
+  onStart: (request: MeetingStartRequest, draftText?: string) => void;
+  /** 주소(?mode=pipeline)가 정한 방식. 없으면 마지막으로 고른 방식. */
+  initialMode?: MeetingMode;
+}) {
+  const [initial] = useState(() => loadSetup(targets, selected, prefs, initialMode));
+  const [setup, setSetupState] = useState<SetupState>(initial.setup);
+  const [kept, setKept] = useState(initial.kept);
+  const [touched, setTouched] = useState(false);
+  // "단계를 글로 적기"에서 첫 이름 앞에 적힌 글(과제로 볼 수 있는 부분). 방을 열 때 입력창 초안으로 넘긴다.
+  const [lead, setLead] = useState("");
+  const [stepText, setStepText] = useState("");
+  const [parseNote, setParseNote] = useState<{ tone: keyof typeof NOTE_COLOR; text: string } | null>(null);
+  // 시작을 눌렀는데 맡을 일이 빈 단계가 있었다 — 그때부터 빈 칸 아래에 알린다.
+  const [roleCheck, setRoleCheck] = useState(false);
+  const roleRefs = useRef(new Map<string, HTMLInputElement>());
+
+  // 손댄 설정만 기억한다 — 열어 보기만 한 기본값을 저장하면, 다음부터 보통 대화에서 고른 모델이 참석자로 들어오지 않는다.
+  // part: 손댄 쪽(회의 설정 / 단계 목록). 방식만 바꾼 것이면 비운다.
+  const setSetup = (update: (current: SetupState) => SetupState, part?: SetupPart) => {
+    setTouched(true);
+    if (part) setKept((current) => (current[part] ? current : { ...current, [part]: true }));
+    setSetupState(update);
+  };
+  const setMeeting = (update: (current: SetupState) => SetupState) => setSetup(update, "meeting");
+  const setSteps = (update: (steps: SeatDraft[]) => SeatDraft[]) => setSetup((current) => ({ ...current, steps: update(current.steps) }), "steps");
+  useEffect(() => {
+    if (!touched) return;
+    const stored: StoredMeetingSetup = { mode: setup.mode, meeting: kept.meeting ? toDraft(setup) : null, steps: kept.steps ? setup.steps.map(seatDraft) : null };
+    try { localStorage.setItem(STORAGE_KEY, serializeStoredSetup(stored)); } catch { /* 저장 불가 */ }
+  }, [setup, kept, touched]);
+
+  const infoOf = (id: ChatTargetId) => targets.find((target) => target.id === id);
+  const { mode, seats, steps } = setup;
+  const pipeline = mode === "pipeline";
+  const full = seats.length >= MEETING_LIMITS.maxSeats;
+  const seatsReady = seats.length >= MEETING_LIMITS.minSeats && seats.length <= MEETING_LIMITS.maxSeats && seats.every((seat) => infoOf(seat.target)?.available);
+  const stepsFull = steps.length >= MEETING_LIMITS.maxSeats;
+  const stepsReady = steps.length >= MEETING_LIMITS.minSeats && steps.length <= MEETING_LIMITS.maxSeats && steps.every((step) => infoOf(step.target)?.available);
+  // 단계 진행은 맡을 일이 비어 있어도 버튼을 잠그지 않는다 — 누르면 빈 칸으로 데려간다.
+  const canStart = (pipeline ? stepsReady : seatsReady) && !starting;
+  const unavailable = targets.filter((target) => !target.available);
+
+  const patchSeat = (key: string, patch: Partial<MeetingSeatInput>) =>
+    setMeeting((current) => ({ ...current, seats: current.seats.map((seat) => (seat.key === key ? { ...seat, ...patch } : seat)) }));
+  // 대상·모델을 바꿀 때는 앞 값의 model·effort 가 남지 않게 통째로 바꾼다(이름·역할은 둔다).
+  const withModel = (seat: SeatDraft, next: SeatModel): SeatDraft => ({ key: seat.key, ...next, ...(seat.name ? { name: seat.name } : {}), ...(seat.role ? { role: seat.role } : {}) });
+  const setSeatModel = (key: string, next: SeatModel) =>
+    setMeeting((current) => ({ ...current, seats: current.seats.map((seat) => (seat.key === key ? withModel(seat, next) : seat)) }));
+  const addSeat = (target: ChatTargetInfo) => {
+    const seat = withKey({ target: target.id, ...sanitizePreference(target, prefs[target.id]) });
+    setMeeting((current) => (current.seats.length >= MEETING_LIMITS.maxSeats ? current : { ...current, seats: [...current.seats, seat] }));
+  };
+  const removeSeat = (key: string) =>
+    setMeeting((current) => (current.seats.length <= MEETING_LIMITS.minSeats ? current : { ...current, seats: current.seats.filter((seat) => seat.key !== key) }));
+
+  const patchStep = (key: string, patch: Partial<MeetingSeatInput>) => setSteps((current) => current.map((step) => (step.key === key ? { ...step, ...patch } : step)));
+  const setStepModel = (key: string, next: SeatModel) => setSteps((current) => current.map((step) => (step.key === key ? withModel(step, next) : step)));
+  const addStep = (target: ChatTargetInfo) => {
+    const step = withKey({ target: target.id, ...sanitizePreference(target, prefs[target.id]) });
+    setSteps((current) => (current.length >= MEETING_LIMITS.maxSeats ? current : [...current, step]));
+  };
+  const removeStep = (key: string) => setSteps((current) => (current.length <= MEETING_LIMITS.minSeats ? current : current.filter((step) => step.key !== key)));
+  const moveStep = (index: number, offset: -1 | 1) =>
+    setSteps((current) => {
+      const to = index + offset;
+      if (to < 0 || to >= current.length) return current;
+      const next = [...current];
+      [next[index], next[to]] = [next[to], next[index]];
+      return next;
+    });
+
+  // 글 → 단계 줄. 찾은 단계로 아래 줄을 통째로 바꾼다. 이름을 하나도 못 찾으면 줄은 그대로 둔다.
+  const splitSteps = () => {
+    const result = pipelineStepsFromText(stepText, targets, prefs);
+    if (result.steps.length === 0) {
+      setParseNote({ tone: "error", text: "모델 이름을 찾지 못했습니다. 예: 클로드는 조사, 코덱스는 작성" });
+      return;
+    }
+    setSteps(() => result.steps.map(withKey));
+    setRoleCheck(false);
+    // 단계 줄을 통째로 바꿨으니 앞머리 글도 이번 글의 것으로 바꾼다.
+    setLead(result.lead.trim().slice(0, CHAT_LIMITS.maxTextChars));
+    if (result.found > result.steps.length) setParseNote({ tone: "info", text: `${result.found}단계를 찾았습니다. 앞 ${result.steps.length}단계만 넣었습니다.` });
+    else if (result.steps.length < MEETING_LIMITS.minSeats) setParseNote({ tone: "error", text: `한 단계만 찾았습니다. 단계는 ${MEETING_LIMITS.minSeats}개부터입니다.` });
+    else setParseNote(null);
+  };
+
+  const start = () => {
+    if (!canStart) return;
+    if (pipeline) {
+      const blank = steps.find((step) => !step.role?.trim());
+      if (blank) {
+        setRoleCheck(true);
+        roleRefs.current.get(blank.key)?.focus();
+        return;
+      }
+      // 고치지 않고 시작해도 "마지막으로 쓴 설정"이다.
+      setSteps((current) => current);
+      // rounds·facilitator 는 보내지 않는다(서버가 쓰지 않는다: 한 번 돈다, 간사 없음).
+      onStart({ mode: "pipeline", seats: steps.map((step) => toMeetingSeatInput(infoOf(step.target), step)) }, lead || undefined);
+      return;
+    }
+    // 고치지 않고 시작해도 "마지막으로 쓴 설정"이다.
+    setMeeting((current) => current);
+    // rounds·facilitator 키를 넣지 않는다 — 둘 다 없어야 열린 회의가 된다.
+    onStart({ seats: seats.map((seat) => toMeetingSeatInput(infoOf(seat.target), seat)) });
+  };
+
+  return (
+    <section className="mx-auto flex w-full min-w-0 max-w-[720px] flex-col gap-4" aria-label={pipeline ? "단계 진행 준비" : "회의 준비"} style={{ color: "var(--chat-text)" }}>
+      <div className="flex min-w-0 flex-col gap-2">
+        <h2 className={LABEL_CLASS} style={{ color: "var(--chat-text-secondary)" }}>방식</h2>
+        <div role="radiogroup" aria-label="방식" className="flex min-w-0 flex-wrap items-center gap-1">
+          {MODE_OPTIONS.map((option) => {
+            const on = mode === option.mode;
+            return (
+              <button
+                key={option.mode}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                onClick={() => setSetup((current) => (current.mode === option.mode ? current : { ...current, mode: option.mode }))}
+                className={PILL_CLASS}
+                style={{
+                  borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)",
+                  background: on ? "var(--chat-accent-soft)" : "transparent",
+                  color: on ? "var(--chat-text)" : "var(--chat-text-secondary)",
+                  fontWeight: on ? 600 : 400,
+                }}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {pipeline && (
+        <>
+          <div className="flex min-w-0 flex-col gap-2">
+            <label htmlFor="chat-pipeline-text" className={LABEL_CLASS} style={{ color: "var(--chat-text-secondary)" }}>단계를 글로 적기</label>
+            <textarea
+              id="chat-pipeline-text"
+              value={stepText}
+              rows={2}
+              maxLength={CHAT_LIMITS.maxTextChars}
+              onChange={(event) => setStepText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing && stepText.trim()) {
+                  event.preventDefault();
+                  splitSteps();
+                }
+              }}
+              placeholder="클로드는 기획, 코덱스는 대본 작성, Agy는 검토"
+              aria-describedby={parseNote ? "chat-pipeline-note" : undefined}
+              className={STEP_TEXT_CLASS}
+              style={{ color: "var(--chat-text)", caretColor: "var(--chat-accent)" }}
+            />
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <button
+                type="button"
+                onClick={splitSteps}
+                disabled={!stepText.trim()}
+                className={`${PILL_CLASS} shrink-0 font-semibold`}
+                style={{ borderColor: "var(--chat-border)", color: "var(--chat-accent)" }}
+              >
+                <ListOrdered size={12} aria-hidden="true" />
+                단계로 나누기
+              </button>
+              {parseNote && (
+                <p
+                  id="chat-pipeline-note"
+                  role={parseNote.tone === "error" ? "alert" : "status"}
+                  className="min-w-0 flex-[1_1_12rem] break-words text-[11px] leading-4 [overflow-wrap:anywhere]"
+                  style={{ color: NOTE_COLOR[parseNote.tone] }}
+                >
+                  {parseNote.text}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-2">
+            <h2 className={`${LABEL_CLASS} flex items-center gap-1`} style={{ color: "var(--chat-text-secondary)" }}>
+              <ListOrdered size={12} aria-hidden="true" />
+              단계
+              <span className="font-normal tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{steps.length}/{MEETING_LIMITS.maxSeats}</span>
+            </h2>
+            <div className="@container min-w-0">
+              <ul className="flex min-w-0 flex-col gap-1">
+                {steps.map((step, index) => {
+                  const order = `${index + 1}단계`;
+                  const roleMissing = roleCheck && !step.role?.trim();
+                  const errorId = `chat-step-role-error-${step.key}`;
+                  return (
+                    <Fragment key={step.key}>
+                      {index > 0 && (
+                        // 앞 단계의 결과가 다음 단계로 넘어간다는 표시(장식).
+                        <li aria-hidden="true" role="presentation" className="flex w-5 justify-center" style={{ color: "var(--chat-text-muted)" }}>
+                          <ArrowDown size={12} />
+                        </li>
+                      )}
+                      <li className={STEP_ROW_CLASS}>
+                        <span className={`col-start-1 row-start-1 text-center text-[11px] font-semibold tabular-nums ${STEP_CELL_RESET}`} style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">
+                          {index + 1}
+                        </span>
+                        <SeatModelPicker
+                          targets={targets}
+                          value={step}
+                          onChange={(next) => setStepModel(step.key, next)}
+                          prefs={prefs}
+                          onOpenModels={onOpenModels}
+                          label={order}
+                          className={`col-start-2 row-start-1 ${STEP_CELL_RESET}`}
+                        />
+                        {/* 좁을 때는 둘째 줄을 이름 2 : 맡을 일 3 으로 나누고, 넓을 때는 이 묶음을 풀어 한 줄의 칸으로 놓는다. */}
+                        <div className="col-span-4 col-start-2 row-start-2 grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-1 @[38rem]:contents">
+                          <input
+                            value={step.name ?? ""}
+                            onChange={(event) => patchStep(step.key, { name: event.target.value })}
+                            maxLength={MEETING_LIMITS.maxNameChars}
+                            placeholder="이름"
+                            aria-label={`${order} 이름`}
+                            className={FIELD_CLASS}
+                            style={{ color: "var(--chat-text)" }}
+                          />
+                          <input
+                            ref={(element) => {
+                              if (element) roleRefs.current.set(step.key, element);
+                              else roleRefs.current.delete(step.key);
+                            }}
+                            value={step.role ?? ""}
+                            onChange={(event) => patchStep(step.key, { role: event.target.value })}
+                            maxLength={MEETING_LIMITS.maxRoleChars}
+                            placeholder="맡을 일"
+                            aria-label={`${order} 맡을 일`}
+                            aria-required="true"
+                            aria-invalid={roleMissing || undefined}
+                            aria-describedby={roleMissing ? errorId : undefined}
+                            className={FIELD_CLASS}
+                            style={{ color: "var(--chat-text)", ...(roleMissing ? { borderColor: NOTE_COLOR.error } : {}) }}
+                          />
+                          {roleMissing && (
+                            <p id={errorId} className="col-start-2 text-[11px] leading-4 @[38rem]:col-start-4 @[38rem]:row-start-2" style={{ color: NOTE_COLOR.error }}>
+                              맡을 일을 적어 주세요
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => moveStep(index, -1)}
+                          disabled={index === 0}
+                          className={`${ICON_BUTTON} col-start-3 row-start-1 ${STEP_CELL_RESET}`}
+                          style={{ color: "var(--chat-text-muted)" }}
+                          aria-label={`${order} 위로`}
+                          title="위로"
+                        >
+                          <ArrowUp size={12} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveStep(index, 1)}
+                          disabled={index === steps.length - 1}
+                          className={`${ICON_BUTTON} col-start-4 row-start-1 ${STEP_CELL_RESET}`}
+                          style={{ color: "var(--chat-text-muted)" }}
+                          aria-label={`${order} 아래로`}
+                          title="아래로"
+                        >
+                          <ArrowDown size={12} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeStep(step.key)}
+                          disabled={steps.length <= MEETING_LIMITS.minSeats}
+                          className={`${ICON_BUTTON} col-start-5 row-start-1 ${STEP_CELL_RESET}`}
+                          style={{ color: "var(--chat-text-muted)" }}
+                          aria-label={`${order} 빼기`}
+                          title="빼기"
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      </li>
+                    </Fragment>
+                  );
+                })}
+              </ul>
+            </div>
+            <div role="group" aria-label="단계 추가" className="flex min-w-0 flex-wrap items-center gap-1">
+              <span className="inline-flex items-center gap-1 pr-1 text-[11px] font-semibold" style={{ color: "var(--chat-text-secondary)" }}>
+                <Plus size={12} aria-hidden="true" />
+                단계
+              </span>
+              {targets.map((target) => {
+                const targetName = CHAT_TARGET_LABEL[target.id];
+                return (
+                  <button
+                    key={target.id}
+                    type="button"
+                    onClick={() => addStep(target)}
+                    disabled={!target.available || stepsFull}
+                    aria-label={`${targetName} 단계 추가`}
+                    title={!target.available ? `${targetName}: ${target.reason ?? "쓸 수 없음"}` : stepsFull ? `단계는 ${MEETING_LIMITS.maxSeats}개까지` : `${targetName} 추가`}
+                    className={PILL_CLASS}
+                    style={{ borderColor: "var(--chat-border)", color: "var(--chat-text-secondary)" }}
+                  >
+                    <TargetLogo target={target.id} size={14} className={target.available ? "" : "opacity-60 grayscale"} />
+                    {TARGET_SHORT_LABEL[target.id]}
+                  </button>
+                );
+              })}
+            </div>
+            {unavailable.length > 0 && (
+              <p className="break-words text-[10px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>
+                {unavailable.map((target) => `${CHAT_TARGET_LABEL[target.id]}: ${target.reason ?? "쓸 수 없음"}`).join(" · ")}
+              </p>
+            )}
+          </div>
+        </>
+      )}
+
+      {!pipeline && (
+      <div className="flex min-w-0 flex-col gap-2">
+        <h2 className={`${LABEL_CLASS} flex items-center gap-1`} style={{ color: "var(--chat-text-secondary)" }}>
+          <Users size={12} aria-hidden="true" />
+          참석자
+          <span className="font-normal tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{seats.length}/{MEETING_LIMITS.maxSeats}</span>
+        </h2>
+        {/* 좁은 화면에서는 한 자리가 두 줄이라, 자리 사이를 줄 사이보다 넓게 띄워 묶음이 보이게 한다. */}
+        <ul className="flex min-w-0 flex-col gap-3 sm:gap-2">
+          {seats.map((seat, index) => {
+            const order = `${index + 1}번 참석자`;
+            return (
+              <li
+                key={seat.key}
+                className="relative grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto] items-center gap-1 sm:grid-cols-[minmax(0,12rem)_minmax(0,7rem)_minmax(0,1fr)_auto] sm:gap-2"
+              >
+                <SeatModelPicker
+                  targets={targets}
+                  value={seat}
+                  onChange={(next) => setSeatModel(seat.key, next)}
+                  prefs={prefs}
+                  onOpenModels={onOpenModels}
+                  label={order}
+                  className="col-span-2 sm:col-span-1"
+                />
+                <input
+                  value={seat.name ?? ""}
+                  onChange={(event) => patchSeat(seat.key, { name: event.target.value })}
+                  maxLength={MEETING_LIMITS.maxNameChars}
+                  placeholder="이름"
+                  aria-label={`${order} 이름`}
+                  className={`${FIELD_CLASS} col-start-1 row-start-2 sm:col-start-auto sm:row-start-auto`}
+                  style={{ color: "var(--chat-text)" }}
+                />
+                <input
+                  value={seat.role ?? ""}
+                  onChange={(event) => patchSeat(seat.key, { role: event.target.value })}
+                  maxLength={MEETING_LIMITS.maxRoleChars}
+                  placeholder="역할·관점"
+                  aria-label={`${order} 역할·관점`}
+                  className={`${FIELD_CLASS} col-span-2 col-start-2 row-start-2 sm:col-span-1 sm:col-start-auto sm:row-start-auto`}
+                  style={{ color: "var(--chat-text)" }}
+                />
+                <button
+                  type="button"
+                  onClick={() => removeSeat(seat.key)}
+                  disabled={seats.length <= MEETING_LIMITS.minSeats}
+                  className={`${ICON_BUTTON} col-start-3 row-start-1 sm:col-start-auto sm:row-start-auto`}
+                  style={{ color: "var(--chat-text-muted)" }}
+                  aria-label={`${order} 빼기`}
+                  title="빼기"
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        <div role="group" aria-label="참석자 추가" className="flex min-w-0 flex-wrap items-center gap-1">
+          <span className="inline-flex items-center gap-1 pr-1 text-[11px] font-semibold" style={{ color: "var(--chat-text-secondary)" }}>
+            <Plus size={12} aria-hidden="true" />
+            참석자
+          </span>
+          {targets.map((target) => {
+            const targetName = CHAT_TARGET_LABEL[target.id];
+            return (
+              <button
+                key={target.id}
+                type="button"
+                onClick={() => addSeat(target)}
+                disabled={!target.available || full}
+                aria-label={`${targetName} 참석자 추가`}
+                title={!target.available ? `${targetName}: ${target.reason ?? "쓸 수 없음"}` : full ? `참석자는 ${MEETING_LIMITS.maxSeats}명까지` : `${targetName} 추가`}
+                className={PILL_CLASS}
+                style={{ borderColor: "var(--chat-border)", color: "var(--chat-text-secondary)" }}
+              >
+                <TargetLogo target={target.id} size={14} className={target.available ? "" : "opacity-60 grayscale"} />
+                {TARGET_SHORT_LABEL[target.id]}
+              </button>
+            );
+          })}
+        </div>
+        {unavailable.length > 0 && (
+          <p className="break-words text-[10px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>
+            {unavailable.map((target) => `${CHAT_TARGET_LABEL[target.id]}: ${target.reason ?? "쓸 수 없음"}`).join(" · ")}
+          </p>
+        )}
+      </div>
+      )}
+
+      {errorText && <p role="alert" className="break-words text-xs leading-5 [overflow-wrap:anywhere]" style={{ color: "var(--chat-warn)" }}>{errorText}</p>}
+
+      <div className="flex min-w-0 justify-end">
+        <button
+          type="button"
+          onClick={start}
+          disabled={!canStart}
+          className="inline-flex min-h-11 items-center gap-1 rounded-md px-4 text-xs font-semibold transition-[filter,opacity] duration-150 hover:brightness-110 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:min-h-9"
+          style={{ background: "var(--chat-accent)", color: "var(--chat-bg)" }}
+        >
+          {starting ? <Loader2 size={14} aria-hidden="true" className="motion-safe:animate-spin" /> : pipeline ? <Workflow size={14} aria-hidden="true" /> : <Users size={14} aria-hidden="true" />}
+          {starting ? "여는 중" : "회의실 열기"}
+        </button>
+      </div>
+    </section>
+  );
+}

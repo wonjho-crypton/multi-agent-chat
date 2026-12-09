@@ -1,0 +1,205 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { ChatTargetModel } from "./types.ts";
+
+/**
+ * CLI 대상(Claude Code·Codex·Agy)의 모델·추론 강도 목록 (2차, 2026-12-09 실측).
+ *
+ * - claude: `--model <별칭>`, `--effort <low|medium|high|xhigh|max>`. 별칭 목록은 CLI 가 받는 값(실측: haiku·sonnet 로
+ *   새 세션·이어가기 모두 실행, init 의 model 이 바뀜). 기본 모델은 ~/.claude/settings.json 의 model 만 읽는다.
+ * - codex: `-m <slug>`, `-c model_reasoning_effort="<level>"`. 목록은 ~/.codex/models_cache.json(visibility=list),
+ *   기본값은 ~/.codex/config.toml 의 model·model_reasoning_effort 두 키만 읽는다(다른 값은 읽지도 출력하지도 않는다).
+ * - agy: `agy models` 의 `id<TAB>이름` 줄. id 끝의 강도(-low 등)를 떼어 "계열 + 강도"로 보여 주고
+ *   실행 때 `--model <계열>-<강도>` 로 합친다. 서버 메모리에 10분 캐시, 실패하면 models: [] + 이유.
+ * 지어낸 목록을 넣지 않는다 — 읽지 못하면 비우고 이유를 적는다.
+ */
+
+export interface ModelList {
+  models: ChatTargetModel[];
+  defaultModel?: string;
+  modelsNote?: string;
+}
+
+export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+const CLAUDE_ALIASES: { id: string; label: string }[] = [
+  { id: "fable", label: "Fable" },
+  { id: "opus", label: "Opus" },
+  { id: "sonnet", label: "Sonnet" },
+  { id: "haiku", label: "Haiku" },
+];
+
+function homeDir() {
+  return process.env.MMC_TOOL_HOME || os.homedir();
+}
+
+export function claudeModels(): ModelList {
+  const models = CLAUDE_ALIASES.map((m) => ({ ...m, efforts: [...CLAUDE_EFFORTS] }));
+  let defaultModel: string | undefined;
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(homeDir(), ".claude", "settings.json"), "utf8")) as { model?: unknown };
+    if (typeof raw.model === "string" && models.some((m) => m.id === raw.model)) defaultModel = raw.model;
+  } catch {
+    /* 설정이 없으면 기본 모델을 모른다 */
+  }
+  return { models, ...(defaultModel ? { defaultModel } : {}) };
+}
+
+/** config.toml 최상위(첫 [표] 앞)의 문자열 키 하나만 읽는다. */
+function readTopLevelTomlString(raw: string, key: string): string | undefined {
+  for (const line of raw.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) break;
+    const m = line.match(new RegExp(`^\\s*${key}\\s*=\\s*"([^"]*)"\\s*(#.*)?$`));
+    if (m) return m[1];
+  }
+  return undefined;
+}
+
+export function codexModels(): ModelList {
+  const dir = path.join(homeDir(), ".codex");
+  let cache: { models?: unknown };
+  try {
+    cache = JSON.parse(fs.readFileSync(path.join(dir, "models_cache.json"), "utf8")) as { models?: unknown };
+  } catch (error) {
+    return { models: [], modelsNote: `Codex 모델 목록(models_cache.json)을 읽지 못했습니다: ${(error as NodeJS.ErrnoException).code ?? "형식 오류"}` };
+  }
+  let configModel: string | undefined;
+  let configEffort: string | undefined;
+  try {
+    const raw = fs.readFileSync(path.join(dir, "config.toml"), "utf8");
+    configModel = readTopLevelTomlString(raw, "model");
+    configEffort = readTopLevelTomlString(raw, "model_reasoning_effort");
+  } catch {
+    /* 설정이 없으면 기본값을 모른다 */
+  }
+  const list = Array.isArray(cache.models) ? cache.models : [];
+  const models: ChatTargetModel[] = [];
+  for (const entry of list) {
+    const m = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : null;
+    if (!m || m.visibility !== "list" || typeof m.slug !== "string" || !m.slug) continue;
+    const efforts = Array.isArray(m.supported_reasoning_levels)
+      ? m.supported_reasoning_levels
+          .map((l) => (l && typeof l === "object" ? (l as Record<string, unknown>).effort : undefined))
+          .filter((e): e is string => typeof e === "string" && e.length > 0)
+      : [];
+    // 강도를 비우면 codex 는 config 의 model_reasoning_effort(있으면)를, 없으면 모델 기본값을 쓴다.
+    const modelDefault = typeof m.default_reasoning_level === "string" ? m.default_reasoning_level : undefined;
+    const defaultEffort = configEffort && efforts.includes(configEffort) ? configEffort : modelDefault;
+    models.push({
+      id: m.slug,
+      label: typeof m.display_name === "string" && m.display_name ? m.display_name : m.slug,
+      ...(efforts.length ? { efforts } : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
+    });
+  }
+  if (!models.length) return { models: [], modelsNote: "Codex 모델 목록이 비어 있습니다." };
+  return { models, ...(configModel && models.some((m) => m.id === configModel) ? { defaultModel: configModel } : {}) };
+}
+
+// ── agy ─────────────────────────────────────────────────────────────
+
+const AGY_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+const AGY_CACHE_MS = 10 * 60_000;
+const AGY_FAIL_CACHE_MS = 60_000;
+
+/** `agy models` 출력 → 계열 + 강도. 강도 접미와 이름의 "(강도)"가 함께 있을 때만 나눈다. */
+export function parseAgyModels(stdout: string): ChatTargetModel[] {
+  const families = new Map<string, { label: string; efforts: Set<string>; plain: boolean }>();
+  const order: string[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const tab = line.indexOf("\t");
+    if (tab <= 0) continue;
+    const id = line.slice(0, tab).trim();
+    const name = line.slice(tab + 1).trim();
+    if (!/^[A-Za-z0-9][\w.-]*$/.test(id)) continue;
+    const m = id.match(/^(.+)-(low|medium|high|xhigh|max)$/);
+    const nameMatch = name.match(/^(.*?)\s*\((low|medium|high|xhigh|max)\)\s*$/i);
+    if (m && nameMatch && nameMatch[2].toLowerCase() === m[2]) {
+      const fam = m[1];
+      if (!families.has(fam)) {
+        families.set(fam, { label: nameMatch[1].trim() || fam, efforts: new Set(), plain: false });
+        order.push(fam);
+      }
+      families.get(fam)!.efforts.add(m[2]);
+    } else {
+      if (!families.has(id)) {
+        families.set(id, { label: name || id, efforts: new Set(), plain: true });
+        order.push(id);
+      } else {
+        families.get(id)!.plain = true;
+      }
+    }
+  }
+  return order.map((id) => {
+    const f = families.get(id)!;
+    const efforts = AGY_EFFORT_ORDER.filter((e) => f.efforts.has(e));
+    if (!efforts.length) return { id, label: f.label };
+    // 계열 이름 자체로는 실행할 수 없다(실측 목록에 없다). 강도를 비우면 서버가 이 값을 붙인다 — 화면에 보인다.
+    const defaultEffort = efforts.includes("medium") ? "medium" : efforts[0];
+    return { id, label: f.label, efforts, defaultEffort };
+  });
+}
+
+/** 실행할 agy --model 값. 강도가 있으면 계열-강도, 없으면 계열 그대로. */
+export function agyModelArg(model: string, effort?: string): string {
+  return effort ? `${model}-${effort}` : model;
+}
+
+interface AgyCache {
+  at: number;
+  ok: boolean;
+  list: ModelList;
+  inflight: Promise<ModelList> | null;
+}
+
+declare global {
+   
+  var __mmcChatAgyModels: AgyCache | undefined;
+}
+
+export type AgyModelsRunner = () => Promise<string>;
+
+/** 시험용: 캐시를 비우고 실행기를 바꾼다. */
+export function resetAgyModelsCache(runner?: AgyModelsRunner) {
+  globalThis.__mmcChatAgyModels = undefined;
+  agyRunnerOverride = runner;
+}
+
+let agyRunnerOverride: AgyModelsRunner | undefined;
+
+export function runAgyModelsCommand(bin: string, cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(bin, ["models"], { cwd, env, timeout: 20_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) {
+        const tail = String(stderr || "").trim().split(/\r?\n/).slice(-1)[0] ?? "";
+        reject(new Error(`${error.message.split("\n")[0]}${tail ? ` (${tail.slice(0, 200)})` : ""}`));
+        return;
+      }
+      resolve(String(stdout));
+    });
+    child.stdin?.end(); // stdin 을 닫는다(입력 대기 방지)
+  });
+}
+
+export async function agyModels(defaultRunner: AgyModelsRunner): Promise<ModelList> {
+  const now = Date.now();
+  const cached = globalThis.__mmcChatAgyModels;
+  if (cached && !cached.inflight && now - cached.at < (cached.ok ? AGY_CACHE_MS : AGY_FAIL_CACHE_MS)) return cached.list;
+  if (cached?.inflight) return cached.inflight;
+  const run = agyRunnerOverride ?? defaultRunner;
+  const inflight = (async (): Promise<ModelList> => {
+    try {
+      const models = parseAgyModels(await run());
+      const list: ModelList = models.length ? { models } : { models: [], modelsNote: "agy models 가 모델을 하나도 돌려주지 않았습니다." };
+      globalThis.__mmcChatAgyModels = { at: Date.now(), ok: models.length > 0, list, inflight: null };
+      return list;
+    } catch (error) {
+      const list: ModelList = { models: [], modelsNote: `Agy 모델 목록을 가져오지 못했습니다: ${error instanceof Error ? error.message : String(error)}` };
+      globalThis.__mmcChatAgyModels = { at: Date.now(), ok: false, list, inflight: null };
+      return list;
+    }
+  })();
+  globalThis.__mmcChatAgyModels = { at: cached?.at ?? 0, ok: cached?.ok ?? false, list: cached?.list ?? { models: [] }, inflight };
+  return inflight;
+}

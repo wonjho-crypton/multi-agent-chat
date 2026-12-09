@@ -1,0 +1,641 @@
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import type { CarrySummarizer } from "./carryOver.ts";
+import { buildCliCommand, parseCliLine, type CliRunOptions, type CliTarget, type StreamRecord } from "./cliStream.ts";
+import {
+  appendEvent,
+  closeChatDb,
+  getRun,
+  listRunningMeetingIds,
+  listRunningRuns,
+  nowIso,
+  patchRun,
+  publicRun,
+  saveTargetSession,
+  touchConversation,
+  tx,
+  type RunPatch,
+  type RunRow,
+} from "./db.ts";
+import { runDir, workRoot } from "./paths.ts";
+import { CHAT_LIMITS, type ChatRunStep, type ChatRunUsage } from "./types.ts";
+import { mergeLimits, readCodexLimits } from "./usageLimits.ts";
+import { withEstimatedCost } from "./pricing.ts";
+
+/**
+ * 실행기. 서버가 끊겨도 기록이 빠지거나 겹치지 않게 한다.
+ *
+ * CLI 를 서버와 분리해 실행하고(detached + unref, 종료 코드는 .exit 파일), 출력 파일을
+ * chat_runs.out_offset 부터 이어 읽는다. 한 번 읽은 분량의 기록 추가와 offset 갱신은 한 트랜잭션이다 —
+ * 재시작 뒤에도 같은 줄을 두 번 기록하지 않는다.
+ *
+ * 시간 제한으로 끊지 않는다. 중단은 stopRun 뿐이다.
+ * 진행 타이머는 프로세스에 하나(globalThis), 실행 중인 run 이 있을 때만 돈다.
+ */
+
+const TICK_MS = 500;
+/** 준비(앞 대화 정리·spawn) 중 서버가 죽어 pid 가 없는 채 남은 run 을 정리하는 기준. */
+const STALE_PREPARE_MS = 120_000;
+
+interface RuntimeGlobals {
+  emitter: EventEmitter;
+  timer: NodeJS.Timeout | null;
+  ticking: boolean;
+  preparing: Set<string>;
+  summarizer: CarrySummarizer | null | undefined;
+}
+
+declare global {
+   
+  var __mmcChatRuntime: RuntimeGlobals | undefined;
+  // 모듈이 처음 읽힐 때 한 번 등록된다 — 런타임 싱글턴을 버려도(시험의 재시작 흉내) 남아 있어야 한다.
+   
+  var __mmcChatTickHooks: Map<string, () => void | Promise<void>> | undefined;
+}
+
+function rt(): RuntimeGlobals {
+  if (!globalThis.__mmcChatRuntime) {
+    const emitter = new EventEmitter();
+    emitter.setMaxListeners(0);
+    globalThis.__mmcChatRuntime = {
+      emitter,
+      timer: null,
+      ticking: false,
+      preparing: new Set(),
+      summarizer: undefined,
+    };
+  }
+  return globalThis.__mmcChatRuntime;
+}
+
+/** 시험용: 싱글턴(타이머·알림·준비 목록·DB 연결)을 버린다 — 서버 재시작 흉내. */
+export function resetChatRuntimeForTests() {
+  const current = globalThis.__mmcChatRuntime;
+  if (current?.timer) clearInterval(current.timer);
+  current?.emitter.removeAllListeners();
+  globalThis.__mmcChatRuntime = undefined;
+  closeChatDb();
+}
+
+/** 요약기 주입(시험은 가짜를 쓴다). 넣지 않으면 요약기 없이 돈다 — 넘치는 앞 대화는 요약하지 않고 줄여서 붙인다. */
+export function configureChat(deps: { summarizer?: CarrySummarizer | null }) {
+  const r = rt();
+  if ("summarizer" in deps) r.summarizer = deps.summarizer;
+}
+
+export function getSummarizer(): CarrySummarizer | null {
+  return rt().summarizer ?? null;
+}
+
+export function markPreparing(runId: string, on: boolean) {
+  if (on) rt().preparing.add(runId);
+  else rt().preparing.delete(runId);
+}
+
+// ── 알림 ─────────────────────────────────────────────────────────────
+
+export function notifyConversation(conversationId: string) {
+  rt().emitter.emit(`conv:${conversationId}`);
+}
+
+export function onConversationEvent(conversationId: string, listener: () => void): () => void {
+  const emitter = rt().emitter;
+  const key = `conv:${conversationId}`;
+  emitter.on(key, listener);
+  return () => emitter.off(key, listener);
+}
+
+/** 새 기록 알림이나 시간 만료·요청 중단까지 기다린다. 연결마다 타이머로 DB 를 돌지 않는다. */
+export function waitForConversationEvent(conversationId: string, ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      off();
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    const off = onConversationEvent(conversationId, finish);
+    signal?.addEventListener("abort", finish, { once: true });
+  });
+}
+
+// ── 경로·실행 ─────────────────────────────────────────────────────────
+
+export function chatLogDir(): string {
+  return runDir();
+}
+
+export function runFiles(runId: string) {
+  const dir = chatLogDir();
+  return {
+    out: path.join(dir, `${runId}.out`),
+    err: path.join(dir, `${runId}.err`),
+    exit: path.join(dir, `${runId}.exit`),
+    last: path.join(dir, `${runId}.last.txt`),
+  };
+}
+
+const BIN_ENV: Record<CliTarget, string> = {
+  claude: "MMC_CLAUDE_BIN",
+  codex: "MMC_CODEX_BIN",
+  agy: "MMC_AGY_BIN",
+};
+
+/** PATH 에 없을 때 더 찾아보는 곳(서버를 띄운 셸의 PATH 가 짧을 수 있다). */
+function extraBinDirs(): string[] {
+  return [path.join(os.homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+}
+
+function searchDirs(): string[] {
+  const fromPath = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  return [...new Set([...fromPath, ...extraBinDirs()])];
+}
+
+/**
+ * 도구 실행 파일의 경로. MMC_<도구>_BIN 이 있으면 그 값, 없으면 PATH(와 흔한 설치 폴더)에서 도구 이름으로 찾는다.
+ * 찾지 못하면 null — 그 도구는 "설치 안 됨"으로 보이고 고를 수 없다.
+ */
+export function cliBinPath(target: CliTarget): string | null {
+  const fixed = process.env[BIN_ENV[target]];
+  if (fixed) return cliExecutableAt(fixed) ? fixed : null;
+  for (const dir of searchDirs()) {
+    const candidate = path.join(dir, target);
+    if (cliExecutableAt(candidate)) return candidate;
+  }
+  return null;
+}
+
+export function cliExecutable(target: CliTarget): boolean {
+  return cliBinPath(target) !== null;
+}
+
+/**
+ * 일반 채팅에서 도구가 일하는 폴더. 도구는 이 폴더의 파일을 읽고 쓸 수 있는 권한으로 돈다.
+ * 정하지 않으면 홈 전체가 아니라 데이터 폴더 아래의 전용 폴더를 쓴다. 다른 폴더에서 일하게 하려면 MMC_CWD 에 적는다.
+ */
+export function defaultChatCwd(): string {
+  if (process.env.MMC_CWD) return process.env.MMC_CWD;
+  const dir = path.join(workRoot(), "chat");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+/**
+ * 프로세스를 띄울 폴더. agy 는 홈처럼 큰 폴더에서 시작하면 init 뒤 오래 응답이 없을 수 있다.
+ * 그래서 agy 만 전용 빈 폴더에서 띄우고, 작업 폴더는 --add-dir 로 넘긴다.
+ */
+export function spawnCwdFor(target: CliTarget, cwd: string): string {
+  if (target !== "agy") return cwd;
+  const dir = path.join(chatLogDir(), "agy-workspace");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+/**
+ * 도구에 넘기는 환경. 다른 에이전트 세션·Next 서버의 흔적과 이 앱의 설정값(MMC_*, 키 포함)을 지운다.
+ * PATH 는 서버의 것을 그대로 쓰고 흔한 설치 폴더를 뒤에 더한다.
+ */
+export function cliEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (/^(CLAUDECODE|CLAUDE_CODE_|CLAUDE_AGENT_SDK|ANTHROPIC_|CODEX_|ORCA_|__NEXT|NEXT_|MMC_|NODE_OPTIONS$|PORT$)/.test(key)) delete env[key];
+  }
+  env.PATH = [...new Set([...searchDirs(), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])].join(path.delimiter);
+  return env;
+}
+
+/** CLI 를 분리 실행하고 pid 를 돌려준다. stdin 은 반드시 닫는다(codex 가 입력을 기다리며 멈춘다 — 실측). */
+export function spawnCli(input: { runId: string; target: CliTarget; prompt: string; cwd: string; resumeSessionId: string | null; options?: CliRunOptions }): number {
+  const bin = cliBinPath(input.target);
+  if (!bin) throw new Error(`${input.target} 실행 파일을 찾지 못했습니다(설치 안 됨).`);
+  const f = runFiles(input.runId);
+  fs.mkdirSync(chatLogDir(), { recursive: true, mode: 0o700 });
+  const { cmd, args } = buildCliCommand(input.target, bin, input.prompt, input.cwd, input.resumeSessionId, f.last, input.options);
+  const out = fs.openSync(f.out, "w", 0o600);
+  const err = fs.openSync(f.err, "w", 0o600);
+  let pid: number | undefined;
+  try {
+    const child = spawn("/bin/sh", ["-c", 'exit_file="$1"; shift; "$@"; echo $? > "$exit_file"', "mmc-run", f.exit, cmd, ...args], {
+      cwd: spawnCwdFor(input.target, input.cwd),
+      env: cliEnv(),
+      detached: true,
+      stdio: ["ignore", out, err],
+    });
+    pid = child.pid;
+    const runId = input.runId;
+    child.on("exit", () => {
+      setImmediate(() => {
+        try {
+          syncCliRun(runId);
+        } catch {
+          /* 타이머가 다시 시도한다 */
+        }
+      });
+    });
+    child.on("error", () => undefined);
+    child.unref();
+  } finally {
+    fs.closeSync(out);
+    fs.closeSync(err);
+  }
+  if (!pid) throw new Error(`${input.target} 실행을 시작하지 못했습니다.`);
+  return pid;
+}
+
+function cliExecutableAt(bin: string) {
+  try {
+    fs.accessSync(bin, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function readExitCode(file: string): number | null {
+  try {
+    const raw = fs.readFileSync(file, "utf8");
+    const m = raw.match(/^\s*(-?\d+)\s*$/);
+    return m ? Number(m[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readTail(file: string, chars: number): string {
+  try {
+    const raw = fs.readFileSync(file, "utf8").trim();
+    return raw.length > chars ? raw.slice(raw.length - chars) : raw;
+  } catch {
+    return "";
+  }
+}
+
+/** offset 부터 읽어 완성된 줄과 소비한 바이트 수를 돌려준다. untilEnd 면 개행 없는 마지막 조각도 줄로 친다. */
+export function readCompleteLines(file: string, offset: number, untilEnd: boolean): { lines: string[]; consumed: number } {
+  let fd: number;
+  try {
+    fd = fs.openSync(file, "r");
+  } catch {
+    return { lines: [], consumed: 0 };
+  }
+  try {
+    const size = fs.fstatSync(fd).size;
+    if (size <= offset) return { lines: [], consumed: 0 };
+    const buf = Buffer.alloc(size - offset);
+    let read = 0;
+    while (read < buf.length) {
+      const n = fs.readSync(fd, buf, read, buf.length - read, offset + read);
+      if (n <= 0) break;
+      read += n;
+    }
+    const chunk = buf.subarray(0, read);
+    // 0x0A 는 UTF-8 멀티바이트 안에 나오지 않는다 — 마지막 개행에서 자르면 글자가 깨지지 않는다.
+    const lastNl = chunk.lastIndexOf(0x0a);
+    const end = untilEnd ? chunk.length : lastNl + 1;
+    if (end <= 0) return { lines: [], consumed: 0 };
+    const text = chunk.subarray(0, end).toString("utf8");
+    const lines = text.split("\n").filter((line) => line.length > 0);
+    return { lines, consumed: end };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// ── 기록 적용 ─────────────────────────────────────────────────────────
+
+function pushStep(steps: ChatRunStep[], text: string): ChatRunStep[] {
+  const next = [...steps, { at: nowIso(), text }];
+  return next.length > CHAT_LIMITS.maxSteps ? next.slice(next.length - CHAT_LIMITS.maxSteps) : next;
+}
+
+/** 파싱한 기록을 run 에 반영하고 이벤트를 남긴다. 트랜잭션 안에서 부른다. 이벤트를 남겼으면 true. */
+function applyRecords(db: DatabaseSync, run: RunRow, records: StreamRecord[], patch: RunPatch): boolean {
+  let text = patch.text ?? run.text;
+  let steps = patch.steps ?? run.steps;
+  let statusText: string | null | undefined = patch.statusText !== undefined ? patch.statusText : run.statusText ?? null;
+  const runtime = { ...(patch.runtime ?? run.runtime) };
+  let usage: ChatRunUsage | null = patch.usage !== undefined ? patch.usage : run.usage ?? null;
+  let sessionId = patch.sessionId !== undefined ? patch.sessionId : run.sessionId;
+  let servedModel = patch.servedModel !== undefined ? patch.servedModel : run.servedModel ?? null;
+  let pendingDelta = "";
+  let wrote = false;
+  const flushDelta = () => {
+    if (!pendingDelta) return;
+    appendEvent(db, run.conversationId, run.id, { type: "run.delta", runId: run.id, text: pendingDelta });
+    pendingDelta = "";
+    wrote = true;
+  };
+  for (const rec of records) {
+    if (rec.kind === "delta" || rec.kind === "answer") {
+      const piece = rec.kind === "answer" && (runtime.answers ?? 0) > 0 ? `\n\n${rec.text}` : rec.text;
+      if (rec.kind === "answer") runtime.answers = (runtime.answers ?? 0) + 1;
+      text += piece;
+      pendingDelta += piece;
+      // 첫 답 조각을 기록한 시각(출력 파일을 읽은 시각 — 타이머 간격 0.5초 안팎의 오차가 있다).
+      if (piece.trim() && !usage?.firstOutputAt) usage = { ...(usage ?? {}), firstOutputAt: nowIso() };
+      continue;
+    }
+    flushDelta();
+    if (rec.kind === "session") {
+      if (rec.sessionId !== sessionId) {
+        sessionId = rec.sessionId;
+        // 보이는 즉시 저장한다 — 중단된 실행도 이어갈 수 있게. 회의 발언은 매번 새 세션이라 저장하지 않는다.
+        if (!run.meta) saveTargetSession(db, run.conversationId, run.target, { sessionId: rec.sessionId });
+      }
+    } else if (rec.kind === "status") {
+      statusText = rec.text;
+      if (rec.step) steps = pushStep(steps, rec.text);
+      appendEvent(db, run.conversationId, run.id, { type: "run.status", runId: run.id, text: rec.text, ...(rec.step ? { step: true } : {}) });
+      wrote = true;
+    } else if (rec.kind === "final") {
+      runtime.final = { text: rec.text, isError: rec.isError, errorText: rec.errorText };
+    } else if (rec.kind === "usage") {
+      if (rec.mode === "add") {
+        const sum = runtime.stepUsage ?? { inputTokens: 0, outputTokens: 0 };
+        const thinking = (sum.thinkingTokens ?? 0) + (rec.usage.thinkingTokens ?? 0);
+        runtime.stepUsage = {
+          inputTokens: sum.inputTokens + (rec.usage.inputTokens ?? 0),
+          outputTokens: sum.outputTokens + (rec.usage.outputTokens ?? 0),
+          ...(rec.usage.thinkingTokens !== undefined || sum.thinkingTokens !== undefined ? { thinkingTokens: thinking } : {}),
+        };
+        const next: ChatRunUsage = { ...(usage ?? {}) };
+        if (runtime.stepUsage.thinkingTokens !== undefined) next.thinkingTokens = runtime.stepUsage.thinkingTokens;
+        if (rec.usage.inputTokens !== undefined || next.inputTokens !== undefined) next.inputTokens = runtime.stepUsage.inputTokens;
+        if (rec.usage.outputTokens !== undefined || next.outputTokens !== undefined) next.outputTokens = runtime.stepUsage.outputTokens;
+        usage = next;
+      } else if (rec.mode === "fallback") {
+        if (!runtime.stepUsage) usage = { ...(usage ?? {}), ...rec.usage };
+      } else {
+        usage = { ...(usage ?? {}), ...rec.usage };
+      }
+    } else if (rec.kind === "limits") {
+      usage = { ...(usage ?? {}), limits: mergeLimits(usage?.limits, rec.limits) };
+    } else if (rec.kind === "model") {
+      servedModel = rec.model;
+    } else if (rec.kind === "error") {
+      runtime.errors = [...(runtime.errors ?? []), rec.text].slice(-10);
+      const line = `오류: ${rec.text.slice(0, 300)}`;
+      steps = pushStep(steps, line);
+      appendEvent(db, run.conversationId, run.id, { type: "run.status", runId: run.id, text: line, step: true });
+      wrote = true;
+    }
+  }
+  flushDelta();
+  Object.assign(patch, { text, steps, statusText, runtime, usage, sessionId });
+  if (servedModel !== (run.servedModel ?? null)) patch.servedModel = servedModel;
+  return wrote;
+}
+
+/**
+ * 출력 토큰 ÷ (끝난 시각 − 첫 출력 시각). 하나라도 모르거나 구간이 1초 미만이면 비운다(0 으로 쓰지 않는다).
+ * streaming=false(codex·agy)면 항상 비운다 — 답이 덩어리로 한꺼번에 와서 구간이 생성 시간을 뜻하지 않는다
+ * (agy 224토큰이 419 tok/s 로 계산된 적이 있다).
+ */
+export function withSpeed(usage: ChatRunUsage | null | undefined, finishedAt: string, streaming = true): ChatRunUsage | null {
+  if (!usage) return null;
+  const out: ChatRunUsage = { ...usage };
+  delete out.tokensPerSec;
+  const first = usage.firstOutputAt ? Date.parse(usage.firstOutputAt) : NaN;
+  const end = Date.parse(finishedAt);
+  const seconds = (end - first) / 1000;
+  if (streaming && usage.outputTokens !== undefined && usage.outputTokens > 0 && Number.isFinite(seconds) && seconds >= 1) {
+    out.tokensPerSec = Math.round((usage.outputTokens / seconds) * 10) / 10;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function finishRun(db: DatabaseSync, runId: string, patch: RunPatch): RunRow {
+  const finishedAt = nowIso();
+  const cur = getRun(db, runId);
+  const streaming = cur?.target === "claude";
+  const model = (patch.servedModel !== undefined ? patch.servedModel : cur?.servedModel) ?? cur?.model ?? null;
+  const usage = withEstimatedCost(withSpeed(patch.usage !== undefined ? patch.usage : cur?.usage ?? null, finishedAt, streaming), model);
+  patchRun(db, runId, { ...patch, usage, statusText: null, finishedAt });
+  const done = getRun(db, runId)!;
+  appendEvent(db, done.conversationId, done.id, { type: "run.finished", run: publicRun(done) });
+  touchConversation(db, done.conversationId);
+  return done;
+}
+
+/** CLI 종료 코드와 쌓인 결과로 최종 상태를 정한다. 답이 없으면 지어내지 않고 오류로 둔다. */
+function cliOutcome(run: RunRow, code: number, files: ReturnType<typeof runFiles>, patch: RunPatch): RunPatch {
+  const runtime = patch.runtime ?? run.runtime;
+  const text = patch.text ?? run.text;
+  const stderrTail = () => readTail(files.err, 800);
+  const final = runtime.final;
+  const errors = runtime.errors ?? [];
+  const target = run.target as CliTarget;
+  let answer: string | null = null;
+  let errorText: string | null = null;
+  if (target === "codex") {
+    let last = "";
+    try {
+      last = fs.readFileSync(files.last, "utf8");
+    } catch {
+      /* 없을 수 있다 */
+    }
+    answer = last.trim() ? last : text.trim() ? text : null;
+    if (errors.length) errorText = errors[errors.length - 1];
+  } else {
+    answer = final && !final.isError && final.text ? final.text : null;
+    if (final?.isError) errorText = final.errorText;
+    else if (!final && errors.length) errorText = errors[errors.length - 1];
+  }
+  if (code === 0 && answer && !errorText) return { ...patch, status: "done", text: answer, errorText: null };
+  const label = { claude: "Claude Code", codex: "Codex", agy: "Agy" }[target];
+  const fallback = code !== 0 ? `${label} 가 종료 코드 ${code} 로 끝났습니다.` : `${label} 가 답변을 내지 않았습니다.`;
+  return { ...patch, status: "error", errorText: errorText || stderrTail() || fallback };
+}
+
+/**
+ * CLI run 하나를 따라잡는다(동기). 종료됐으면 마무리까지 한다.
+ * 종료 판정을 먼저 읽고 출력을 읽는다 — exit 파일이 있으면 출력은 이미 다 쓰였다.
+ */
+export function syncCliRun(runId: string): void {
+  const first = tx((db) => getRun(db, runId));
+  if (!first || first.status !== "running") return;
+  const conversationId = first.conversationId;
+  let changed = false;
+  if (first.pid === null) {
+    if (!rt().preparing.has(runId) && Date.now() - Date.parse(first.startedAt) > STALE_PREPARE_MS) {
+      tx((db) => {
+        const run = getRun(db, runId);
+        if (!run || run.status !== "running" || run.pid !== null) return;
+        finishRun(db, runId, { status: "interrupted", errorText: "준비 중에 서버가 다시 시작되어 실행하지 못했습니다." });
+        changed = true;
+      });
+    }
+    if (changed) notifyConversation(conversationId);
+    return;
+  }
+  const files = runFiles(runId);
+  let code = readExitCode(files.exit);
+  let dead = false;
+  if (code === null && !pidAlive(first.pid)) {
+    code = readExitCode(files.exit); // 경합: 그 사이 종료 코드를 썼을 수 있다
+    dead = code === null;
+  }
+  const ended = code !== null || dead;
+  tx((db) => {
+    const run = getRun(db, runId);
+    if (!run || run.status !== "running") return;
+    const { lines, consumed } = readCompleteLines(files.out, run.outOffset, ended);
+    const patch: RunPatch = {};
+    if (consumed > 0) {
+      const records = lines.flatMap((line) => parseCliLine(run.target as CliTarget, line));
+      if (applyRecords(db, run, records, patch)) changed = true;
+      patch.outOffset = run.outOffset + consumed;
+    }
+    if (!ended) {
+      if (consumed > 0) patchRun(db, runId, patch);
+      return;
+    }
+    if (code !== null) {
+      const outcome = cliOutcome(run, code, files, patch);
+      // Codex 는 구독 한도를 출력이 아니라 세션 기록에 남긴다. 읽지 못해도 결과는 그대로다.
+      const threadId = run.target === "codex" ? outcome.sessionId ?? patch.sessionId ?? run.sessionId : null;
+      const seen = threadId ? readCodexLimits(threadId, run.startedAt) : null;
+      if (seen?.limits.length) {
+        const base = outcome.usage !== undefined ? outcome.usage : patch.usage ?? run.usage;
+        outcome.usage = { ...(base ?? {}), limits: seen.limits, ...(seen.plan ? { plan: seen.plan } : {}) };
+      }
+      if (seen?.model && !outcome.servedModel && !run.servedModel) outcome.servedModel = seen.model;
+      finishRun(db, runId, outcome);
+    } else {
+      // 사용자가 멈춘 실행은 오류가 아니다 — 죽인 프로세스를 수거가 먼저 발견해도 오류 문구를 남기지 않는다.
+      const byUser = stoppingRuns.has(runId);
+      finishRun(db, runId, { ...patch, status: "interrupted", errorText: byUser ? null : readTail(files.err, 800) || "프로세스가 종료 기록 없이 끝났습니다." });
+    }
+    changed = true;
+  });
+  if (changed) notifyConversation(conversationId);
+}
+
+/** 실행 중인 run 을 따라잡는다(대화 지정 시 그 대화만). 조회 요청과 타이머가 함께 쓴다. */
+export async function catchUp(conversationId?: string): Promise<void> {
+  const running = tx((db) => listRunningRuns(db, conversationId));
+  for (const run of running) {
+    try {
+      syncCliRun(run.id);
+    } catch (error) {
+      console.error("[chat] 따라잡기 실패", run.id, error);
+    }
+  }
+}
+
+export function hasRunningRuns(): boolean {
+  // 진행 상태인 회의는 발언 사이에도 타이머가 살아 있어야 다음 발언이 시작된다.
+  return tx((db) => listRunningRuns(db).length > 0 || listRunningMeetingIds(db).length > 0);
+}
+
+/** 진행 타이머가 돌 때마다 부를 함수(회의의 다음 발언 시작 등). 이름으로 덮어써 HMR 에서 겹치지 않게 한다. */
+export function registerTickHook(name: string, hook: () => void | Promise<void>) {
+  globalThis.__mmcChatTickHooks ??= new Map();
+  globalThis.__mmcChatTickHooks.set(name, hook);
+}
+
+/** 실행 중인 run 이 있으면 진행 타이머를 켠다. 없으면 다음 틱에서 스스로 멈춘다. */
+export function ensureTicker() {
+  const r = rt();
+  if (r.timer) return;
+  if (!hasRunningRuns()) return;
+  r.timer = setInterval(() => void tick(), TICK_MS);
+  r.timer.unref();
+}
+
+async function tick() {
+  const r = rt();
+  if (r.ticking) return;
+  r.ticking = true;
+  try {
+    await catchUp();
+    for (const [name, hook] of globalThis.__mmcChatTickHooks ?? []) {
+      try {
+        await hook();
+      } catch (error) {
+        console.error("[chat] 타이머 훅 오류", name, error);
+      }
+    }
+    if (!hasRunningRuns() && r.timer && r.preparing.size === 0) {
+      clearInterval(r.timer);
+      r.timer = null;
+    }
+  } catch (error) {
+    console.error("[chat] 진행 타이머 오류", error);
+  } finally {
+    r.ticking = false;
+  }
+}
+
+/** 프로세스 그룹이 끝날 때까지 기다린다. 시간 안에 안 끝나면 SIGKILL. */
+async function waitGroupGone(pid: number, ms: number): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < ms) {
+    if (!pidAlive(pid)) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    /* 이미 끝났다 */
+  }
+  const after = Date.now();
+  while (Date.now() - after < 1000 && pidAlive(pid)) await new Promise((r) => setTimeout(r, 50));
+}
+
+/**
+ * 중단. 받은 부분 답은 보존한다. 이미 끝난 run 이면 그대로 돌려준다.
+ * waitExit: 중간 개입처럼 바로 같은 세션을 이어갈 때, 죽인 프로세스가 끝난 뒤에 돌아온다(세션 파일 경합 방지).
+ */
+/** 사용자가 중단을 요청한 run. 같은 프로세스 안에서만 의미가 있다(재시작 뒤에는 원래 문구가 남는다). */
+const stoppingRuns = new Set<string>();
+
+export async function stopRun(runId: string, options: { waitExit?: boolean } = {}): Promise<RunRow | null> {
+  const run = tx((db) => getRun(db, runId));
+  if (!run) return null;
+  if (run.status !== "running") return run;
+  stoppingRuns.add(runId);
+  setTimeout(() => stoppingRuns.delete(runId), 60_000).unref?.();
+  if (run.pid) {
+    try {
+      process.kill(-run.pid, "SIGTERM");
+    } catch {
+      /* 이미 끝났을 수 있다 */
+    }
+    if (options.waitExit) await waitGroupGone(run.pid, 5000);
+  }
+  const done = tx((db) => {
+    const cur = getRun(db, runId);
+    if (!cur || cur.status !== "running") return cur;
+    const patch: RunPatch = {};
+    if (cur.pid) {
+      // 이미 파일에 쓰인 완성된 줄까지는 반영한다(부분 답 보존).
+      const { lines, consumed } = readCompleteLines(runFiles(runId).out, cur.outOffset, false);
+      if (consumed > 0) {
+        applyRecords(db, cur, lines.flatMap((line) => parseCliLine(cur.target as CliTarget, line)), patch);
+        patch.outOffset = cur.outOffset + consumed;
+      }
+    }
+    return finishRun(db, runId, { ...patch, status: "interrupted", errorText: null });
+  });
+  if (done) notifyConversation(done.conversationId);
+  return done;
+}

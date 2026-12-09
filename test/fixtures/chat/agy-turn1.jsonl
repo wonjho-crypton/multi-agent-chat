@@ -1,0 +1,5 @@
+{"event": "init", "conversation_id": "33333333-3333-4333-8333-333333333333", "init": {"cwd": "/tmp/work", "tools": ["(생략)"]}}
+{"event": "step_update", "step_update": {"conversation_id": "33333333-3333-4333-8333-333333333333", "step_index": 0, "state": "DONE", "step_type": "user_input"}}
+{"event": "step_update", "step_update": {"conversation_id": "33333333-3333-4333-8333-333333333333", "step_index": 1, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "5"}}
+{"event": "step_update", "step_update": {"conversation_id": "33333333-3333-4333-8333-333333333333", "step_index": 1, "state": "DONE", "step_type": "agent_response", "text_delta": "\n", "duration_seconds": 3.6362069999999997, "usage": {"input_tokens": 14827, "output_tokens": 36, "thinking_tokens": 34, "cache_read_tokens": 0, "total_tokens": 14863}}}
+{"event": "result", "result": {"conversation_id": "33333333-3333-4333-8333-333333333333", "status": "SUCCESS", "response": "5\n", "duration_seconds": 3.657412, "num_turns": 1, "usage": {"input_tokens": 14827, "output_tokens": 36, "thinking_tokens": 34, "cache_read_tokens": 0, "total_tokens": 14863}}}

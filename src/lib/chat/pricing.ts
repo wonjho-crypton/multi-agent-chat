@@ -1,0 +1,62 @@
+import type { ChatRunUsage } from "./types.ts";
+
+/**
+ * 토큰 → 달러 환산에 쓰는 공개 API 단가(100만 토큰당 달러).
+ * 구독으로 쓰는 도구는 실제로 이 돈이 나가지 않는다 — "API 로 썼다면 얼마"를 보이기 위한 값이다.
+ * 확인한 단가만 넣는다. 표에 없는 모델은 환산하지 않는다(짐작으로 채우지 않는다).
+ */
+export interface ModelPrice {
+  match: RegExp;
+  inputPerM: number;
+  /** 캐시에서 읽은 입력. 없으면 입력 단가를 쓴다. */
+  cachedInputPerM?: number;
+  outputPerM: number;
+  source: string;
+  asOf: string;
+}
+
+export const MODEL_PRICES: readonly ModelPrice[] = [
+  // 2026-12-10 공식 단가표 확인(표준 등급, 입력 27.2만 토큰 이하 요청 기준). 한 실행의 토큰은 여러 요청의 합이라 긴 문맥 할증은 가려내지 못한다 — 이 단가로만 셈한다.
+  ...(
+    [
+      ["gpt-6.1-terra", 1, 0.05, 5],
+      ["gpt-6.2-astra", 8, 0.4, 40],
+      ["gpt-6.2-sol", 2, 0.1, 10],
+      ["gpt-6.1-sol", 2, 0.1, 10],
+      ["gpt-6-astra", 10, 1, 50],
+      ["gpt-6-sol", 2, 0.2, 10],
+      ["gpt-6-luna", 0.1, 0.01, 0.5],
+    ] as const
+  ).map(([id, inputPerM, cachedInputPerM, outputPerM]): ModelPrice => ({
+    match: new RegExp(`^${id.replace(/\./g, "\\.")}$`, "i"),
+    inputPerM,
+    cachedInputPerM,
+    outputPerM,
+    source: "https://developers.openai.com/api/docs/pricing",
+    asOf: "2026-12-10",
+  })),
+];
+
+export function priceFor(model: string | null | undefined): ModelPrice | null {
+  if (!model) return null;
+  return MODEL_PRICES.find((p) => p.match.test(model)) ?? null;
+}
+
+/** 단가를 아는 모델이고 토큰 수가 있으면 달러로 셈한다. 모르면 undefined. */
+export function estimateCostUsd(model: string | null | undefined, usage: ChatRunUsage | null | undefined): number | undefined {
+  const price = priceFor(model);
+  if (!price || !usage) return undefined;
+  if (usage.inputTokens === undefined && usage.outputTokens === undefined) return undefined;
+  const input = usage.inputTokens ?? 0;
+  const cached = Math.min(usage.cachedInputTokens ?? 0, input);
+  const cost = ((input - cached) * price.inputPerM + cached * (price.cachedInputPerM ?? price.inputPerM) + (usage.outputTokens ?? 0) * price.outputPerM) / 1_000_000;
+  return Math.round(cost * 1_000_000) / 1_000_000;
+}
+
+/** 도구가 비용을 주지 않은 실행에 환산값을 붙인다. 도구가 준 값(Claude Code)은 건드리지 않는다. */
+export function withEstimatedCost(usage: ChatRunUsage | null, model: string | null | undefined): ChatRunUsage | null {
+  if (!usage || (usage.costUsd !== undefined && !usage.costEstimated)) return usage;
+  const cost = estimateCostUsd(model, usage);
+  if (cost === undefined) return usage;
+  return { ...usage, costUsd: cost, costEstimated: true };
+}

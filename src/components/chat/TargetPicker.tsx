@@ -1,0 +1,264 @@
+"use client";
+
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronDown } from "lucide-react";
+import {
+  CHAT_TARGET_LABEL,
+  type ChatTargetId,
+  type ChatTargetInfo,
+} from "@/lib/chat/types";
+import { sanitizePreference, targetRequiresModel, type TargetPreference } from "@/lib/chat/clientState";
+import { TARGET_SHORT_LABEL, TargetLogo, modelLabel } from "./agentVisual";
+
+const POPOVER_MAX_PX = 240;
+
+export const SOFT_ACCENT_BORDER = "color-mix(in srgb, var(--chat-accent) 32%, var(--chat-border))";
+
+function optionClass(on: boolean) {
+  return `flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[11px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 ${on ? "font-semibold" : ""}`;
+}
+
+/** 칩에 짧게 보일 "모델 · 강도". 기본값이면 비운다. */
+export function chipDetail(target: ChatTargetInfo, pref: TargetPreference): string {
+  const model = modelLabel(target, pref.model);
+  if (!model) return "";
+  return pref.effort ? `${model} · ${pref.effort}` : model;
+}
+
+/**
+ * 모델·추론 강도 목록. 대상 칩(위로 열림)과 회의실 자리(아래로 열림)가 함께 쓴다.
+ * 가까운 position:relative 조상을 기준으로 놓인다.
+ */
+export function ModelPopover({
+  target,
+  pref,
+  onChange,
+  onClose,
+  left,
+  placement = "above",
+  header,
+}: {
+  target: ChatTargetInfo;
+  pref: TargetPreference;
+  onChange: (pref: TargetPreference) => void;
+  onClose: () => void;
+  left: number;
+  /** 기준 줄의 위(기본) 또는 아래. */
+  placement?: "above" | "below";
+  /** 머리(로고·이름) 자리에 대신 넣을 것. 회의실 자리는 여기에 대상 고르기를 둔다. */
+  header?: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.querySelector<HTMLButtonElement>("[aria-checked='true']")?.focus();
+  }, []);
+  const models = target.models ?? [];
+  const allowDefault = !targetRequiresModel(target);
+  const defaultLabel = modelLabel(target, target.defaultModel);
+  // "기본" 모델에서 강도를 고르면 도구 기본 모델을 명시해 보낸다(강도는 고른 모델의 목록으로만 검증된다).
+  const effortModelId = pref.model ?? (target.defaultModel && models.some((option) => option.id === target.defaultModel) ? target.defaultModel : undefined);
+  const effortModel = models.find((option) => option.id === effortModelId);
+  const efforts = effortModel?.efforts ?? [];
+
+  const pickModel = (model: string | undefined) => onChange(sanitizePreference(target, { model, effort: pref.effort }));
+  const pickEffort = (effort: string | undefined) => onChange(sanitizePreference(target, { model: effort ? effortModelId : pref.model, effort }));
+
+  return (
+    <div
+      ref={ref}
+      role="dialog"
+      aria-label={`${CHAT_TARGET_LABEL[target.id]} 모델과 추론 강도`}
+      className={`absolute z-40 flex max-h-[min(70vh,26rem)] flex-col gap-1.5 overflow-y-auto rounded-lg border p-1.5 shadow-[var(--chat-shadow)] ${placement === "below" ? "top-full mt-1.5" : "bottom-full mb-1.5"}`}
+      style={{ left, width: `min(${POPOVER_MAX_PX}px, 100%)`, borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
+      onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}
+    >
+      {header ?? (
+        <div className="flex min-w-0 items-center gap-1.5 px-1 pt-0.5">
+          <TargetLogo target={target.id} size={12} />
+          <strong className="min-w-0 break-words text-[11px]">{CHAT_TARGET_LABEL[target.id]}</strong>
+        </div>
+      )}
+      <div role="radiogroup" aria-label="모델" className="flex min-w-0 flex-col">
+        {allowDefault && (
+          <button type="button" role="radio" aria-checked={!pref.model} onClick={() => pickModel(undefined)} className={optionClass(!pref.model)}>
+            <span className="min-w-0 flex-1 break-words">기본{defaultLabel ? ` · ${defaultLabel}` : ""}</span>
+            {!pref.model && <Check size={12} aria-hidden="true" style={{ color: "var(--chat-accent)" }} />}
+          </button>
+        )}
+        {models.map((option) => {
+          const on = pref.model === option.id;
+          return (
+            <button key={option.id} type="button" role="radio" aria-checked={on} onClick={() => pickModel(option.id)} className={optionClass(on)}>
+              <span className="min-w-0 flex-1 break-words">{option.label}</span>
+              {on && <Check size={12} aria-hidden="true" style={{ color: "var(--chat-accent)" }} />}
+            </button>
+          );
+        })}
+        {models.length === 0 && (
+          <p className="break-words px-2 py-1 text-[10px] [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>{target.modelsNote ?? "모델 목록 없음"}</p>
+        )}
+      </div>
+      {efforts.length > 0 && (
+        <div className="flex min-w-0 flex-col gap-1 border-t pt-1.5" style={{ borderColor: "var(--chat-border)" }}>
+          <div role="radiogroup" aria-label="추론 강도" className="flex min-w-0 flex-wrap gap-1 px-1">
+            {[undefined, ...efforts].map((effort) => {
+              const on = (pref.effort ?? undefined) === effort;
+              const label = effort ?? `기본${effortModel?.defaultEffort ? ` · ${effortModel.defaultEffort}` : ""}`;
+              return (
+                <button
+                  key={effort ?? "__default"}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => pickEffort(effort)}
+                  className="inline-flex min-h-11 items-center rounded-full border px-2 text-[10px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] sm:min-h-6"
+                  style={{
+                    borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)",
+                    background: on ? "var(--chat-accent-soft)" : "transparent",
+                    color: on ? "var(--chat-text)" : "var(--chat-text-secondary)",
+                    fontWeight: on ? 600 : 400,
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 대상 칩. 누르면 선택/해제, 꺾쇠로 모델·추론 강도를 고른다.
+ * 팝오버는 칩 줄(전체 폭)을 기준으로 놓고 칩 위치에 맞춰 왼쪽을 조정한다 — 오른쪽 칩에서 열어도 화면 밖으로 나가지 않는다.
+ */
+export function TargetPicker({
+  targets,
+  selected,
+  onToggle,
+  prefs,
+  onPrefChange,
+  busyTargets,
+  onOpenModels,
+}: {
+  targets: ChatTargetInfo[];
+  selected: ReadonlySet<ChatTargetId>;
+  onToggle: (id: ChatTargetId) => void;
+  prefs: Partial<Record<ChatTargetId, TargetPreference>>;
+  onPrefChange: (id: ChatTargetId, pref: TargetPreference) => void;
+  busyTargets: ReadonlySet<ChatTargetId>;
+  /** 팝오버를 열 때 — 늦게 오는 모델 목록(Agy)을 다시 읽게 한다. */
+  onOpenModels?: (id: ChatTargetId) => void;
+}) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const chipRefs = useRef<Partial<Record<ChatTargetId, HTMLDivElement | null>>>({});
+  const [openId, setOpenId] = useState<ChatTargetId | null>(null);
+  const [left, setLeft] = useState(0);
+
+  useLayoutEffect(() => {
+    if (!openId) return;
+    const row = rowRef.current;
+    const chip = chipRefs.current[openId];
+    if (!row || !chip) return;
+    const width = Math.min(POPOVER_MAX_PX, row.clientWidth);
+    setLeft(Math.max(0, Math.min(chip.offsetLeft, row.clientWidth - width)));
+  }, [openId]);
+
+  useEffect(() => {
+    if (!openId) return;
+    const onPointer = (event: PointerEvent) => {
+      if (rowRef.current && !rowRef.current.contains(event.target as Node)) setOpenId(null);
+    };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setOpenId(null); };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [openId]);
+
+  const unavailable = targets.filter((target) => !target.available);
+  const openTarget = targets.find((target) => target.id === openId && target.available);
+
+  return (
+    <div className="@container relative min-w-0" ref={rowRef}>
+      <div className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5" role="group" aria-label="답할 모델 선택">
+        {targets.map((target) => {
+          const on = selected.has(target.id);
+          const busy = busyTargets.has(target.id);
+          const pref = sanitizePreference(target, prefs[target.id]);
+          const detail = target.available ? chipDetail(target, pref) : "";
+          const name = CHAT_TARGET_LABEL[target.id];
+          return (
+            <div
+              key={target.id}
+              ref={(node) => { chipRefs.current[target.id] = node; }}
+              className="inline-flex min-w-0 max-w-full items-stretch rounded-full border transition-colors duration-150"
+              style={{
+                borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)",
+                background: on ? "var(--chat-accent-soft)" : "transparent",
+                opacity: target.available ? 1 : 0.5,
+              }}
+            >
+              <button
+                type="button"
+                aria-pressed={on}
+                aria-label={`${name}${detail ? ` (${detail})` : ""}${busy ? " · 답하는 중" : ""}`}
+                disabled={!target.available}
+                onClick={() => onToggle(target.id)}
+                title={!target.available ? target.reason ?? "쓸 수 없음" : on ? `${name} 선택 해제` : `${name} 선택`}
+                className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-l-full py-0.5 pl-1.5 pr-1 text-[11px] font-medium transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] disabled:cursor-not-allowed sm:min-h-7 sm:min-w-8 @sm:justify-start @sm:pr-1.5"
+                style={{ color: on ? "var(--chat-text)" : "var(--chat-text-muted)" }}
+              >
+                <span className="relative inline-flex shrink-0">
+                  <TargetLogo target={target.id} size={15} className={on ? "" : "opacity-60 grayscale"} />
+                  {busy && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full border motion-safe:animate-pulse" style={{ background: "var(--chat-accent)", borderColor: "var(--chat-surface)" }} aria-hidden="true" />}
+                </span>
+                {/* 칩 줄의 실제 폭으로 정한다(컨테이너 쿼리): 좁으면 로고만(선택은 테두리·배경·로고 색), 24rem 이상 짧은 이름,
+                    42rem 이상 모델·강도(길면 말줄임). 모델·강도는 팝오버에서 늘 보인다. */}
+                <span className="hidden whitespace-nowrap @sm:inline" aria-hidden="true">{TARGET_SHORT_LABEL[target.id]}</span>
+                {detail && <span className="hidden max-w-24 truncate text-[10px] font-normal @2xl:inline" style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">{detail}</span>}
+              </button>
+              {target.available && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const opening = openId !== target.id;
+                    setOpenId(opening ? target.id : null);
+                    if (opening) onOpenModels?.(target.id);
+                  }}
+                  aria-expanded={openId === target.id}
+                  aria-haspopup="dialog"
+                  aria-label={`${name} 모델·추론 강도 고르기`}
+                  title="모델·추론 강도"
+                  className="inline-flex min-h-11 min-w-9 items-center justify-center rounded-r-full border-l pr-0.5 transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:min-w-5"
+                  style={{ borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)", color: "var(--chat-text-muted)" }}
+                >
+                  <ChevronDown size={11} aria-hidden="true" className={`transition-transform duration-150 ${openId === target.id ? "rotate-180" : ""}`} />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {unavailable.length > 0 && (
+        <p className="mt-1 break-words text-[10px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>
+          {unavailable.map((target) => `${CHAT_TARGET_LABEL[target.id]}: ${target.reason ?? "쓸 수 없음"}`).join(" · ")}
+        </p>
+      )}
+      {openTarget && (
+        <ModelPopover
+          key={openTarget.id}
+          target={openTarget}
+          pref={sanitizePreference(openTarget, prefs[openTarget.id])}
+          onChange={(pref) => onPrefChange(openTarget.id, pref)}
+          onClose={() => setOpenId(null)}
+          left={left}
+        />
+      )}
+    </div>
+  );
+}

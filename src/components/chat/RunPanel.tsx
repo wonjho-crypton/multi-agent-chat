@@ -1,0 +1,196 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Check, Copy, Link2, Sparkles, Square } from "lucide-react";
+import { renderMarkdown } from "./Markdown";
+import { usageCostLabel } from "@/lib/chat/clientState";
+import { CHAT_TARGET_LABEL, type ChatRun, type ChatTargetInfo } from "@/lib/chat/types";
+import {
+  AGENT_STATE_COLOR,
+  AGENT_STATE_LABEL,
+  AgentAvatar,
+  ICON_BUTTON,
+  describeRunModel,
+  formatTokens,
+  runAgentState,
+  extraStatusText,
+  runElapsed,
+} from "./agentVisual";
+
+const CARRY_LABEL = { verbatim: "원문", summarized: "요약", truncated: "일부 생략" } as const;
+
+/** 본문 규칙(말풍선 없음, 좁은 줄 간격, 긴 글·코드 줄바꿈). */
+const BODY_CLASS =
+  "min-w-0 max-w-full overflow-hidden text-sm leading-5 [overflow-wrap:anywhere] [&_*]:min-w-0 [&_a]:break-words [&_a]:underline [&_code]:break-words [&_li]:break-words [&_p]:break-words [&_pre]:max-w-full [&_pre]:overflow-hidden [&_pre]:whitespace-pre-wrap [&_pre]:break-words [&_table]:min-w-0";
+
+/**
+ * 답 하나. 박스·테두리 없이 머리줄(로고·이름·모델·상태·시간 … 오른쪽에 토큰·앞 대화·복사·중단)과 본문.
+ * 회의 발언(run.meta 가 있음)이면 이름 자리에 자리 이름·역할을 쓰고, 간사 정리·결론을 표시한다.
+ * 단계 진행의 결과(step 이 있음)면 머리에 "N단계"를 붙이고 발언 대신 결과라고 부른다.
+ */
+export function RunPanel({
+  run,
+  target,
+  now,
+  stopping = false,
+  onStop,
+  step,
+}: {
+  run: ChatRun;
+  target: ChatTargetInfo | undefined;
+  now: number;
+  stopping?: boolean;
+  /** 없으면 중단 버튼을 그리지 않는다 — 회의 발언은 아래 "멈춤" 하나로만 멈춘다(발언 하나만 끊으면 회의 차례가 어긋난다). */
+  onStop?: (runId: string) => void;
+  /** 단계 진행에서 이 결과의 단계 번호(1부터). */
+  step?: number;
+}) {
+  const state = runAgentState(run);
+  const running = run.status === "running";
+  const meta = run.meta;
+  const name = meta?.seatName || CHAT_TARGET_LABEL[run.target];
+  const synthesis = run.kind === "synthesis";
+  const conclusion = meta?.part === "conclude";
+  const stepLabel = step ? `${step}단계` : null;
+  const partLabel = conclusion ? "결론" : meta?.part === "facilitate" ? "간사 · 정리" : stepLabel;
+  const noun = stepLabel ? "결과" : meta ? "발언" : "답";
+  const accented = synthesis || conclusion;
+  const stateLabel = meta && state === "writing" ? (stepLabel ? "작성 중" : "발언 중") : AGENT_STATE_LABEL[state];
+  const elapsed = runElapsed(run, now);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  const usage = run.usage;
+  const input = formatTokens(usage?.inputTokens);
+  const output = formatTokens(usage?.outputTokens);
+  const tps = typeof usage?.tokensPerSec === "number" && Number.isFinite(usage.tokensPerSec) && usage.tokensPerSec > 0 ? `${usage.tokensPerSec.toFixed(1)} tok/s` : null;
+  const thinking = formatTokens(usage?.thinkingTokens);
+  const costLabel = usageCostLabel(usage);
+  const tokenText = [input ? `입력 ${input}` : null, output ? `${output} tok` : null, thinking ? `생각 ${thinking}` : null, tps].filter(Boolean).join(" · ");
+  const tokenTitle = [
+    typeof usage?.inputTokens === "number" ? `입력 ${usage.inputTokens.toLocaleString("ko-KR")} 토큰` : null,
+    typeof usage?.outputTokens === "number" ? `출력 ${usage.outputTokens.toLocaleString("ko-KR")} 토큰` : null,
+    typeof usage?.thinkingTokens === "number" ? `생각 ${usage.thinkingTokens.toLocaleString("ko-KR")} 토큰(출력에 포함)` : null,
+    tps ? `출력 속도 ${tps}` : null,
+    // 구독으로 돈 실행(한도 정보가 있거나 서버가 단가로 셈한 값)은 청구액이 아니라 환산이다. 실제 API 청구만 "비용".
+    costLabel && typeof usage?.costUsd === "number" ? `${costLabel} $${usage.costUsd.toFixed(4)}` : null,
+  ].filter(Boolean).join(" · ");
+
+  const carry = run.carry;
+  const carryTitle = carry.mode !== "none" ? `앞 대화 ${carry.turns}건을 붙여 보냄 · ${carry.chars.toLocaleString("ko-KR")}자 · ${CARRY_LABEL[carry.mode]}` : "";
+  const modelText = describeRunModel(target, run);
+  const modelTitle = run.servedModel && run.servedModel !== modelText ? `실제 모델: ${run.servedModel}` : undefined;
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(run.text);
+      setCopied(true);
+    } catch { /* 복사 권한 없음 */ }
+  };
+
+  return (
+    <section
+      className={`flex min-w-0 flex-col py-1 ${accented ? "border-l-2 pl-3" : ""}`}
+      style={accented ? { borderColor: "var(--chat-accent)" } : undefined}
+      aria-label={`${synthesis ? "종합 · " : partLabel ? `${partLabel} · ` : ""}${name} ${noun}`}
+      aria-busy={running}
+    >
+      {/* 왼쪽 묶음(로고·이름·모델·상태·시간)은 낱말 단위로만 줄바꿈하고 min-width 를 내용에 맡긴다 —
+          자리가 모자라면 오른쪽 묶음(토큰·앞 대화·복사·중단)이 통째로 다음 줄로 내려간다. */}
+      <header className="mb-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs [word-break:keep-all]">
+        <div className="flex max-w-full flex-[1_1_auto] flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          {/* 자리 이름은 20자까지라 좁은 화면에서 줄어들 수 있어야 한다(보통 답의 짧은 이름은 줄이지 않는다). */}
+          <span className={`inline-flex items-center gap-1.5 ${meta ? "min-w-0 max-w-full" : "shrink-0"}`}>
+            <AgentAvatar target={run.target} state={state} size={20} />
+            {synthesis && (
+              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[10px] font-semibold leading-4" style={{ background: "var(--chat-accent-soft)", color: "var(--chat-accent)" }}>
+                <Sparkles size={10} aria-hidden="true" />
+                종합
+              </span>
+            )}
+            {partLabel && (
+              <span
+                className="inline-flex shrink-0 items-center rounded-full px-1.5 text-[10px] font-semibold leading-4"
+                style={conclusion ? { background: "var(--chat-accent-soft)", color: "var(--chat-accent)" } : { background: "var(--chat-surface-muted)", color: "var(--chat-text-secondary)" }}
+              >
+                {partLabel}
+              </span>
+            )}
+            <strong className={`text-xs font-semibold tracking-[-0.01em] ${meta ? "min-w-0 break-words [overflow-wrap:anywhere]" : "whitespace-nowrap"}`} style={{ color: "var(--chat-text)" }}>{name}</strong>
+          </span>
+          {meta?.role && (
+            <span className="min-w-0 max-w-[min(24ch,100%)] truncate text-[10px]" style={{ color: "var(--chat-text-muted)" }} title={meta.role}>{meta.role}</span>
+          )}
+          <span className="break-words text-[10px]" style={{ color: "var(--chat-text-muted)" }} title={modelTitle}>{modelText}</span>
+          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[10px] font-semibold" style={{ color: AGENT_STATE_COLOR[state] }}>
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full bg-current ${running ? "motion-safe:animate-pulse" : ""}`} aria-hidden="true" />
+            {stateLabel}
+            {elapsed && <span className="font-normal tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{elapsed}</span>}
+          </span>
+          {extraStatusText(run) && (
+            <span className="min-w-0 break-words text-[10px] [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-secondary)" }}>{extraStatusText(run)}</span>
+          )}
+        </div>
+        {(tokenText || carry.mode !== "none" || run.text || running) && (
+          <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-x-1.5">
+            {tokenText && (
+              <span className="break-words text-[10px] tabular-nums" style={{ color: "var(--chat-text-muted)" }} title={tokenTitle}>{tokenText}</span>
+            )}
+            {carry.mode !== "none" && (
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px]" style={{ color: "var(--chat-text-muted)" }} title={carryTitle} aria-label={carryTitle}>
+                <Link2 size={10} aria-hidden="true" />
+                앞 대화 {carry.turns}건
+              </span>
+            )}
+            {run.text && !running && (
+              <button type="button" onClick={() => void copy()} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={copied ? "복사됨" : `${name} ${noun} 복사`} title={copied ? "복사됨" : `${noun} 복사`}>
+                {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+              </button>
+            )}
+            {running && onStop && (
+              <button
+                type="button"
+                onClick={() => onStop(run.id)}
+                disabled={stopping}
+                className={`${ICON_BUTTON} gap-1 px-1.5 text-[10px] font-semibold`}
+                style={{ color: "var(--chat-text-secondary)" }}
+                aria-label={`${name} 답 중단`}
+                title="이 답 중단"
+              >
+                <Square size={10} aria-hidden="true" fill="currentColor" />
+                {stopping ? "중단 중" : "중단"}
+              </button>
+            )}
+          </div>
+        )}
+      </header>
+      {run.text ? (
+        <div className={BODY_CLASS} style={{ color: "var(--chat-text)" }}>{renderMarkdown(run.text)}</div>
+      ) : running ? (
+        <p className="text-sm leading-5" style={{ color: "var(--chat-text-muted)" }}>{stepLabel ? "작업 중…" : meta ? "발언 작성 중…" : "응답 작성 중…"}</p>
+      ) : null}
+      {run.steps.length > 0 && (
+        <details className="mt-1 min-w-0 text-[11px]" style={{ color: "var(--chat-text-secondary)" }}>
+          <summary className="inline-flex min-h-11 cursor-pointer items-center rounded transition-colors duration-150 hover:text-[var(--chat-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] sm:min-h-6">
+            작업 상세 {run.steps.length}
+          </summary>
+          <ol className="min-w-0 space-y-0.5 pb-1 pl-2">
+            {run.steps.map((step, index) => (
+              <li key={`${step.at}-${index}`} className="break-words [overflow-wrap:anywhere]">{step.text}</li>
+            ))}
+          </ol>
+        </details>
+      )}
+      {/* 중단은 머리줄의 "중단됨"으로 충분하다 — 서버가 중단 실행에 남기는 종료 사유를 "오류"로 보이지 않는다. */}
+      {run.errorText && run.status !== "interrupted" && (
+        <p className="mt-1 break-words text-xs leading-5 [overflow-wrap:anywhere]" style={{ color: AGENT_STATE_COLOR.error }}>
+          오류: {run.errorText}
+        </p>
+      )}
+    </section>
+  );
+}

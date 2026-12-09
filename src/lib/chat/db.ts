@@ -1,0 +1,448 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type {
+  ChatAttachment,
+  ChatCarryInfo,
+  ChatConversationKind,
+  ChatConversationSummary,
+  ChatEvent,
+  ChatRun,
+  ChatRunKind,
+  ChatRunMeta,
+  ChatRunStatus,
+  ChatRunStep,
+  ChatRunUsage,
+  ChatTargetId,
+  ChatTargetSelection,
+  ChatTurn,
+} from "./types.ts";
+import type { StoredMeeting } from "./meetingPlan.ts";
+import { chatDbPath } from "./paths.ts";
+
+/**
+ * 채팅 DB. 파일 하나(node:sqlite DatabaseSync + WAL + busy_timeout).
+ *
+ * chat_runs 의 runtime_json 은 출력 파서가 끝까지 기억해야 하는 값(최종 결과 줄, codex 의 마지막 답 등)을
+ * 서버를 다시 띄운 뒤에도 잃지 않으려고 둔다.
+ */
+
+export { chatDbPath };
+
+interface DbCache {
+  path: string;
+  db: DatabaseSync;
+}
+
+declare global {
+   
+  var __mmcChatDb: DbCache | undefined;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS chat_conversations (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL DEFAULT 'chat',
+  plan_json TEXT
+);
+CREATE TABLE IF NOT EXISTS chat_turns (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  targets_json TEXT NOT NULL,
+  attachments_json TEXT NOT NULL DEFAULT '[]',
+  client_request_id TEXT UNIQUE,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_turns_conv ON chat_turns(conversation_id, seq);
+CREATE TABLE IF NOT EXISTS chat_runs (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  target TEXT NOT NULL,
+  model TEXT,
+  effort TEXT,
+  served_model TEXT,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  status_text TEXT,
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  error_text TEXT,
+  carry_json TEXT NOT NULL DEFAULT '{"mode":"none","turns":0,"chars":0}',
+  carried_turn_ids_json TEXT NOT NULL DEFAULT '[]',
+  carried_run_ids_json TEXT NOT NULL DEFAULT '[]',
+  usage_json TEXT,
+  session_id TEXT,
+  cwd TEXT,
+  pid INTEGER,
+  out_offset INTEGER NOT NULL DEFAULT 0,
+  client_request_id TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  runtime_json TEXT NOT NULL DEFAULT '{}',
+  meta_json TEXT
+);
+CREATE INDEX IF NOT EXISTS chat_runs_conv ON chat_runs(conversation_id, started_at);
+CREATE INDEX IF NOT EXISTS chat_runs_status ON chat_runs(status);
+CREATE UNIQUE INDEX IF NOT EXISTS chat_runs_client_request ON chat_runs(client_request_id) WHERE client_request_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS chat_target_sessions (
+  conversation_id TEXT NOT NULL,
+  target TEXT NOT NULL,
+  session_id TEXT,
+  cwd TEXT,
+  PRIMARY KEY (conversation_id, target)
+);
+CREATE TABLE IF NOT EXISTS chat_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id TEXT NOT NULL,
+  run_id TEXT,
+  type TEXT NOT NULL,
+  data_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_events_conv ON chat_events(conversation_id, id);
+CREATE TABLE IF NOT EXISTS chat_attachments (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  stored_name TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+`;
+
+export function chatDb(): DatabaseSync {
+  const file = chatDbPath();
+  const cached = globalThis.__mmcChatDb;
+  if (cached && cached.path === file) return cached.db;
+  if (cached) {
+    try { cached.db.close(); } catch { /* 이미 닫힘 */ }
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA journal_mode=WAL;");
+  db.exec("PRAGMA busy_timeout=5000;");
+  db.exec(SCHEMA);
+  globalThis.__mmcChatDb = { path: file, db };
+  return db;
+}
+
+/** 시험용: 연결을 닫아 다음 호출이 새로 연다(재시작 흉내). */
+export function closeChatDb() {
+  const cached = globalThis.__mmcChatDb;
+  if (cached) {
+    try { cached.db.close(); } catch { /* 무시 */ }
+  }
+  globalThis.__mmcChatDb = undefined;
+}
+
+/** 쓰기 트랜잭션. fn 은 동기여야 한다(중간에 await 하면 다른 요청이 끼어든다). */
+export function tx<T>(fn: (db: DatabaseSync) => T): T {
+  const db = chatDb();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = fn(db);
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch { /* 무시 */ }
+    throw error;
+  }
+}
+
+/** 읽기 스냅샷. 안의 여러 SELECT 가 같은 시점을 본다. */
+export function readTx<T>(fn: (db: DatabaseSync) => T): T {
+  const db = chatDb();
+  db.exec("BEGIN");
+  try {
+    const result = fn(db);
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch { /* 무시 */ }
+    throw error;
+  }
+}
+
+export const nowIso = () => new Date().toISOString();
+
+function parseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== "string" || !raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export type Row = Record<string, unknown>;
+
+export interface RunRuntimeState {
+  /** CLI 결과 줄(claude result / agy result). */
+  final?: { text: string | null; isError: boolean; errorText: string | null };
+  /** CLI 가 낸 오류 줄들(codex error/turn.failed 등). */
+  errors?: string[];
+  /** codex agent_message 개수(이어 붙일 때 빈 줄 구분용). */
+  answers?: number;
+  /** agy: 단계별 사용량 합(result 의 usage 는 대화 누적이라 이어가기에서 쓸 수 없다). */
+  stepUsage?: { inputTokens: number; outputTokens: number; thinkingTokens?: number };
+}
+
+export interface RunRow extends ChatRun {
+  sessionId: string | null;
+  cwd: string | null;
+  pid: number | null;
+  outOffset: number;
+  clientRequestId: string | null;
+  carriedTurnIds: string[];
+  carriedRunIds: string[];
+  runtime: RunRuntimeState;
+}
+
+export function rowToRun(row: Row): RunRow {
+  const usage = parseJson<ChatRunUsage | null>(row.usage_json, null);
+  const run: RunRow = {
+    id: String(row.id),
+    conversationId: String(row.conversation_id),
+    turnId: String(row.turn_id),
+    target: row.target as ChatTargetId,
+    kind: row.kind as ChatRunKind,
+    status: row.status as ChatRunStatus,
+    text: String(row.text ?? ""),
+    steps: parseJson<ChatRunStep[]>(row.steps_json, []),
+    carry: parseJson<ChatCarryInfo>(row.carry_json, { mode: "none", turns: 0, chars: 0 }),
+    startedAt: String(row.started_at),
+    sessionId: (row.session_id as string | null) ?? null,
+    cwd: (row.cwd as string | null) ?? null,
+    pid: row.pid === null || row.pid === undefined ? null : Number(row.pid),
+    outOffset: Number(row.out_offset ?? 0),
+    clientRequestId: (row.client_request_id as string | null) ?? null,
+    carriedTurnIds: parseJson<string[]>(row.carried_turn_ids_json, []),
+    carriedRunIds: parseJson<string[]>(row.carried_run_ids_json, []),
+    runtime: parseJson<RunRuntimeState>(row.runtime_json, {}),
+  };
+  const meta = parseJson<ChatRunMeta | null>(row.meta_json, null);
+  if (meta) run.meta = meta;
+  if (row.model) run.model = String(row.model);
+  if (row.effort) run.effort = String(row.effort);
+  if (row.served_model) run.servedModel = String(row.served_model);
+  if (row.status_text) run.statusText = String(row.status_text);
+  if (row.error_text) run.errorText = String(row.error_text);
+  if (usage) run.usage = usage;
+  if (row.finished_at) run.finishedAt = String(row.finished_at);
+  return run;
+}
+
+/** 화면에 보내는 모양. 서버 전용 필드를 뺀다. */
+export function publicRun(run: RunRow | ChatRun): ChatRun {
+  const out: ChatRun = {
+    id: run.id,
+    conversationId: run.conversationId,
+    turnId: run.turnId,
+    target: run.target,
+    kind: run.kind,
+    status: run.status,
+    text: run.text,
+    steps: run.steps,
+    carry: run.carry,
+    startedAt: run.startedAt,
+  };
+  if (run.model) out.model = run.model;
+  if (run.effort) out.effort = run.effort;
+  if (run.servedModel) out.servedModel = run.servedModel;
+  if (run.statusText) out.statusText = run.statusText;
+  if (run.errorText) out.errorText = run.errorText;
+  if (run.usage) out.usage = run.usage;
+  if (run.finishedAt) out.finishedAt = run.finishedAt;
+  if (run.meta) out.meta = run.meta;
+  return out;
+}
+
+export function rowToTurn(row: Row): ChatTurn {
+  return {
+    id: String(row.id),
+    conversationId: String(row.conversation_id),
+    seq: Number(row.seq),
+    text: String(row.text),
+    targets: parseJson<ChatTargetSelection[]>(row.targets_json, []),
+    attachments: parseJson<ChatAttachment[]>(row.attachments_json, []),
+    createdAt: String(row.created_at),
+  };
+}
+
+export function rowToConversation(row: Row, participants: ChatTargetId[] = []): ChatConversationSummary {
+  const kind: ChatConversationKind = row.kind === "meeting" ? "meeting" : "chat";
+  // 회의는 발언과 발언 사이에 실행 중인 것이 없는 순간이 있다 — 진행 상태면 계속 "진행 중"으로 본다.
+  const meetingRunning = kind === "meeting" && parseJson<StoredMeeting | null>(row.plan_json, null)?.state === "running";
+  return {
+    id: String(row.id),
+    kind,
+    title: String(row.title),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    archived: Number(row.archived) === 1,
+    running: Number(row.running ?? 0) > 0 || meetingRunning,
+    participants,
+  };
+}
+
+export function getMeetingPlan(db: DatabaseSync, conversationId: string): StoredMeeting | null {
+  const row = db.prepare(`SELECT kind, plan_json FROM chat_conversations WHERE id = ?`).get(conversationId) as Row | undefined;
+  if (!row || row.kind !== "meeting") return null;
+  return parseJson<StoredMeeting | null>(row.plan_json, null);
+}
+
+export function saveMeetingPlan(db: DatabaseSync, conversationId: string, plan: StoredMeeting) {
+  db.prepare(`UPDATE chat_conversations SET plan_json = ? WHERE id = ?`).run(JSON.stringify(plan), conversationId);
+}
+
+/** 진행 상태인 회의의 대화 id. 진행 타이머가 다음 발언을 시작할 대상이다. */
+export function listRunningMeetingIds(db: DatabaseSync): string[] {
+  const rows = db.prepare(`SELECT id, plan_json FROM chat_conversations WHERE kind = 'meeting' AND plan_json IS NOT NULL AND archived = 0`).all() as Row[];
+  return rows.filter((r) => parseJson<StoredMeeting | null>(r.plan_json, null)?.state === "running").map((r) => String(r.id));
+}
+
+/** 이 대화에서 실행(답·종합)이 있는 대상, 처음 참여한 순서. */
+export function listParticipants(db: DatabaseSync, conversationId: string): ChatTargetId[] {
+  const rows = db
+    .prepare(`SELECT target, MIN(rowid) AS first FROM chat_runs WHERE conversation_id = ? GROUP BY target ORDER BY first`)
+    .all(conversationId) as Row[];
+  return rows.map((r) => r.target as ChatTargetId);
+}
+
+const CONVERSATION_SELECT = `SELECT c.*, (SELECT COUNT(*) FROM chat_runs r WHERE r.conversation_id = c.id AND r.status = 'running') AS running FROM chat_conversations c`;
+
+export function getConversation(db: DatabaseSync, id: string): ChatConversationSummary | null {
+  const row = db.prepare(`${CONVERSATION_SELECT} WHERE c.id = ?`).get(id) as Row | undefined;
+  return row ? rowToConversation(row, listParticipants(db, id)) : null;
+}
+
+export function listConversationRows(db: DatabaseSync, limit: number): ChatConversationSummary[] {
+  const rows = db.prepare(`${CONVERSATION_SELECT} ORDER BY c.updated_at DESC LIMIT ?`).all(limit) as Row[];
+  return rows.map((row) => rowToConversation(row, listParticipants(db, String(row.id))));
+}
+
+export function getRun(db: DatabaseSync, id: string): RunRow | null {
+  const row = db.prepare(`SELECT * FROM chat_runs WHERE id = ?`).get(id) as Row | undefined;
+  return row ? rowToRun(row) : null;
+}
+
+export function getTurn(db: DatabaseSync, id: string): ChatTurn | null {
+  const row = db.prepare(`SELECT * FROM chat_turns WHERE id = ?`).get(id) as Row | undefined;
+  return row ? rowToTurn(row) : null;
+}
+
+export function listTurns(db: DatabaseSync, conversationId: string): ChatTurn[] {
+  return (db.prepare(`SELECT * FROM chat_turns WHERE conversation_id = ? ORDER BY seq`).all(conversationId) as Row[]).map(rowToTurn);
+}
+
+export function listRuns(db: DatabaseSync, conversationId: string): RunRow[] {
+  return (db.prepare(`SELECT * FROM chat_runs WHERE conversation_id = ? ORDER BY started_at, rowid`).all(conversationId) as Row[]).map(rowToRun);
+}
+
+export function listRunningRuns(db: DatabaseSync, conversationId?: string): RunRow[] {
+  const rows = conversationId
+    ? db.prepare(`SELECT * FROM chat_runs WHERE status = 'running' AND conversation_id = ? ORDER BY rowid`).all(conversationId)
+    : db.prepare(`SELECT * FROM chat_runs WHERE status = 'running' ORDER BY rowid`).all();
+  return (rows as Row[]).map(rowToRun);
+}
+
+export function lastEventId(db: DatabaseSync, conversationId: string): number {
+  const row = db.prepare(`SELECT MAX(id) AS id FROM chat_events WHERE conversation_id = ?`).get(conversationId) as Row | undefined;
+  return Number(row?.id ?? 0) || 0;
+}
+
+/** 분포 없는 이벤트 본문(id·at 는 DB 가 붙인다). */
+export type ChatEventPayload = ChatEvent extends infer E ? (E extends ChatEvent ? Omit<E, "id" | "at"> : never) : never;
+
+export function appendEvent(db: DatabaseSync, conversationId: string, runId: string | null, payload: ChatEventPayload): number {
+  const { type, ...rest } = payload as { type: string } & Record<string, unknown>;
+  const result = db
+    .prepare(`INSERT INTO chat_events (conversation_id, run_id, type, data_json, created_at) VALUES (?, ?, ?, ?, ?)`)
+    .run(conversationId, runId, type, JSON.stringify(rest), nowIso());
+  return Number((result as { lastInsertRowid?: number | bigint }).lastInsertRowid);
+}
+
+export function readEventsAfter(db: DatabaseSync, conversationId: string, after: number, limit = 500): ChatEvent[] {
+  const rows = db
+    .prepare(`SELECT * FROM chat_events WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT ?`)
+    .all(conversationId, after, limit) as Row[];
+  return rows.map((row) => ({ id: Number(row.id), at: String(row.created_at), type: String(row.type), ...parseJson<Record<string, unknown>>(row.data_json, {}) }) as unknown as ChatEvent);
+}
+
+export function touchConversation(db: DatabaseSync, conversationId: string) {
+  db.prepare(`UPDATE chat_conversations SET updated_at = ? WHERE id = ?`).run(nowIso(), conversationId);
+}
+
+export interface RunPatch {
+  status?: ChatRunStatus;
+  servedModel?: string | null;
+  text?: string;
+  statusText?: string | null;
+  steps?: ChatRunStep[];
+  errorText?: string | null;
+  carry?: ChatCarryInfo;
+  carriedTurnIds?: string[];
+  carriedRunIds?: string[];
+  usage?: ChatRunUsage | null;
+  sessionId?: string | null;
+  cwd?: string | null;
+  pid?: number | null;
+  outOffset?: number;
+  finishedAt?: string | null;
+  runtime?: RunRuntimeState;
+}
+
+const PATCH_COLUMNS: Record<keyof RunPatch, [string, (v: unknown) => unknown]> = {
+  status: ["status", (v) => v],
+  servedModel: ["served_model", (v) => v ?? null],
+  text: ["text", (v) => v],
+  statusText: ["status_text", (v) => v ?? null],
+  steps: ["steps_json", (v) => JSON.stringify(v)],
+  errorText: ["error_text", (v) => v ?? null],
+  carry: ["carry_json", (v) => JSON.stringify(v)],
+  carriedTurnIds: ["carried_turn_ids_json", (v) => JSON.stringify(v)],
+  carriedRunIds: ["carried_run_ids_json", (v) => JSON.stringify(v)],
+  usage: ["usage_json", (v) => (v ? JSON.stringify(v) : null)],
+  sessionId: ["session_id", (v) => v ?? null],
+  cwd: ["cwd", (v) => v ?? null],
+  pid: ["pid", (v) => v ?? null],
+  outOffset: ["out_offset", (v) => v],
+  finishedAt: ["finished_at", (v) => v ?? null],
+  runtime: ["runtime_json", (v) => JSON.stringify(v ?? {})],
+};
+
+export function patchRun(db: DatabaseSync, runId: string, patch: RunPatch) {
+  const sets: string[] = [];
+  const values: (string | number | null)[] = [];
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    const [column, encode] = PATCH_COLUMNS[key as keyof RunPatch];
+    sets.push(`${column} = ?`);
+    values.push(encode(value) as string | number | null);
+  }
+  if (!sets.length) return;
+  db.prepare(`UPDATE chat_runs SET ${sets.join(", ")} WHERE id = ?`).run(...values, runId);
+}
+
+export function getTargetSession(db: DatabaseSync, conversationId: string, target: ChatTargetId): { sessionId: string | null; cwd: string | null } | null {
+  const row = db.prepare(`SELECT * FROM chat_target_sessions WHERE conversation_id = ? AND target = ?`).get(conversationId, target) as Row | undefined;
+  return row ? { sessionId: (row.session_id as string | null) ?? null, cwd: (row.cwd as string | null) ?? null } : null;
+}
+
+export function saveTargetSession(db: DatabaseSync, conversationId: string, target: ChatTargetId, patch: { sessionId?: string | null; cwd?: string | null }) {
+  const current = getTargetSession(db, conversationId, target);
+  const sessionId = patch.sessionId !== undefined ? patch.sessionId : current?.sessionId ?? null;
+  const cwd = patch.cwd !== undefined ? patch.cwd : current?.cwd ?? null;
+  db.prepare(
+    `INSERT INTO chat_target_sessions (conversation_id, target, session_id, cwd) VALUES (?, ?, ?, ?)
+     ON CONFLICT(conversation_id, target) DO UPDATE SET session_id = excluded.session_id, cwd = excluded.cwd`
+  ).run(conversationId, target, sessionId, cwd);
+}
