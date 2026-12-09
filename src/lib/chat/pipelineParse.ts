@@ -23,6 +23,7 @@ const ALIASES: [RegExp, ChatTargetId][] = [
   [/클로드\s*코드|claude\s*code|클로드|claude|오퍼스|opus|소넷|sonnet/i, "claude"],
   [/코덱스|codex|챗\s*지피티|chat\s*gpt|지피티|gpt/i, "codex"],
   [/안티\s*그래비티|antigravity|에이지와이|agy|제미나이|gemini/i, "agy"],
+  [/로컬\s*모델|로컬|local|올라마|ollama|엘엠\s*스튜디오|lm\s*studio/i, "local"],
 ];
 
 const ALIAS_ANY = new RegExp(ALIASES.map(([re]) => `(?:${re.source})`).join("|"), "gi");

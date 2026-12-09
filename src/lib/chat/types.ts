@@ -2,14 +2,15 @@
  * 서버와 화면이 함께 쓰는 계약. Node 전용 모듈을 import 하지 않는다(브라우저 번들에 들어간다).
  */
 
-export type ChatTargetId = "claude" | "codex" | "agy";
+export type ChatTargetId = "claude" | "codex" | "agy" | "local";
 
-export const CHAT_TARGET_IDS: readonly ChatTargetId[] = ["claude", "codex", "agy"];
+export const CHAT_TARGET_IDS: readonly ChatTargetId[] = ["claude", "codex", "agy", "local"];
 
 export const CHAT_TARGET_LABEL: Record<ChatTargetId, string> = {
   claude: "Claude Code",
   codex: "Codex",
   agy: "Agy",
+  local: "Local",
 };
 
 /**

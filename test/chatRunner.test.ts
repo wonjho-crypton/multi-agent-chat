@@ -18,7 +18,7 @@ const binDir = path.join(root, "bin");
 const FAKE_CLI = `#!/bin/sh
 name=$(basename "$0")
 D="$FAKE_CLI_DIR"
-{ printf '%s' "$name"; for a in "$@"; do printf '\\037%s' "$a"; done; printf '\\036'; } >> "$D/args-$name.log"
+{ printf '%s' "$name"; for a in "$@"; do printf '\\037%s' "$a"; done; printf '\\036'; } >> "$D/args-$name-$FAKE_CLI_CASE.log"
 resume=0; last=""; prev=""
 for a in "$@"; do
   case "$a" in --resume|--conversation|resume) resume=1;; esac
@@ -55,10 +55,13 @@ function setMode(mode: string, sleep = "0.01") {
   fs.writeFileSync(path.join(fakeDir, "sleep"), sleep);
 }
 
-/** 대상별 호출 기록(같은 대상은 동시에 돌지 않으므로 순서가 보장된다). */
+/**
+ * 대상별 호출 기록(같은 대상은 동시에 돌지 않으므로 순서가 보장된다).
+ * 기록 파일은 시험 한 건마다 따로 쓴다 — 앞 시험에서 멈춘 프로세스가 늦게 남긴 줄이 섞이지 않게.
+ */
 function argsLog(): string[][] {
   return ["claude", "codex", "agy"].flatMap((name) => {
-    const file = path.join(fakeDir, `args-${name}.log`);
+    const file = path.join(fakeDir, `args-${name}-${caseNo}.log`);
     const raw = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
     return raw.split("\x1e").filter(Boolean).map((rec) => rec.split("\x1f"));
   });
@@ -138,6 +141,7 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     process.env.MMC_DB = path.join(root, `case-${caseNo}.sqlite3`);
     process.env.MMC_RUN_DIR = path.join(root, `logs-${caseNo}`);
     runner.configureChat({ summarizer: null });
+    process.env.FAKE_CLI_CASE = String(caseNo);
     setMode("normal");
     for (const f of fs.readdirSync(fakeDir)) if (f.startsWith("override-") || f.startsWith("args-")) fs.rmSync(path.join(fakeDir, f));
   });

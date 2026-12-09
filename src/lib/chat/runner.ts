@@ -25,6 +25,7 @@ import { runDir, workRoot } from "./paths.ts";
 import { CHAT_LIMITS, type ChatRunStep, type ChatRunUsage } from "./types.ts";
 import { mergeLimits, readCodexLimits } from "./usageLimits.ts";
 import { withEstimatedCost } from "./pricing.ts";
+import { LocalRequestError, streamChatCompletion, type LocalConfig, type LocalMessage } from "./openaiCompat.ts";
 
 /**
  * 실행기. 서버가 끊겨도 기록이 빠지거나 겹치지 않게 한다.
@@ -47,6 +48,14 @@ interface RuntimeGlobals {
   ticking: boolean;
   preparing: Set<string>;
   summarizer: CarrySummarizer | null | undefined;
+  /** local 도구의 진행 중인 요청. 서버 프로세스 안에만 있다 — 재시작하면 사라진다. */
+  local: Map<string, LocalHandle>;
+}
+
+interface LocalHandle {
+  abort: AbortController;
+  /** 받았지만 아직 DB 에 쓰지 않은 답 조각. */
+  pending: string;
 }
 
 declare global {
@@ -67,6 +76,7 @@ function rt(): RuntimeGlobals {
       ticking: false,
       preparing: new Set(),
       summarizer: undefined,
+      local: new Map(),
     };
   }
   return globalThis.__mmcChatRuntime;
@@ -76,6 +86,7 @@ function rt(): RuntimeGlobals {
 export function resetChatRuntimeForTests() {
   const current = globalThis.__mmcChatRuntime;
   if (current?.timer) clearInterval(current.timer);
+  for (const handle of current?.local.values() ?? []) handle.abort.abort();
   current?.emitter.removeAllListeners();
   globalThis.__mmcChatRuntime = undefined;
   closeChatDb();
@@ -425,7 +436,7 @@ export function withSpeed(usage: ChatRunUsage | null | undefined, finishedAt: st
 function finishRun(db: DatabaseSync, runId: string, patch: RunPatch): RunRow {
   const finishedAt = nowIso();
   const cur = getRun(db, runId);
-  const streaming = cur?.target === "claude";
+  const streaming = cur?.target === "claude" || cur?.target === "local";
   const model = (patch.servedModel !== undefined ? patch.servedModel : cur?.servedModel) ?? cur?.model ?? null;
   const usage = withEstimatedCost(withSpeed(patch.usage !== undefined ? patch.usage : cur?.usage ?? null, finishedAt, streaming), model);
   patchRun(db, runId, { ...patch, usage, statusText: null, finishedAt });
@@ -473,6 +484,10 @@ export function syncCliRun(runId: string): void {
   const first = tx((db) => getRun(db, runId));
   if (!first || first.status !== "running") return;
   const conversationId = first.conversationId;
+  if (first.target === "local") {
+    syncLocalRun(first);
+    return;
+  }
   let changed = false;
   if (first.pid === null) {
     if (!rt().preparing.has(runId) && Date.now() - Date.parse(first.startedAt) > STALE_PREPARE_MS) {
@@ -527,6 +542,118 @@ export function syncCliRun(runId: string): void {
     changed = true;
   });
   if (changed) notifyConversation(conversationId);
+}
+
+// ── local 도구(OpenAI 호환 서버) ───────────────────────────────────────
+
+const LOCAL_FLUSH_MS = 80;
+export const LOCAL_LOST_NOTE = "서버가 다시 시작되어 답이 끊겼습니다.";
+
+/**
+ * local run 을 시작한다. 요청은 이 서버 프로세스 안에서 돌고, 받은 조각을 짧은 간격으로 모아 DB 와 기록에 쓴다.
+ * 끝나면 완료, 서버가 오류를 주거나 연결이 끊기면 그 이유와 함께 오류로 끝낸다. 받은 데까지의 답은 남긴다.
+ * 중단(stopRun)하면 요청을 끊고 아무것도 더 쓰지 않는다 — 마무리는 stopRun 이 한다.
+ */
+export function startLocalRun(input: { runId: string; conversationId: string; config: LocalConfig; model: string; messages: LocalMessage[] }): void {
+  const { runId, conversationId } = input;
+  const runtime = rt();
+  const handle: LocalHandle = { abort: new AbortController(), pending: "" };
+  runtime.local.set(runId, handle);
+  const live = () => !handle.abort.signal.aborted && runtime.local.get(runId) === handle;
+  let timer: NodeJS.Timeout | null = null;
+  let firstOutputAt: string | null = null;
+  let statusNote: string | null = null;
+  let shownNote: string | null = null;
+
+  const flush = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (!live() || (!handle.pending && statusNote === shownNote)) return;
+    let wrote = false;
+    tx((db) => {
+      const cur = getRun(db, runId);
+      if (!cur || cur.status !== "running") {
+        handle.abort.abort();
+        return;
+      }
+      const patch: RunPatch = {};
+      if (statusNote !== shownNote && statusNote) {
+        patch.statusText = statusNote;
+        appendEvent(db, conversationId, runId, { type: "run.status", runId, text: statusNote });
+        shownNote = statusNote;
+      }
+      if (handle.pending) {
+        patch.text = cur.text + handle.pending;
+        if (firstOutputAt && !cur.usage?.firstOutputAt) patch.usage = { ...(cur.usage ?? {}), firstOutputAt };
+        appendEvent(db, conversationId, runId, { type: "run.delta", runId, text: handle.pending });
+        handle.pending = "";
+      }
+      patchRun(db, runId, patch);
+      wrote = true;
+    });
+    if (wrote) notifyConversation(conversationId);
+  };
+  const schedule = () => {
+    if (!timer) timer = setTimeout(flush, LOCAL_FLUSH_MS);
+  };
+  const finish = (patchOf: (cur: RunRow) => RunPatch) => {
+    flush();
+    if (!live()) return;
+    tx((db) => {
+      const cur = getRun(db, runId);
+      if (!cur || cur.status !== "running") return;
+      finishRun(db, runId, patchOf(cur));
+    });
+  };
+
+  void (async () => {
+    try {
+      const result = await streamChatCompletion(
+        { config: input.config, model: input.model, messages: input.messages, signal: handle.abort.signal },
+        {
+          onDelta: (text) => {
+            handle.pending += text;
+            if (!firstOutputAt && text.trim()) firstOutputAt = nowIso();
+            statusNote = "답하는 중";
+            schedule();
+          },
+          onThinking: () => {
+            if (statusNote) return;
+            statusNote = "생각 중";
+            schedule();
+          },
+        }
+      );
+      finish((cur) => {
+        // 답이 없으면 지어내지 않고 오류로 둔다.
+        if (!cur.text.trim()) return { status: "error", errorText: "Local 이 답변을 내지 않았습니다." };
+        const usage: ChatRunUsage = { ...(result.usage ?? {}), ...(firstOutputAt ? { firstOutputAt } : {}) };
+        return { status: "done", errorText: null, usage: Object.keys(usage).length ? usage : null, ...(result.model ? { servedModel: result.model } : {}) };
+      });
+    } catch (error) {
+      if (handle.abort.signal.aborted) return;
+      const message = error instanceof LocalRequestError ? error.message : `Local 요청에 실패했습니다: ${error instanceof Error ? error.message : String(error)}`;
+      finish(() => ({ status: "error", errorText: message }));
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (runtime.local.get(runId) === handle) runtime.local.delete(runId);
+      if (!handle.abort.signal.aborted) {
+        notifyConversation(conversationId);
+      }
+    }
+  })();
+}
+
+/** 요청을 들고 있던 서버 프로세스가 사라진 local run 은 받은 데까지 남기고 끊긴 것으로 끝낸다. */
+function syncLocalRun(run: RunRow): void {
+  const r = rt();
+  if (r.local.has(run.id) || r.preparing.has(run.id)) return;
+  if (!run.runtime.local && Date.now() - Date.parse(run.startedAt) <= STALE_PREPARE_MS) return;
+  tx((db) => {
+    const cur = getRun(db, run.id);
+    if (cur && cur.status === "running") finishRun(db, run.id, { status: "interrupted", errorText: cur.runtime.local ? LOCAL_LOST_NOTE : "준비 중 서버가 다시 시작되어 중단됐습니다." });
+  });
+  notifyConversation(run.conversationId);
 }
 
 /** 실행 중인 run 을 따라잡는다(대화 지정 시 그 대화만). 조회 요청과 타이머가 함께 쓴다. */
@@ -614,6 +741,8 @@ export async function stopRun(runId: string, options: { waitExit?: boolean } = {
   if (run.status !== "running") return run;
   stoppingRuns.add(runId);
   setTimeout(() => stoppingRuns.delete(runId), 60_000).unref?.();
+  const local = run.target === "local" ? rt().local.get(runId) : undefined;
+  local?.abort.abort();
   if (run.pid) {
     try {
       process.kill(-run.pid, "SIGTERM");
@@ -626,6 +755,12 @@ export async function stopRun(runId: string, options: { waitExit?: boolean } = {
     const cur = getRun(db, runId);
     if (!cur || cur.status !== "running") return cur;
     const patch: RunPatch = {};
+    if (local?.pending) {
+      // 받아 두고 아직 쓰지 않은 조각까지 남긴다(부분 답 보존).
+      appendEvent(db, cur.conversationId, cur.id, { type: "run.delta", runId: cur.id, text: local.pending });
+      patch.text = cur.text + local.pending;
+      local.pending = "";
+    }
     if (cur.pid) {
       // 이미 파일에 쓰인 완성된 줄까지는 반영한다(부분 답 보존).
       const { lines, consumed } = readCompleteLines(runFiles(runId).out, cur.outOffset, false);

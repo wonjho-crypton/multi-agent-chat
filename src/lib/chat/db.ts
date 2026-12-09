@@ -193,6 +193,8 @@ export interface RunRuntimeState {
   answers?: number;
   /** agy: 단계별 사용량 합(result 의 usage 는 대화 누적이라 이어가기에서 쓸 수 없다). */
   stepUsage?: { inputTokens: number; outputTokens: number; thinkingTokens?: number };
+  /** local: 서버에 실제로 보낸 글. 다음 질문에서 messages 로 다시 싣는다. 있으면 보내기 시작한 실행이다. */
+  local?: { prompt: string };
 }
 
 export interface RunRow extends ChatRun {

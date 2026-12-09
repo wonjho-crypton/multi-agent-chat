@@ -8,13 +8,14 @@ import {
 } from "@/lib/chat/types";
 
 /**
- * 도구 표시. 로고 그림을 쓰지 않고 둥근 사각 안에 글자 하나(C / X / A)를 도구별 토큰 색으로 그린다.
+ * 도구 표시. 로고 그림을 쓰지 않고 둥근 사각 안에 글자 하나(C / X / A / L)를 도구별 토큰 색으로 그린다.
  * 진행 상태는 그 위에 입힌다: 생각 중은 테두리가 돌고, 답하는 중은 테두리가 깜빡이고, 끝나면 모서리 점(완료·오류·중단).
  */
 export const TARGET_BADGE: Record<ChatTargetId, { letter: string; color: string }> = {
   claude: { letter: "C", color: "var(--chat-tool-claude)" },
   codex: { letter: "X", color: "var(--chat-tool-codex)" },
   agy: { letter: "A", color: "var(--chat-tool-agy)" },
+  local: { letter: "L", color: "var(--chat-tool-local)" },
 };
 
 /** 칩처럼 좁은 자리에 쓰는 짧은 이름(전체 이름은 title·aria-label 로). */
@@ -22,6 +23,7 @@ export const TARGET_SHORT_LABEL: Record<ChatTargetId, string> = {
   claude: "Claude",
   codex: "Codex",
   agy: "Agy",
+  local: "Local",
 };
 
 export type AgentState = "idle" | "thinking" | "writing" | "done" | "error" | "interrupted";
@@ -150,6 +152,8 @@ export function modelLabel(target: ChatTargetInfo | undefined, modelId: string |
 
 /** 답 머리에 보일 "모델 · 강도". 모델을 비웠으면 도구가 알려 준 실제 모델, 그것도 없으면 "기본". */
 export function describeRunModel(target: ChatTargetInfo | undefined, run: ChatRun): string {
+  // local: 고른 이름과 서버가 답했다고 알려 준 이름이 다르면 둘 다 보인다(조용히 바뀌지 않게).
+  if (run.target === "local" && run.model && run.servedModel && run.servedModel !== run.model) return `${run.servedModel} (요청 ${run.model})`;
   const model = modelLabel(target, run.model) ?? run.servedModel ?? "기본";
   return run.effort ? `${model} · ${run.effort}` : model;
 }

@@ -43,9 +43,13 @@ import {
   registerTickHook,
   spawnCli,
   spawnCwdFor,
+  startLocalRun,
   stopRun,
   waitForConversationEvent,
 } from "./runner.ts";
+import type { CliTarget } from "./cliStream.ts";
+import { buildLocalMessages, currentLocalConfig, localModels } from "./localTool.ts";
+import { NOT_CONFIGURED, type LocalModelList } from "./openaiCompat.ts";
 import {
   CHAT_LIMITS,
   CHAT_TARGET_IDS,
@@ -103,7 +107,41 @@ export const AGY_MODELS_LOADING_NOTE = "Agy 모델 목록을 불러오는 중입
 /** 실행 파일을 찾지 못한 도구에 붙는 이유. 화면에 그대로 보인다. */
 export const NOT_INSTALLED = "설치 안 됨";
 
+/** 목록 화면이 local 서버의 모델 목록을 기다리는 한도. 늦으면 기본 모델만 먼저 보인다. */
+const LOCAL_MODELS_LIST_WAIT_MS = 1500;
+export const LOCAL_MODELS_LOADING_NOTE = "모델 목록을 불러오는 중입니다.";
+
+async function localTargetInfo(opts: { quick?: boolean }): Promise<ChatTargetInfo> {
+  const label = CHAT_TARGET_LABEL.local;
+  const config = currentLocalConfig();
+  if (!config) return { id: "local", label, available: false, reason: NOT_CONFIGURED };
+  const pending = localModels(config);
+  let list: LocalModelList;
+  if (opts.quick) {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<LocalModelList>((resolve) => {
+      timer = setTimeout(() => resolve({ models: config.model ? [{ id: config.model, label: config.model }] : [], ...(config.model ? { defaultModel: config.model } : {}), modelsNote: LOCAL_MODELS_LOADING_NOTE }), LOCAL_MODELS_LIST_WAIT_MS);
+    });
+    list = await Promise.race([pending, late]);
+    clearTimeout(timer);
+  } else list = await pending;
+  // 목록도 못 읽고 기본 모델도 없으면 보낼 모델을 정할 수 없다.
+  if (list.models.length === 0 && list.modelsNote && list.modelsNote !== LOCAL_MODELS_LOADING_NOTE) {
+    return { id: "local", label, available: false, reason: `${list.modelsNote}. 기본 모델도 정해져 있지 않습니다.` };
+  }
+  return {
+    id: "local",
+    label,
+    available: true,
+    requiresModel: true,
+    models: list.models,
+    ...(list.defaultModel ? { defaultModel: list.defaultModel } : {}),
+    ...(list.modelsNote ? { modelsNote: list.modelsNote } : {}),
+  };
+}
+
 export async function targetInfo(id: ChatTargetId, opts: { quick?: boolean } = {}): Promise<ChatTargetInfo> {
+  if (id === "local") return localTargetInfo(opts);
   const label = CHAT_TARGET_LABEL[id];
   const bin = cliBinPath(id);
   if (!bin) return { id, label, available: false, reason: NOT_INSTALLED };
@@ -324,6 +362,10 @@ export async function sendTurn(conversationId: string, body: unknown): Promise<S
   const conversation = readTx((db) => getConversation(db, conversationId));
   if (!conversation) throw new ChatError(404, "대화를 찾지 못했습니다.");
   if (conversation.kind === "meeting") throw new ChatError(400, "회의실에서는 발언으로 보내 주십시오.");
+  // local 은 글만 보낸다. 첨부를 빼고 보내면서 읽은 것처럼 답하게 두지 않는다.
+  if (attachments.length && selections.some((s) => s.id === "local")) {
+    throw new ChatError(400, `${CHAT_TARGET_LABEL.local} 은 첨부 파일을 읽지 못합니다. 첨부를 빼거나 다른 도구를 고르십시오.`, { target: "local" });
+  }
   const infos = await assertAvailable(selections);
 
   if (interrupt) {
@@ -441,12 +483,15 @@ async function launch(runId: string): Promise<void> {
     const carryText = (t: ChatTurn) => [t.text, ...t.attachments.map((a) => `(첨부: ${a.name}, ${pathOf(a)})`)].filter(Boolean).join("\n");
     const carryRuns: CarryRun[] = ctx.runs.map((r) => ({
       id: r.id, turnId: r.turnId, target: r.target, kind: r.kind, status: r.status, text: r.text, startedAt: r.startedAt, carriedTurnIds: r.carriedTurnIds, carriedRunIds: r.carriedRunIds,
-      delivered: r.pid !== null,
+      delivered: r.target === "local" ? r.runtime.local !== undefined : r.pid !== null,
     }));
+    const isLocal = ctx.run.target === "local";
+    // local 은 파일을 열지 못한다. 경로 대신 이름과 그 사실을 적는다.
+    const attachLine = (a: ChatAttachment) => (isLocal ? `첨부 파일: ${a.name} (이 도구는 파일 내용을 읽지 못합니다)` : `첨부 파일: ${pathOf(a)}`);
     // 이번 질문의 첨부: codex 의 이미지는 --image 로, 그 외는 프롬프트 끝에 "첨부 파일: <절대경로>" 줄.
     const imagesAsArgs = ctx.run.target === "codex";
     const images = imagesAsArgs && !ctx.run.meta ? ctx.turn.attachments.filter((a) => a.kind === "image").map(pathOf) : [];
-    const lines = ctx.turn.attachments.filter((a) => !(imagesAsArgs && a.kind === "image")).map((a) => `첨부 파일: ${pathOf(a)}`);
+    const lines = ctx.turn.attachments.filter((a) => !(imagesAsArgs && a.kind === "image")).map(attachLine);
     const userText = [ctx.turn.text, lines.join("\n")].filter(Boolean).join("\n\n");
     // 회의 발언: 앞 대화를 붙이는 대신 주제·참석자·발언록을 요청문에 직접 넣고, 매번 새 세션으로 보낸다.
     const meeting = ctx.run.meta && ctx.plan ? { meta: ctx.run.meta, plan: ctx.plan } : null;
@@ -454,7 +499,7 @@ async function launch(runId: string): Promise<void> {
     if (meeting) {
       const seat = seatOf(meeting.plan, meeting.meta.seatId);
       if (!seat) throw new Error("회의 자리를 찾지 못했습니다.");
-      const attachLines = (t: ChatTurn) => t.attachments.map((a) => `첨부 파일: ${pathOf(a)}`).join("\n");
+      const attachLines = (t: ChatTurn) => t.attachments.map(attachLine).join("\n");
       const first = ctx.turns[0];
       const transcript: TranscriptEntry[] = [];
       for (const t of ctx.turns) {
@@ -487,6 +532,29 @@ async function launch(runId: string): Promise<void> {
     const hasAttachments = ctx.turns.some((t) => t.attachments.length > 0);
     const carryPatch = { carry: carry.carry, carriedTurnIds: carry.carriedTurnIds, carriedRunIds: carry.carriedRunIds };
 
+    if (isLocal) {
+      const config = currentLocalConfig();
+      if (!config) throw new Error(`${CHAT_TARGET_LABEL.local}: ${NOT_CONFIGURED}`);
+      const model = ctx.run.model;
+      if (!model) throw new Error(`${CHAT_TARGET_LABEL.local}: 보낼 모델이 정해지지 않았습니다.`);
+      // 회의·단계 진행은 요청문 한 건만 보낸다. 일반 채팅은 이 대화에서 이 도구와 주고받은 것을 앞에 다시 싣는다.
+      const prior = ctx.runs
+        .filter((r) => r.target === "local" && r.id !== runId && !r.meta)
+        .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+        .map((r) => ({ status: r.status, text: r.text, prompt: r.runtime.local?.prompt }));
+      const messages = meeting ? [{ role: "user" as const, content: carry.prompt }] : buildLocalMessages(prior, carry.prompt);
+      const started = tx((db) => {
+        const cur = getRun(db, runId);
+        if (!cur || cur.status !== "running") return false;
+        patchRun(db, runId, { ...carryPatch, runtime: { ...cur.runtime, local: { prompt: carry.prompt } }, statusText: "응답 기다리는 중" });
+        appendEvent(db, cur.conversationId, runId, { type: "run.started", run: publicRun(getRun(db, runId)!) });
+        return true;
+      });
+      if (started) startLocalRun({ runId, conversationId: ctx.run.conversationId, config, model, messages });
+      return;
+    }
+    const cliTarget = ctx.run.target as CliTarget; // local 은 위에서 끝났다
+
     tx((db) => {
       const cur = getRun(db, runId);
       if (!cur || cur.status !== "running") return;
@@ -497,7 +565,7 @@ async function launch(runId: string): Promise<void> {
       // spawn 은 동기다 — 트랜잭션 안에서 pid 를 바로 기록해, 중간에 죽어도 pid 없는 실행 중 프로세스가 남지 않게 한다.
       const pid = spawnCli({
         runId,
-        target: cur.target,
+        target: cliTarget,
         prompt: carry.prompt,
         cwd,
         resumeSessionId: resume,

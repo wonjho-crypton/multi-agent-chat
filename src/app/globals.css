@@ -24,6 +24,7 @@
   --chat-tool-claude: #e0a070;
   --chat-tool-codex: #5db8a6;
   --chat-tool-agy: #6aa8f0;
+  --chat-tool-local: #b79ae8;
   --chat-shadow: 0 1px 3px rgb(20 20 19 / 0.24);
 }
 
@@ -48,6 +49,7 @@
     --chat-tool-claude: #b45309;
     --chat-tool-codex: #0f766e;
     --chat-tool-agy: #1d4ed8;
+    --chat-tool-local: #6d28d9;
     --chat-shadow: 0 1px 2px rgb(32 32 30 / 0.08);
   }
 }
