@@ -183,6 +183,8 @@ export async function streamChatCompletion(input: { config: LocalConfig; model: 
   }
   let usage: ChatRunUsage | null = null;
   let model: string | null = null;
+  // 생각을 따로 내보내는 모델은 답 앞에 빈 줄을 붙이는 일이 있다 — 첫 글자가 나올 때까지의 공백은 버린다.
+  let started = false;
   const take = (chunk: unknown) => {
     if (!chunk || typeof chunk !== "object") return;
     const data = chunk as { error?: unknown; model?: unknown; usage?: unknown; choices?: { delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown }; message?: { content?: unknown } }[] };
@@ -195,7 +197,13 @@ export async function streamChatCompletion(input: { config: LocalConfig; model: 
     if (parsed) usage = parsed;
     const choice = data.choices?.[0];
     const piece = choice?.delta?.content ?? choice?.message?.content;
-    if (typeof piece === "string" && piece) handlers.onDelta(piece);
+    if (typeof piece === "string" && piece) {
+      const text = started ? piece : piece.trimStart();
+      if (text) {
+        started = true;
+        handlers.onDelta(text);
+      }
+    }
     else if (typeof choice?.delta?.reasoning_content === "string" || typeof choice?.delta?.reasoning === "string") handlers.onThinking?.();
   };
   // 스트리밍을 무시하고 JSON 한 덩어리로 답하는 서버도 받는다.
