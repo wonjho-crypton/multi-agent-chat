@@ -81,6 +81,8 @@ function connectReason(error: unknown): string {
   const code = e?.cause?.code;
   if (code === "ECONNREFUSED") return "연결이 거절됐습니다(서버가 꺼져 있거나 주소가 다릅니다)";
   if (code === "ENOTFOUND") return "주소를 찾지 못했습니다";
+  // fetch 가 막아 둔 포트(예: 9, 25)는 연결을 시도하지도 않는다.
+  if (e?.cause?.message === "bad port") return "이 포트로는 요청을 보낼 수 없습니다(bad port)";
   return e?.cause?.message || e?.message || "연결하지 못했습니다";
 }
 

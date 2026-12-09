@@ -1,13 +1,14 @@
-import { buildLocalModelList, fetchLocalModels, localConfigFromEnv, type LocalConfig, type LocalMessage, type LocalModelList } from "./openaiCompat.ts";
+import { buildLocalModelList, fetchLocalModels, type LocalConfig, type LocalMessage, type LocalModelList } from "./openaiCompat.ts";
+import { resolveLocalConfig } from "./settings.ts";
 import type { ChatRunStatus } from "./types.ts";
 
 /**
  * `local` 도구: OpenAI 호환 서버 하나. 설정을 읽고, 모델 목록을 잠깐 기억하고, 보낼 messages 를 만든다.
  */
 
-/** 지금 쓸 설정. 주소가 없으면 null("설정 안 됨"). */
+/** 지금 쓸 설정(설정 화면에서 저장한 값이 환경변수보다 우선). 주소가 없으면 null("설정 안 됨"). */
 export function currentLocalConfig(): LocalConfig | null {
-  return localConfigFromEnv();
+  return resolveLocalConfig().config;
 }
 
 interface CacheEntry {

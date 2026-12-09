@@ -50,6 +50,7 @@ import {
 import type { CliTarget } from "./cliStream.ts";
 import { buildLocalMessages, currentLocalConfig, localModels } from "./localTool.ts";
 import { NOT_CONFIGURED, type LocalModelList } from "./openaiCompat.ts";
+import { applyToolSettings, readSettings, SettingsError, TOOL_DISABLED } from "./settings.ts";
 import {
   CHAT_LIMITS,
   CHAT_TARGET_IDS,
@@ -85,6 +86,7 @@ export class ChatError extends Error {
 export function toHttpError(error: unknown): { status: number; body: Record<string, unknown> } {
   if (error instanceof ChatError) return { status: error.status, body: error.body };
   if (error instanceof AttachmentError) return { status: error.status, body: { error: error.message } };
+  if (error instanceof SettingsError) return { status: error.status, body: { error: error.message } };
   return { status: 500, body: { error: error instanceof Error ? error.message : String(error) } };
 }
 
@@ -140,7 +142,8 @@ async function localTargetInfo(opts: { quick?: boolean }): Promise<ChatTargetInf
   };
 }
 
-export async function targetInfo(id: ChatTargetId, opts: { quick?: boolean } = {}): Promise<ChatTargetInfo> {
+/** 도구에서 읽은 그대로의 정보(설정을 얹기 전). 설정 화면이 설치·설정 상태를 보일 때 쓴다. */
+export async function detectTarget(id: ChatTargetId, opts: { quick?: boolean } = {}): Promise<ChatTargetInfo> {
   if (id === "local") return localTargetInfo(opts);
   const label = CHAT_TARGET_LABEL[id];
   const bin = cliBinPath(id);
@@ -167,8 +170,23 @@ export async function targetInfo(id: ChatTargetId, opts: { quick?: boolean } = {
   };
 }
 
+/** 설정을 얹은 정보. 설정에서 끈 도구는 쓸 수 없는 것으로 돌려준다. */
+export async function targetInfo(id: ChatTargetId, opts: { quick?: boolean } = {}): Promise<ChatTargetInfo> {
+  const tool = readSettings().tools[id];
+  if (!tool.enabled) return { id, label: CHAT_TARGET_LABEL[id], available: false, reason: TOOL_DISABLED };
+  return applyToolSettings(await detectTarget(id, opts), tool);
+}
+
+/** 고르는 곳에 보일 도구. 설정에서 끈 도구는 뺀다. */
 export async function listTargets(): Promise<ChatTargetInfo[]> {
-  return Promise.all(CHAT_TARGET_IDS.map((id) => targetInfo(id, { quick: true })));
+  const settings = readSettings();
+  return Promise.all(CHAT_TARGET_IDS.filter((id) => settings.tools[id].enabled).map((id) => targetInfo(id, { quick: true })));
+}
+
+/** 새 대화에서 처음 골라져 있을 도구(설정). 끈 도구는 뺀다. */
+export function defaultTargets(): ChatTargetId[] {
+  const settings = readSettings();
+  return settings.defaultTargets.filter((id) => settings.tools[id].enabled);
 }
 
 // ── 대화 ─────────────────────────────────────────────────────────────
@@ -253,10 +271,17 @@ export function parseSelection(value: unknown): ChatTargetSelection {
 export function validateSelection(sel: ChatTargetSelection, info: ChatTargetInfo): { effort?: string } {
   const label = info.label;
   const models = info.models ?? [];
-  const model = sel.model ? models.find((m) => m.id === sel.model) : undefined;
+  // 모델을 비우면 기본 모델로 보내는 도구는 그 모델을 기준으로 강도를 확인한다.
+  const pickedId = sel.model ?? (info.requiresModel ? info.defaultModel : undefined);
+  const model = pickedId ? models.find((m) => m.id === pickedId) : undefined;
   if (sel.model && !model) {
     const why = models.length ? "목록에 없는 모델입니다" : `모델 목록을 확인하지 못했습니다${info.modelsNote ? ` (${info.modelsNote})` : ""}`;
     throw new ChatError(400, `${label}: ${why}.`, { target: sel.id });
+  }
+  if (!sel.effort && info.defaultEffort) {
+    // 설정의 기본 생각 수준. 보낼 모델이 받는 값일 때만 쓴다.
+    const base = model ?? models.find((m) => m.id === info.defaultModel);
+    if (base?.efforts?.includes(info.defaultEffort) && (sel.id !== "agy" || model)) sel = { ...sel, effort: info.defaultEffort };
   }
   if (sel.id === "agy") {
     if (sel.effort && !model) throw new ChatError(400, "Agy 는 모델을 먼저 골라야 강도를 고를 수 있습니다.", { target: sel.id });

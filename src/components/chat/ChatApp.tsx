@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { ChevronsLeft, List, Plus, Users, Workflow } from "lucide-react";
+import { ChevronsLeft, List, Plus, Settings, Users, Workflow } from "lucide-react";
 import {
   EMPTY_CHAT_STATE,
   applyEvents,
@@ -60,6 +60,7 @@ import { MeetingSetup, type MeetingStartRequest } from "./MeetingSetup";
 import { MeetingBar, MeetingCostButton, MeetingSeatStrip, MeetingStatusLine, MeetingTranscript, type MeetingControlRequest } from "./MeetingView";
 import { TurnView } from "./TurnView";
 import { ICON_BUTTON } from "./agentVisual";
+import { SettingsPanel } from "./SettingsPanel";
 
 const API = "/api/chat";
 const STORAGE_KEY = "mmc:selection";
@@ -159,6 +160,7 @@ export function ChatApp() {
   const [listError, setListError] = useState<string | null>(null);
   const [targets, setTargets] = useState<ChatTargetInfo[]>([]);
   const [targetsError, setTargetsError] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [selected, setSelected] = useState<ChatTargetId[]>([]);
   const [prefs, setPrefs] = useState<Partial<Record<ChatTargetId, TargetPreference>>>({});
   const [input, setInput] = useState("");
@@ -236,13 +238,16 @@ export function ChatApp() {
   }, [anyRunning]);
 
   /* ---------- 대상 ---------- */
+  // 설정에서 정한 "새 대화에서 처음 고를 도구". 비어 있으면 마지막으로 고른 도구를 쓴다.
+  const defaultTargetsRef = useRef<ChatTargetId[]>([]);
   const loadTargets = useCallback(async () => {
     try {
-      const data = await getJson<{ targets: ChatTargetInfo[] }>(`${API}/targets`);
+      const data = await getJson<{ targets: ChatTargetInfo[]; defaultTargets?: ChatTargetId[] }>(`${API}/targets`);
+      defaultTargetsRef.current = data.defaultTargets ?? [];
       setTargets(data.targets);
-      setTargetsError(null);
-    } catch {
-      setTargetsError("대상 목록을 불러오지 못했습니다.");
+      setTargetsError(data.targets.length === 0 ? "켜 둔 도구가 없습니다. 설정에서 도구를 켜 주십시오." : null);
+    } catch (error) {
+      setTargetsError(error instanceof HttpError && error.status >= 500 ? error.message : "대상 목록을 불러오지 못했습니다.");
     }
   }, []);
 
@@ -274,7 +279,9 @@ export function ChatApp() {
     if (targets.length === 0) return;
     const available = new Set(targets.filter((target) => target.available).map((target) => target.id));
     setSelected((current) => {
-      const base = current.length > 0 ? current : storedRef.current?.targets ?? [];
+      // 새 대화 화면으로 처음 들어왔고 설정에 처음 고를 도구가 있으면 그것부터 쓴다.
+      const defaults = cidRef.current ? [] : defaultTargetsRef.current.filter((id) => available.has(id));
+      const base = current.length > 0 ? current : defaults.length > 0 ? defaults : storedRef.current?.targets ?? [];
       const kept = base.filter((id) => available.has(id));
       if (kept.length > 0 || current.length > 0 || storedRef.current) return kept;
       const first = targets.find((target) => target.available);
@@ -289,7 +296,10 @@ export function ChatApp() {
           if (source[target.id]) next[target.id] = source[target.id];
           continue;
         }
-        next[target.id] = sanitizePreference(target, source[target.id]);
+        const clean = sanitizePreference(target, source[target.id]);
+        // 고르지 않아 기본 모델로 채워진 값은 기억하지 않는다 — 설정에서 기본 모델을 바꾸면 그 값을 따라가게.
+        if (clean.model && clean.model !== source[target.id]?.model) delete clean.model;
+        next[target.id] = clean;
       }
       prefsLoadedRef.current = true;
       return next;
@@ -523,6 +533,8 @@ export function ChatApp() {
     setSendError(null);
     pendingRef.current = null;
     setRetrying(false);
+    const defaults = defaultTargetsRef.current.filter((id) => availableIds.has(id));
+    if (defaults.length > 0) setSelected(defaults);
     // 시트가 닫히고 나서 포커스한다(모바일에서 키보드가 바로 올라오게).
     requestAnimationFrame(() => textareaRef.current?.focus());
   };
@@ -912,6 +924,9 @@ export function ChatApp() {
           </div>
           {reconnecting && <span role="status" className="shrink-0 text-[10px]" style={{ color: "var(--chat-text-secondary)" }}>다시 연결 중</span>}
           {isMeeting && cost && <MeetingCostButton key={cid} cost={cost} pipeline={isPipeline} />}
+          <button type="button" onClick={() => setSettingsOpen(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="설정" title="설정">
+            <Settings size={16} aria-hidden="true" />
+          </button>
           <button
             type="button"
             onClick={() => setListOpen(true)}
@@ -1034,6 +1049,8 @@ export function ChatApp() {
           <ConversationList {...listProps} onSelect={(id) => goToConversation(id, "push")} onCollapse={() => setCollapsed(true)} />
         </aside>
       )}
+
+      {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} onChanged={() => void loadTargets()} />}
 
       {listOpen && (
         <div

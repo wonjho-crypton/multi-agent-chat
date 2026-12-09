@@ -154,6 +154,15 @@ printf '%s\\n' '{"type":"turn.completed","usage":{"input_tokens":10,"output_toke
 exit 0
 `;
 
+/** 아무도 듣지 않는 포트의 주소. 잠깐 열었다 닫은 포트를 쓴다. */
+async function closedBase(): Promise<string> {
+  const probe = http.createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", () => resolve()));
+  const port = (probe.address() as AddressInfo).port;
+  await new Promise((resolve) => probe.close(resolve));
+  return `http://127.0.0.1:${port}/v1`;
+}
+
 type Service = typeof import("../src/lib/chat/service.ts");
 type Meetings = typeof import("../src/lib/chat/meetingService.ts");
 type Runner = typeof import("../src/lib/chat/runner.ts");
@@ -263,7 +272,7 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     });
 
     // 서버가 꺼져 있어도 기본 모델이 있으면 고를 수 있다(목록은 기본 모델 하나). 기본 모델도 없으면 쓸 수 없다.
-    process.env.MMC_OPENAI_BASE_URL = "http://127.0.0.1:9/v1";
+    process.env.MMC_OPENAI_BASE_URL = await closedBase();
     localTool.resetLocalModelsCache();
     const down = await service.targetInfo("local");
     assert.equal(down.available, true);
@@ -412,13 +421,13 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
   });
 
   it("서버가 꺼져 있으면 연결 실패 이유와 함께 오류로 끝난다", async () => {
-    process.env.MMC_OPENAI_BASE_URL = "http://127.0.0.1:9/v1";
+    process.env.MMC_OPENAI_BASE_URL = await closedBase();
     localTool.resetLocalModelsCache();
     const conv = service.createConversation();
     await service.sendTurn(conv.id, { text: "q", targets: [{ id: "local" }], clientRequestId: rid() });
     const run = (await waitRunsDone(conv.id)).runs[0];
     assert.equal(run.status, "error");
-    assert.match(run.errorText ?? "", /서버에 연결하지 못했습니다/);
+    assert.match(run.errorText ?? "", /서버에 연결하지 못했습니다: 연결이 거절됐습니다/);
     assert.ok(!(run.errorText ?? "").includes(KEY));
   });
 

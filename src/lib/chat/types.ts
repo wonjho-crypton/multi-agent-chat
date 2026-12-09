@@ -50,7 +50,65 @@ export interface ChatTargetInfo {
   modelsNote?: string;
   /** true 면 "기본" 없이 늘 모델 하나를 골라 보낸다(비우면 defaultModel). */
   requiresModel?: boolean;
+  /** 설정에서 정한 기본 생각 수준. 생각 수준을 비우면, 보낼 모델이 이 값을 받을 때 이 값으로 보낸다. */
+  defaultEffort?: string;
 }
+
+/** 설정 화면에 보이는 모델 한 줄. */
+export interface ChatSettingsModel {
+  id: string;
+  label: string;
+  efforts?: string[];
+  /** tool: 도구가 알려 준 모델 / added: 직접 넣은 모델 */
+  source: "tool" | "added";
+  /** true 면 고르는 곳에 보이지 않는다. */
+  hidden: boolean;
+}
+
+export interface ChatToolSettingsView {
+  id: ChatTargetId;
+  label: string;
+  enabled: boolean;
+  /** 켰을 때 쓸 수 있는지(설치·설정 상태). enabled 와는 따로다. */
+  available: boolean;
+  reason?: string;
+  modelsNote?: string;
+  models: ChatSettingsModel[];
+  /** 저장한 기본 모델. 없으면 도구가 정한다. */
+  defaultModel?: string;
+  /** 도구가 알려 준 기본 모델(표시용). */
+  toolDefaultModel?: string;
+  defaultEffort?: string;
+}
+
+/** GET/PUT /api/chat/settings 응답. API 키는 값이 아니라 저장 여부만 싣는다. */
+export interface ChatSettingsView {
+  tools: ChatToolSettingsView[];
+  local: {
+    /** 지금 쓰는 서버 주소. */
+    baseUrl?: string;
+    baseUrlSource: "settings" | "env" | "none";
+    apiKeySaved: boolean;
+    apiKeyFromEnv: boolean;
+  };
+  defaultTargets: ChatTargetId[];
+}
+
+/** PUT /api/chat/settings 요청. 바꿀 항목만 싣는다. null 은 "지움". */
+export interface ChatSettingsPatch {
+  tools?: Partial<Record<ChatTargetId, {
+    enabled?: boolean;
+    defaultModel?: string | null;
+    defaultEffort?: string | null;
+    addedModels?: string[];
+    hiddenModels?: string[];
+  }>>;
+  local?: { baseUrl?: string | null; apiKey?: string; clearApiKey?: boolean };
+  defaultTargets?: ChatTargetId[] | null;
+}
+
+/** POST /api/chat/settings/check 응답. 저장된 Local 설정으로 모델 목록을 읽어 본 결과. */
+export type ChatLocalCheckResult = { ok: true; modelCount: number; models: string[] } | { ok: false; error: string };
 
 /** 질문에 붙인 사진·파일. 서버가 저장하고, 각 도구에는 저장된 파일 경로로 넘긴다. */
 export interface ChatAttachment {
