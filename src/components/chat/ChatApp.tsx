@@ -566,6 +566,27 @@ export function ChatApp() {
     requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
+  // 대화를 지운다. 지우지 못하면 목록에 보일 한 줄을 돌려준다. 열어 둔 대화를 지웠으면 새 대화 화면으로 간다.
+  const deleteConversation = async (id: string): Promise<string | null> => {
+    try {
+      const response = await fetch(`${API}/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
+      // 404 는 이미 지워진 대화다 — 목록에서만 빼면 된다.
+      if (!response.ok && response.status !== 404) return await readError(response);
+    } catch {
+      return "대화를 지웠는지 확인하지 못했습니다.";
+    }
+    if (cidRef.current === id) {
+      goToConversation(null, "replace");
+      setSendError(null);
+      pendingRef.current = null;
+      setRetrying(false);
+    }
+    setConversations((current) => current.filter((item) => item.id !== id));
+    setRemarkDraft(id, "");
+    void refreshList();
+    return null;
+  };
+
   const openMeetingSetup = () => {
     writeChatUrl(MEETING_SETUP_URL, "push");
     setListOpen(false);
@@ -966,6 +987,7 @@ export function ChatApp() {
     now,
     onNew: startNewConversation,
     onMeeting: openMeetingSetup,
+    onDelete: deleteConversation,
   };
 
   return (

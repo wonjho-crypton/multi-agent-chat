@@ -1,15 +1,23 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { ChevronsRight, Plus, Search, Users, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronsRight, Plus, Search, Trash2, Users, X } from "lucide-react";
 import type { ChatConversationSummary } from "@/lib/chat/types";
 import { ICON_BUTTON, TargetLogo, relativeTime, useTargetNames } from "./agentVisual";
 
 const MAX_LOGOS = 4;
+/**
+ * 지우기 단추: 마우스로는 줄에 올리거나 줄 안에 초점이 있을 때만 상대시간 자리에 겹쳐 보인다(그동안 상대시간은 숨는다) — 줄 폭을 더 쓰지 않는다.
+ * 올려 둘 수 없는 화면(터치)에서는 상대시간 옆에 늘 보인다.
+ */
+const DELETE_REVEAL =
+  "absolute right-0 top-1/2 -translate-y-1/2 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:translate-y-0 [@media(hover:none)]:opacity-100";
+const TIME_YIELD = "transition-opacity duration-150 [@media(hover:hover)]:group-hover:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-0";
 
 /**
  * 오른쪽 대화 목록. 머리: 새 대화 · 회의실 · 검색 · 접기(또는 닫기).
- * 줄: 답한 도구 배지(최대 4) · (회의실이면 작은 아이콘) · 제목 · 실행 중 점 · 상대시간.
+ * 줄: 답한 도구 배지(최대 4) · (회의실이면 작은 아이콘) · 제목 · 실행 중 점 · 상대시간 · 지우기.
+ * 지우기 단추는 마우스에서는 줄에 올리거나 초점이 갔을 때, 터치 화면과 지금 연 대화의 줄에서는 늘 보인다. 누르면 그 줄 안에서 한 번 더 묻는다.
  */
 export function ConversationList({
   conversations,
@@ -17,6 +25,7 @@ export function ConversationList({
   onSelect,
   onNew,
   onMeeting,
+  onDelete,
   loadError,
   now,
   onCollapse,
@@ -28,6 +37,8 @@ export function ConversationList({
   onNew: () => void;
   /** 회의 준비 화면 열기. */
   onMeeting: () => void;
+  /** 대화를 지운다. 지우지 못하면 보여 줄 글을 돌려준다. */
+  onDelete: (id: string) => Promise<string | null>;
   loadError: string | null;
   now: number;
   /** 데스크톱: 목록 접기. */
@@ -38,6 +49,38 @@ export function ConversationList({
   const naming = useTargetNames();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  // 지울지 묻는 중인 줄, 지우는 요청이 가는 중인 줄, 지우지 못한 이유(한 줄).
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<string | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => { if (confirmId) cancelRef.current?.focus(); }, [confirmId]);
+  const closeConfirm = () => {
+    const id = confirmId;
+    setConfirmId(null);
+    // 묻는 줄을 닫으면 그 줄의 지우기 단추로 초점을 돌려놓는다.
+    if (id) returnFocusRef.current = id;
+  };
+  useEffect(() => {
+    const id = returnFocusRef.current;
+    if (confirmId || !id) return;
+    returnFocusRef.current = null;
+    listRef.current?.querySelector<HTMLButtonElement>(`[data-delete-for="${CSS.escape(id)}"]`)?.focus();
+  }, [confirmId]);
+  const confirmDelete = async (id: string) => {
+    if (deletingId) return;
+    setDeletingId(id);
+    setDeleteError(null);
+    const error = await onDelete(id);
+    setDeletingId(null);
+    setConfirmId(null);
+    if (error) {
+      setDeleteError(error);
+      returnFocusRef.current = id;
+    }
+  };
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return needle ? conversations.filter((item) => (item.title || "새 대화").toLowerCase().includes(needle)) : conversations;
@@ -108,21 +151,45 @@ export function ConversationList({
         )}
       </div>
       {loadError && <p className="px-3 pt-2 text-xs" style={{ color: "var(--chat-text-secondary)" }}>{loadError}</p>}
-      <ul className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 py-1">
+      {deleteError && <p role="alert" className="truncate px-3 pt-2 text-xs" style={{ color: "var(--chat-warn)" }} title={deleteError}>{deleteError}</p>}
+      <ul ref={listRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 py-1">
         {filtered.map((conversation) => {
           const active = conversation.id === activeId;
           const participants = (conversation.participants ?? []).slice(0, MAX_LOGOS);
           const extra = (conversation.participants?.length ?? 0) - participants.length;
           const title = conversation.title || "새 대화";
+          if (confirmId === conversation.id) {
+            const busy = deletingId === conversation.id;
+            return (
+              <li
+                key={conversation.id}
+                className="flex min-h-11 min-w-0 items-center gap-1 rounded-md pl-2 md:min-h-9"
+                style={{ background: "var(--chat-surface-muted)" }}
+                onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeConfirm(); } }}
+              >
+                <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: "var(--chat-text-muted)" }} title={title}>{title}</span>
+                <span className="shrink-0 text-xs font-semibold" style={{ color: "var(--chat-text)" }}>삭제할까요?</span>
+                <button type="button" onClick={() => void confirmDelete(conversation.id)} disabled={busy} className={ICON_BUTTON} style={{ color: "var(--chat-warn)" }} aria-label={`${title} 삭제`} title="삭제">
+                  <Check aria-hidden="true" className="h-4 w-4" />
+                </button>
+                <button ref={cancelRef} type="button" onClick={closeConfirm} disabled={busy} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="삭제 취소" title="취소">
+                  <X aria-hidden="true" className="h-4 w-4" />
+                </button>
+              </li>
+            );
+          }
           return (
-            <li key={conversation.id}>
+            <li
+              key={conversation.id}
+              className="group relative flex min-w-0 items-center rounded-md transition-colors duration-150 hover:bg-[var(--chat-surface-muted)]"
+              style={{ background: active ? "var(--chat-accent-soft)" : undefined }}
+            >
               <button
                 type="button"
                 onClick={() => onSelect(conversation.id)}
                 aria-current={active ? "true" : undefined}
                 title={title}
-                className="flex min-h-11 w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] md:min-h-9"
-                style={{ background: active ? "var(--chat-accent-soft)" : undefined }}
+                className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left transition-opacity duration-150 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] md:min-h-9"
               >
                 {participants.length > 0 && (
                   <span className="flex shrink-0 items-center gap-0.5" aria-label={`답한 모델: ${(conversation.participants ?? []).map((id) => naming.label(id)).join(", ")}`}>
@@ -139,7 +206,18 @@ export function ConversationList({
                 {conversation.running && (
                   <span title="답하는 중" aria-label="답하는 중" className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full bg-current motion-safe:animate-pulse" style={{ color: "var(--chat-ok)" }} />
                 )}
-                <span className="shrink-0 text-[10px] tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{relativeTime(conversation.updatedAt, now)}</span>
+                <span className={`shrink-0 text-[10px] tabular-nums ${active ? "" : TIME_YIELD}`} style={{ color: "var(--chat-text-muted)" }}>{relativeTime(conversation.updatedAt, now)}</span>
+              </button>
+              <button
+                type="button"
+                data-delete-for={conversation.id}
+                onClick={() => { setDeleteError(null); setConfirmId(conversation.id); }}
+                className={`${ICON_BUTTON} ${active ? "" : DELETE_REVEAL}`}
+                style={{ color: "var(--chat-text-muted)" }}
+                aria-label={`${title} 삭제`}
+                title="삭제"
+              >
+                <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
             </li>
           );

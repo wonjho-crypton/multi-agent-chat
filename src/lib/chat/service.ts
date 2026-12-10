@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { AttachmentError, getStoredAttachment, resolveAttachmentIds, saveUpload, uploadDir, type StoredAttachment } from "./attachments.ts";
 import { prepareCarry, type CarryRun } from "./carryOver.ts";
 import {
@@ -41,6 +43,7 @@ import {
   markPreparing,
   notifyConversation,
   registerTickHook,
+  runFiles,
   spawnCli,
   spawnCwdFor,
   startLocalRun,
@@ -49,6 +52,7 @@ import {
 } from "./runner.ts";
 import type { CliTarget } from "./cliStream.ts";
 import { buildLocalMessages, localModels } from "./localTool.ts";
+import { workRoot } from "./paths.ts";
 import { NO_MODEL_LIST_NOTE, type LocalModelList } from "./openaiCompat.ts";
 import { buildServiceMaterials, type ServiceMaterial } from "./serviceFiles.ts";
 import { applyToolSettings, findService, readSettings, resolveServices, serviceConfig, SERVICE_DISABLED, missingServiceReason, settleModelMode, SettingsError, TOOL_DISABLED, type ResolvedService } from "./settings.ts";
@@ -260,6 +264,48 @@ export function updateConversation(id: string, input: { title?: unknown; archive
     touchConversation(db, id);
     return getConversation(db, id)!;
   });
+}
+
+/**
+ * 대화(회의 포함)를 지운다. 진행 중이면 거절한다 — 먼저 멈춰야 한다.
+ * 지우는 것: 이 대화의 DB 행 전부(질문·답·이벤트·도구별 세션 기록), 이 대화의 질문에만 붙은 올린 파일, 답마다 남긴 출력 파일, 단계 진행의 작업 폴더.
+ * 지우지 않는 것: 다른 대화의 질문에도 붙은 파일, 각 명령줄 도구가 자기 쪽에 따로 남긴 세션 기록.
+ */
+export async function deleteConversation(id: string): Promise<{ deleted: true }> {
+  await catchUp(id);
+  const removed = tx((db) => {
+    if (!getConversation(db, id)) throw new ChatError(404, "대화를 찾지 못했습니다.");
+    const plan = getMeetingPlan(db, id);
+    if (listRunningRuns(db, id).length || plan?.state === "running") throw new ChatError(409, "진행 중인 대화는 멈춘 뒤 지울 수 있습니다.");
+    const runIds = (db.prepare(`SELECT id FROM chat_runs WHERE conversation_id = ?`).all(id) as Row[]).map((row) => String(row.id));
+    const attachedIds = (sql: string) =>
+      (db.prepare(sql).all(id) as Row[]).map((row) => row.id).filter((value): value is string => typeof value === "string");
+    const mine = attachedIds(`SELECT DISTINCT json_extract(j.value, '$.id') AS id FROM chat_turns t, json_each(t.attachments_json) j WHERE t.conversation_id = ?`);
+    const others = new Set(attachedIds(`SELECT DISTINCT json_extract(j.value, '$.id') AS id FROM chat_turns t, json_each(t.attachments_json) j WHERE t.conversation_id <> ?`));
+    const files: string[] = [];
+    for (const attachmentId of mine) {
+      if (others.has(attachmentId)) continue;
+      const stored = getStoredAttachment(db, attachmentId);
+      if (stored) files.push(stored.path);
+      db.prepare(`DELETE FROM chat_attachments WHERE id = ?`).run(attachmentId);
+    }
+    // 단계 진행의 작업 폴더는 이 대화만 쓰는 폴더일 때만 지운다(앞 8자가 같은 다른 대화가 있으면 둔다).
+    const ownWorkDir = path.join(workRoot(), id.slice(0, 8));
+    const shared = db.prepare(`SELECT 1 FROM chat_conversations WHERE id <> ? AND substr(id, 1, 8) = ? LIMIT 1`).get(id, id.slice(0, 8));
+    const workDir = plan?.workDir && path.resolve(plan.workDir) === path.resolve(ownWorkDir) && !shared ? ownWorkDir : null;
+    for (const table of ["chat_events", "chat_runs", "chat_target_sessions", "chat_turns"]) db.prepare(`DELETE FROM ${table} WHERE conversation_id = ?`).run(id);
+    db.prepare(`DELETE FROM chat_conversations WHERE id = ?`).run(id);
+    return { runIds, files, workDir };
+  });
+  // 파일은 DB 가 정리된 뒤에 지운다. 지우지 못한 파일이 남아도 대화는 이미 지워진 것이다.
+  const drop = (file: string, recursive = false) => {
+    try { fs.rmSync(file, { force: true, recursive }); } catch { /* 남은 파일은 데이터 폴더에서 직접 지울 수 있다 */ }
+  };
+  for (const file of removed.files) drop(file);
+  for (const runId of removed.runIds) for (const file of Object.values(runFiles(runId))) drop(file);
+  if (removed.workDir) drop(removed.workDir, true);
+  notifyConversation(id);
+  return { deleted: true };
 }
 
 export async function getSnapshot(id: string): Promise<ChatSnapshot> {

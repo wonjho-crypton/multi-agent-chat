@@ -565,6 +565,81 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     const done = await waitState(created.conversation.id, "done");
     assert.deepEqual(speakers(done), ["1:s1:speak:error", "1:s1:speak:done", "1:s2:speak:done"]);
   });
+
+  it("대화 지우기: 그 대화의 행·올린 파일·출력 파일·작업 폴더를 지우고, 다른 대화와 함께 쓰는 파일은 남긴다. 진행 중이면 거절한다", async () => {
+    const count = (table: string, id: string) => Number((db.chatDb().prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${table === "chat_conversations" ? "id" : "conversation_id"} = ?`).get(id) as { n: number }).n);
+    const TABLES = ["chat_conversations", "chat_turns", "chat_runs", "chat_events", "chat_target_sessions"];
+    const own = service.uploadAttachment({ name: "혼자.md", mime: "text/markdown", bytes: Buffer.from("이 대화에만 붙인 글") }).attachment;
+    const shared = service.uploadAttachment({ name: "함께.md", mime: "text/markdown", bytes: Buffer.from("두 대화에 붙인 글") }).attachment;
+    const loose = service.uploadAttachment({ name: "안보냄.md", mime: "text/markdown", bytes: Buffer.from("올리기만 한 글") }).attachment;
+    const ownPath = service.readAttachment(own.id).path;
+    const sharedPath = service.readAttachment(shared.id).path;
+
+    // 보통 대화: 답 하나가 끝난 뒤 지운다.
+    const chat = service.createConversation();
+    await service.sendTurn(chat.id, { text: "질문", targets: [{ id: "codex" }], attachmentIds: [own.id, shared.id], clientRequestId: rid() });
+    const keep = service.createConversation();
+    await service.sendTurn(keep.id, { text: "다른 대화", targets: [{ id: "codex" }], attachmentIds: [shared.id], clientRequestId: rid() });
+    const wait = async (id: string) => {
+      const start = Date.now();
+      for (;;) {
+        const snap = await service.getSnapshot(id);
+        if (snap.runs.length && snap.runs.every((r) => r.status !== "running")) return snap;
+        if (Date.now() - start > 15_000) throw new Error("timeout");
+        await sleep(30);
+      }
+    };
+    const chatSnap = await wait(chat.id);
+    const keepSnap = await wait(keep.id);
+    const logs = (runId: string) => Object.values(runner.runFiles(runId)).filter((file) => fs.existsSync(file));
+    assert.ok(logs(chatSnap.runs[0].id).length > 0, "지우기 전에는 출력 파일이 있다");
+    for (const table of TABLES) assert.ok(count(table, chat.id) > 0, `${table} 에 행이 있다`);
+
+    assert.deepEqual(await service.deleteConversation(chat.id), { deleted: true });
+    for (const table of TABLES) assert.equal(count(table, chat.id), 0, `${table} 의 행이 남지 않는다`);
+    assert.deepEqual(logs(chatSnap.runs[0].id), [], "출력 파일을 지운다");
+    assert.equal(fs.existsSync(ownPath), false, "이 대화에만 붙은 파일을 지운다");
+    assert.throws(() => service.readAttachment(own.id));
+    assert.equal(fs.existsSync(sharedPath), true, "다른 대화도 쓰는 파일은 남긴다");
+    assert.equal(service.readAttachment(shared.id).name, "함께.md");
+    assert.equal(service.readAttachment(loose.id).name, "안보냄.md", "어느 대화에도 붙이지 않은 파일은 건드리지 않는다");
+    assert.ok(logs(keepSnap.runs[0].id).length > 0, "다른 대화의 출력 파일은 그대로다");
+    assert.deepEqual(service.listConversations().map((c) => c.id), [keep.id]);
+    await assert.rejects(service.getSnapshot(chat.id), (e: unknown) => service.toHttpError(e).status === 404);
+    await assert.rejects(service.deleteConversation(chat.id), (e: unknown) => service.toHttpError(e).status === 404 && /대화를 찾지 못했습니다/.test(String(service.toHttpError(e).body.error)));
+    // 함께 쓰던 대화까지 지우면 그 파일도 지운다.
+    await service.deleteConversation(keep.id);
+    assert.equal(fs.existsSync(sharedPath), false);
+    for (const table of TABLES) assert.equal(count(table, keep.id), 0);
+
+    // 진행 중인 답이 있으면 거절하고, 아무것도 지우지 않는다. 멈춘 뒤에는 지운다.
+    fs.writeFileSync(path.join(fakeDir, "mode"), "slow");
+    const busy = service.createConversation();
+    const sent = await service.sendTurn(busy.id, { text: "느린 질문", targets: [{ id: "codex" }], clientRequestId: rid() });
+    const refused = (e: unknown) => service.toHttpError(e).status === 409 && service.toHttpError(e).body.error === "진행 중인 대화는 멈춘 뒤 지울 수 있습니다.";
+    await assert.rejects(service.deleteConversation(busy.id), refused);
+    assert.equal(count("chat_runs", busy.id), 1);
+    await service.stopChatRun(sent.runs[0].id);
+    await service.deleteConversation(busy.id);
+    assert.equal(count("chat_conversations", busy.id), 0);
+
+    // 진행 중인 회의도 거절한다. 멈추면 지우고, 단계 진행의 작업 폴더도 함께 지운다.
+    const pipe = await meetings.createMeeting({ mode: "pipeline", topic: "보고서", seats: [{ target: "codex", role: "초안" }, { target: "codex", role: "검토" }], clientRequestId: rid() });
+    const pid = pipe.conversation.id;
+    const workDir = pipe.meeting.workDir!;
+    assert.equal(fs.existsSync(workDir), true);
+    fs.writeFileSync(path.join(workDir, "초안.md"), "단계가 만든 파일");
+    await waitState(pid, (m, snap) => m.state === "running" && snap.runs.some((r) => r.status === "running"));
+    await assert.rejects(service.deleteConversation(pid), refused);
+    await meetings.meetingAction(pid, { action: "stop" });
+    await waitState(pid, "stopped");
+    await service.deleteConversation(pid);
+    for (const table of TABLES) assert.equal(count(table, pid), 0);
+    assert.equal(fs.existsSync(workDir), false, "이 대화의 작업 폴더를 지운다");
+    assert.equal(fs.existsSync(path.join(root, "work")), true, "작업 폴더의 뿌리는 남는다");
+    await assert.rejects(meetings.meetingAction(pid, { action: "resume" }), (e: unknown) => service.toHttpError(e).status === 404);
+    assert.deepEqual(service.listConversations(), []);
+  });
 });
 
 describe("단계 진행 — 글을 단계 목록으로 나누기", () => {
