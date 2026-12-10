@@ -69,6 +69,9 @@ const API = "/api/chat";
 const STORAGE_KEY = "mmc:selection";
 const ASIDE_KEY = "mmc:asideCollapsed";
 const NEAR_BOTTOM_PX = 80;
+/** 일반 채팅 입력칸의 자료 묶음 이름. 회의실은 대화 id 로 따로 둔다. */
+const CHAT_ATTACH_SCOPE = "chat";
+const NO_ATTACHMENTS: ComposerAttachment[] = [];
 
 class HttpError extends Error {
   status: number;
@@ -167,9 +170,10 @@ export function ChatApp() {
   const [selected, setSelected] = useState<ChatTargetId[]>([]);
   const [prefs, setPrefs] = useState<Partial<Record<ChatTargetId, TargetPreference>>>({});
   const [input, setInput] = useState("");
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  const attachmentsRef = useRef<ComposerAttachment[]>([]);
-  useEffect(() => { attachmentsRef.current = attachments; }, [attachments]);
+  // 붙인 자료는 입력칸마다 따로 둔다: 일반 채팅의 입력칸 하나(CHAT_ATTACH_SCOPE)와 회의실마다 하나(대화 id).
+  const [attachmentMap, setAttachmentMap] = useState<Record<string, ComposerAttachment[]>>({});
+  const attachmentMapRef = useRef<Record<string, ComposerAttachment[]>>({});
+  useEffect(() => { attachmentMapRef.current = attachmentMap; }, [attachmentMap]);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -502,6 +506,8 @@ export function ChatApp() {
   const selectedSet = useMemo(() => new Set(selected), [selected]);
   const sendable = useMemo(() => selected.filter((id) => availableIds.has(id)), [selected, availableIds]);
   const interruptTargets = useMemo(() => sendable.filter((id) => busyTargets.has(id)), [sendable, busyTargets]);
+  const attachScope = isMeeting && cid ? cid : CHAT_ATTACH_SCOPE;
+  const attachments = attachmentMap[attachScope] ?? NO_ATTACHMENTS;
   const uploading = attachments.some((item) => item.status === "uploading");
   const readyAttachments = attachments.filter((item) => item.status === "ready" && item.attachment);
   const canSend = (input.trim().length > 0 || readyAttachments.length > 0) && sendable.length > 0 && !uploading;
@@ -578,6 +584,38 @@ export function ChatApp() {
   };
 
   /* ---------- 첨부 ---------- */
+  /** 한 입력칸의 자료 목록을 바꾼다. 비면 그 칸의 항목을 지운다. */
+  const updateAttachments = (scope: string, change: (items: ComposerAttachment[]) => ComposerAttachment[]) => {
+    setAttachmentMap((current) => {
+      const before = current[scope] ?? NO_ATTACHMENTS;
+      const after = change(before);
+      if (after === before) return current;
+      const next = { ...current };
+      if (after.length) next[scope] = after;
+      else delete next[scope];
+      return next;
+    });
+  };
+  /** 올리는 동안 다른 대화로 옮겼을 수 있어, 어느 칸에 있든 localId 로 찾아 고친다. */
+  const patchAttachment = (localId: string, change: (item: ComposerAttachment) => ComposerAttachment) => {
+    setAttachmentMap((current) => {
+      const scope = Object.keys(current).find((key) => current[key].some((item) => item.localId === localId));
+      if (!scope) return current;
+      return { ...current, [scope]: current[scope].map((item) => (item.localId === localId ? change(item) : item)) };
+    });
+  };
+  const scopeAttachments = (scope: string) => attachmentMapRef.current[scope] ?? NO_ATTACHMENTS;
+  /** 보낸 자료를 그 칸에서 뺀다(미리보기 주소도 놓는다). */
+  const dropSentAttachments = (scope: string, sentIds: readonly string[]) => {
+    const sent = new Set(sentIds);
+    updateAttachments(scope, (current) => {
+      const keep = current.filter((item) => !(item.attachment && sent.has(item.attachment.id)));
+      if (keep.length === current.length) return current;
+      revokePreviews(current.filter((item) => !keep.includes(item)));
+      return keep;
+    });
+  };
+
   const uploadOne = async (localId: string, file: File) => {
     try {
       const form = new FormData();
@@ -585,19 +623,20 @@ export function ChatApp() {
       const response = await fetch(`${API}/uploads`, { method: "POST", body: form });
       if (!response.ok) throw new HttpError(response.status, await readError(response));
       const data = (await response.json()) as UploadResponse;
-      setAttachments((current) => current.map((item) => (item.localId === localId ? { ...item, status: "ready", attachment: data.attachment, size: data.attachment.size } : item)));
+      patchAttachment(localId, (item) => ({ ...item, status: "ready", attachment: data.attachment, size: data.attachment.size }));
     } catch (error) {
       const message = error instanceof HttpError ? error.message : "올리지 못했습니다(연결 확인)";
-      setAttachments((current) => current.map((item) => (item.localId === localId ? { ...item, status: "error", error: message } : item)));
+      patchAttachment(localId, (item) => ({ ...item, status: "error", error: message }));
     }
   };
 
   const addFiles = async (files: File[]) => {
+    const scope = attachScope;
     const problems: string[] = [];
-    let room = CHAT_LIMITS.maxAttachments - attachmentsRef.current.filter((item) => item.status !== "error").length;
+    let room = CHAT_LIMITS.maxAttachments - scopeAttachments(scope).filter((item) => item.status !== "error").length;
     for (const original of files) {
       if (room <= 0) {
-        problems.push(`첨부는 질문 하나에 ${CHAT_LIMITS.maxAttachments}개까지입니다.`);
+        problems.push(`첨부는 글 하나에 ${CHAT_LIMITS.maxAttachments}개까지입니다.`);
         break;
       }
       const isImage = CHAT_IMAGE_MIMES.includes(original.type);
@@ -627,7 +666,7 @@ export function ChatApp() {
         status: "uploading",
         previewUrl: isImage ? URL.createObjectURL(file) : undefined,
       };
-      setAttachments((current) => [...current, item]);
+      updateAttachments(scope, (current) => [...current, item]);
       void uploadOne(localId, file);
     }
     setSendError(problems.length > 0 ? problems.join(" ") : null);
@@ -638,20 +677,21 @@ export function ChatApp() {
   };
 
   const removeAttachment = (localId: string) => {
-    setAttachments((current) => {
+    updateAttachments(attachScope, (current) => {
       revokePreviews(current.filter((item) => item.localId === localId));
       return current.filter((item) => item.localId !== localId);
     });
   };
 
-  useEffect(() => () => revokePreviews(attachmentsRef.current), []);
+  useEffect(() => () => revokePreviews(Object.values(attachmentMapRef.current).flat()), []);
 
   /* ---------- 보내기 ---------- */
   const send = async () => {
     const text = input.trim();
-    const attachmentIds = attachmentsRef.current.flatMap((item) => (item.status === "ready" && item.attachment ? [item.attachment.id] : []));
+    const composing = scopeAttachments(CHAT_ATTACH_SCOPE);
+    const attachmentIds = composing.flatMap((item) => (item.status === "ready" && item.attachment ? [item.attachment.id] : []));
     if ((!text && attachmentIds.length === 0) || sending || sendable.length === 0) return;
-    if (attachmentsRef.current.some((item) => item.status === "uploading")) return;
+    if (composing.some((item) => item.status === "uploading")) return;
     const selections = sendable.map((id) => toSelection(targetInfo[id], id, prefs[id]));
     const interrupt = sendable.some((id) => busyTargets.has(id));
     const sig = JSON.stringify([text, selections, attachmentIds, interrupt, cidRef.current]);
@@ -664,7 +704,7 @@ export function ChatApp() {
       let convId = cidRef.current ?? pending.conversationId;
       let created: ChatConversationSummary | null = cidRef.current ? null : pending.conversation;
       if (!convId) {
-        const title = (text || attachmentsRef.current.find((item) => item.status === "ready")?.name || "새 대화").slice(0, 40);
+        const title = (text || composing.find((item) => item.status === "ready")?.name || "새 대화").slice(0, 40);
         const response = await fetch(`${API}/conversations`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -693,12 +733,7 @@ export function ChatApp() {
       pendingRef.current = null;
       setRetrying(false);
       setInput("");
-      setAttachments((current) => {
-        const sent = new Set(attachmentIds);
-        const keep = current.filter((item) => !(item.attachment && sent.has(item.attachment.id)));
-        revokePreviews(current.filter((item) => !keep.includes(item)));
-        return keep;
-      });
+      dropSentAttachments(CHAT_ATTACH_SCOPE, attachmentIds);
       stickRef.current = true;
       if (created) {
         // 새 대화: 상태를 먼저 채우고 주소를 바꾼다(읽기 루프는 주소가 바뀌면 시작한다). 방금 만든 대화라 기록을 쌓지 않는다.
@@ -825,18 +860,22 @@ export function ChatApp() {
   const sendRemark = async (rounds?: number) => {
     const convId = cidRef.current;
     const text = remarkText.trim();
-    if (!convId || !text || remarkSending || meetingBusy) return;
-    const sig = JSON.stringify([convId, text, rounds ?? null]);
+    const attached = convId ? scopeAttachments(convId) : NO_ATTACHMENTS;
+    const attachmentIds = attached.flatMap((item) => (item.status === "ready" && item.attachment ? [item.attachment.id] : []));
+    if (!convId || (!text && attachmentIds.length === 0) || remarkSending || meetingBusy) return;
+    if (attached.some((item) => item.status === "uploading")) return;
+    const sig = JSON.stringify([convId, text, rounds ?? null, attachmentIds]);
     let pending = remarkPendingRef.current;
     if (!pending || pending.sig !== sig) pending = { sig, clientRequestId: newId() };
     remarkPendingRef.current = pending;
     setRemarkSending(true);
     setSendError(null);
     try {
-      await postMeeting(convId, { action: "remark", text, clientRequestId: pending.clientRequestId, ...(rounds ? { rounds } : {}) });
+      await postMeeting(convId, { action: "remark", text, clientRequestId: pending.clientRequestId, ...(rounds ? { rounds } : {}), ...(attachmentIds.length > 0 ? { attachmentIds } : {}) });
       remarkPendingRef.current = null;
       setRemarkRetrying(false);
       setRemarkDraft(convId, "");
+      dropSentAttachments(convId, attachmentIds);
     } catch (error) {
       if (error instanceof HttpError && error.status >= 400 && error.status < 500) {
         remarkPendingRef.current = null;
@@ -1019,6 +1058,9 @@ export function ChatApp() {
               onAction={(request) => void meetingControl(request)}
               errorText={sendError}
               onDismissError={() => setSendError(null)}
+              attachments={attachments}
+              onAddFiles={(files) => void addFiles(files)}
+              onRemoveAttachment={removeAttachment}
               textareaRef={remarkRef}
             />
           )}

@@ -1,7 +1,7 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Check, ChevronRight, Flag, Folder, Loader2, Play, Repeat, SendHorizontal, Square, User, X } from "lucide-react";
+import { Fragment, useEffect, useRef, useState, type RefObject } from "react";
+import { Check, ChevronRight, Flag, Folder, Loader2, Play, Repeat, SendHorizontal, User, X } from "lucide-react";
 import {
   CHAT_LIMITS,
   isServiceId,
@@ -33,6 +33,7 @@ import { RunPanel } from "./RunPanel";
 import { SOFT_ACCENT_BORDER } from "./TargetPicker";
 import { UserBubble } from "./TurnView";
 import { AGENT_STATE_LABEL, AgentAvatar, ICON_BUTTON, TargetLogo, formatTokens, runAgentState, useTargetNames } from "./agentVisual";
+import { AttachButton, AttachmentChips, InputIconButton, StopGlyph, pasteImageInto, type ComposerAttachment } from "./ComposerParts";
 
 const LINE_PX = 20;
 const MAX_LINES = 6;
@@ -560,28 +561,6 @@ export function MeetingTranscript({
 /** 자리 한 칸의 안쪽 묶음(버튼이든 아니든 같은 모양): 토큰(또는 "쉼") · 로고 · 이름을 아래로 맞춰 쌓는다. */
 const SEAT_CELL = "flex w-full min-w-0 flex-col items-center justify-end gap-1 rounded-md py-1 sm:px-1";
 
-const BAR_BUTTON =
-  "inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-3 text-xs font-semibold transition-[filter,opacity,background-color] duration-150 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:min-h-8";
-
-function BarButton({
-  primary = false,
-  icon,
-  children,
-  ...props
-}: { primary?: boolean; icon?: ReactNode; children: ReactNode } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
-  return (
-    <button
-      type="button"
-      {...props}
-      className={`${BAR_BUTTON} ${primary ? "hover:brightness-110" : "border hover:bg-[var(--chat-surface-muted)]"}`}
-      style={primary ? { background: "var(--chat-accent)", color: "var(--chat-bg)" } : { borderColor: "var(--chat-border)", color: "var(--chat-text-secondary)" }}
-    >
-      {icon}
-      {children}
-    </button>
-  );
-}
-
 /**
  * 회의 조작 가운데 아래 줄의 버튼으로 보내는 것(발언은 입력칸으로, 자리 켜고 끄기는 자리 줄에서 따로 보낸다).
  * 열린 회의의 "한 번 더"는 rounds 없이 { action: "more" } 만 보낸다.
@@ -591,12 +570,14 @@ export type MeetingControlRequest =
   | { action: "more"; rounds?: number };
 
 /**
- * 회의실의 아래 줄. 보통 대화의 입력칸 자리에 놓인다: 상태에 맞는 조작 버튼과 내 글 입력.
+ * 회의실의 아래 줄. 보통 대화의 입력칸 자리에 놓인다. 조작 버튼 줄을 따로 두지 않고 입력 줄 하나에 모두 둔다:
+ * 왼쪽 자료 붙이기(+), 가운데 내 글, 오른쪽에 상태에 맞는 아이콘 버튼과 보내기. 아이콘 버튼의 이름은 aria-label·title 로 준다.
  * 모델 칩은 없다 — 누가 말할지는 회의를 만들 때 정했다.
  * 주제를 받기 전(ready): 조작 버튼 없이 입력창과 "시작"만 둔다. 보낸 첫 글이 주제(단계 진행은 과제)가 되어 시작한다.
- * 단계 진행: 진행 중 "멈춤" / 끝남 "한 번 더"(전 단계를 한 번 더) / 멈춤·오류 "이어서". 결론 정리·다음 바퀴는 없다(서버가 받지 않는다).
- * 열린 회의(meeting.open): 채팅처럼 돈다. 내 차례(done)에는 입력창("글 입력" · "보내기")과 "한 번 더"(글 없이 참석자끼리 한 번 더) · "정리"(결론을 쓸 자리 고르기)만 둔다.
- *   바퀴 수 조절은 없고, 글을 보낼 때도 rounds 를 싣지 않는다. 진행 중에는 "멈춤"과 입력창(진행 중에 글 보내기)이다.
+ * 진행 중: "멈춤". 멈춤·오류: "이어서". 단계 진행이 끝남: "한 번 더"(전 단계를 한 번 더). 결론 정리·다음 바퀴는 단계 진행에 없다(서버가 받지 않는다).
+ * 열린 회의(meeting.open)의 내 차례: "한 번 더"(글 없이 참석자끼리 한 번 더) · "정리"(결론을 쓸 자리 고르기 — 목록은 입력 상자 위로 열린다).
+ *   바퀴 수 조절은 없고, 글을 보낼 때도 rounds 를 싣지 않는다.
+ * 좁은 화면(640px 미만)에서는 글을 적는 동안 "한 번 더"·"정리"를 감춰 입력칸을 넓힌다. "멈춤"·"이어서"는 늘 보인다.
  */
 export function MeetingBar({
   meeting,
@@ -609,6 +590,9 @@ export function MeetingBar({
   onAction,
   errorText,
   onDismissError,
+  attachments,
+  onAddFiles,
+  onRemoveAttachment,
   textareaRef,
 }: {
   meeting: ChatMeeting;
@@ -624,12 +608,17 @@ export function MeetingBar({
   onAction: (request: MeetingControlRequest) => void;
   errorText: string | null;
   onDismissError: () => void;
+  /** 이 방의 입력칸에 붙인 자료. 보낸 글과 함께 그 차례의 자리 모두에게 간다. */
+  attachments: ComposerAttachment[];
+  onAddFiles: (files: File[]) => void;
+  onRemoveAttachment: (localId: string) => void;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
 }) {
   const naming = useTargetNames();
   const [extra, setExtra] = useState(1);
   const [concludeOpen, setConcludeOpen] = useState(false);
-  const concludeRef = useRef<HTMLDivElement>(null);
+  const concludeMenuRef = useRef<HTMLDivElement>(null);
+  const concludeButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const area = textareaRef.current;
@@ -651,11 +640,17 @@ export function MeetingBar({
 
   useEffect(() => {
     if (!concludeOpen) return;
-    concludeRef.current?.querySelector<HTMLButtonElement>("[role='menuitem']")?.focus();
+    concludeMenuRef.current?.querySelector<HTMLButtonElement>("[role='menuitem']")?.focus();
     const onPointer = (event: PointerEvent) => {
-      if (concludeRef.current && !concludeRef.current.contains(event.target as Node)) setConcludeOpen(false);
+      const target = event.target as Node;
+      if (concludeMenuRef.current?.contains(target) || concludeButtonRef.current?.contains(target)) return;
+      setConcludeOpen(false);
     };
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setConcludeOpen(false); };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setConcludeOpen(false);
+      concludeButtonRef.current?.focus();
+    };
     document.addEventListener("pointerdown", onPointer);
     document.addEventListener("keydown", onKey);
     return () => {
@@ -668,7 +663,11 @@ export function MeetingBar({
   const pipeline = isPipelineMeeting(meeting);
   const open = isOpenMeeting(meeting);
   const locked = busy !== null || sending;
-  const canRemark = text.trim().length > 0 && !locked;
+  const hasText = text.trim().length > 0;
+  const uploading = attachments.some((item) => item.status === "uploading");
+  const hasFiles = attachments.some((item) => item.status === "ready" && item.attachment);
+  // 주제(과제)는 글이 있어야 한다. 그 뒤에는 자료만 보내도 된다.
+  const canRemark = (hasText || (hasFiles && !ready)) && !locked && !uploading;
   const remark = () => { if (canRemark) onRemark(open ? undefined : state === "done" ? (pipeline ? 1 : extra) : undefined); };
   // 결론은 계약상 끝남·내 차례·멈춤에서 맡길 수 있다. 단계 진행에는 없다(마지막 단계의 결과가 결론이다).
   const canConclude = !pipeline && (state === "done" || state === "waiting" || state === "stopped");
@@ -679,10 +678,14 @@ export function MeetingBar({
   const facilitatorSeatId = meeting.facilitator.type === "seat" ? meeting.facilitator.seat.id : null;
   const sendLabel = sending ? "보내는 중" : retrying ? "다시 보내기" : ready ? "시작" : open ? "보내기" : noun;
   const sendTitle = retrying ? `같은 ${nounObject} 다시 보내기` : ready ? `${noun}로 시작` : open ? "보내기" : `${noun} 보내기`;
+  // 글을 적는 동안 좁은 화면에서 감추는 버튼(글 없이 돌리기·결론 맡기기). 멈춤·이어서에는 붙이지 않는다.
+  const tuck = hasText ? "max-sm:hidden" : "";
+  const moreLabel = extra === 1 ? "한 바퀴 더" : `${extra}바퀴 더`;
+  const showConclude = canConclude && concludeSeats.length > 0;
 
   return (
     <div className="border-t px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:px-5" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
-      <div className="relative mx-auto flex w-full min-w-0 max-w-[880px] flex-col gap-2">
+      <div className="mx-auto flex w-full min-w-0 max-w-[880px] flex-col gap-2">
         {errorText && (
           <div role="alert" className="flex min-w-0 items-start gap-1 text-xs leading-5" style={{ color: "var(--chat-text)" }}>
             <p className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{errorText}</p>
@@ -694,113 +697,128 @@ export function MeetingBar({
         {meeting.note && (
           <p className="break-words text-[11px] leading-4 [overflow-wrap:anywhere]" style={{ color: state === "error" ? "var(--chat-warn)" : "var(--chat-text-secondary)" }}>{meeting.note}</p>
         )}
-        {!ready && (
-        <div className="flex min-w-0 flex-wrap items-center gap-2" role="group" aria-label={pipeline ? "단계 진행" : "회의 진행"}>
-          {state === "running" && (
-            <BarButton onClick={() => onAction({ action: "stop" })} disabled={locked} icon={<Square size={12} aria-hidden="true" fill="currentColor" />}>
-              {busy === "stop" ? "멈추는 중" : "멈춤"}
-            </BarButton>
-          )}
-          {state === "waiting" && !pipeline && !open && (
-            <BarButton primary onClick={() => onAction({ action: "next" })} disabled={locked} icon={<Play size={12} aria-hidden="true" fill="currentColor" />}>
-              다음 바퀴
-            </BarButton>
-          )}
-          {state === "done" && pipeline && (
-            <BarButton primary onClick={() => onAction({ action: "more", rounds: 1 })} disabled={locked} icon={<Play size={12} aria-hidden="true" fill="currentColor" />}>
-              한 번 더
-            </BarButton>
-          )}
-          {(state === "done" || state === "waiting") && open && (
-            // 글 없이 참석자끼리 한 번 더 돈다. rounds 는 보내지 않는다. 내 차례의 으뜸 행동은 아래 입력창이라 으뜸색을 쓰지 않는다.
-            <BarButton onClick={() => onAction({ action: "more" })} disabled={locked} icon={<Repeat size={12} aria-hidden="true" />}>
-              한 번 더
-            </BarButton>
-          )}
-          {state === "done" && !pipeline && !open && (
-            <>
-              <RoundStepper value={extra} min={1} max={MAX_EXTRA_ROUNDS} onChange={setExtra} label="더 돌릴 바퀴" disabled={locked} />
-              <BarButton primary onClick={() => onAction({ action: "more", rounds: extra })} disabled={locked} icon={<Play size={12} aria-hidden="true" fill="currentColor" />}>
-                {extra === 1 ? "한 바퀴 더" : `${extra}바퀴 더`}
-              </BarButton>
-            </>
-          )}
-          {(state === "stopped" || state === "error") && (
-            <BarButton primary onClick={() => onAction({ action: "resume" })} disabled={locked} icon={<Play size={12} aria-hidden="true" fill="currentColor" />}>
-              이어서
-            </BarButton>
-          )}
-          {canConclude && concludeSeats.length > 0 && (
-            // display:contents — 버튼은 이 줄에 그대로 놓이고, 목록은 아래 줄 전체 폭을 기준으로 위에 뜬다(좁은 화면에서도 밖으로 나가지 않는다).
-            <div ref={concludeRef} className="contents">
-              <BarButton onClick={() => setConcludeOpen((open) => !open)} disabled={locked} aria-expanded={concludeOpen} aria-haspopup="menu" icon={<Flag size={12} aria-hidden="true" />}>
-                {open ? "정리" : "결론 정리"}
-              </BarButton>
-              {concludeOpen && (
-                <div
-                  role="menu"
-                  aria-label="결론을 쓸 자리"
-                  className="absolute bottom-full left-0 z-40 mb-1 flex max-h-[min(60vh,20rem)] w-[min(240px,100%)] flex-col overflow-y-auto rounded-lg border p-1 shadow-[var(--chat-shadow)]"
-                  style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
-                >
-                  {concludeSeats.map((seat) => {
-                    const detail = seat.id === facilitatorSeatId ? "간사" : seat.role;
-                    return (
-                      <button
-                        key={seat.id}
-                        type="button"
-                        role="menuitem"
-                        onClick={() => { setConcludeOpen(false); onAction({ action: "conclude", seatId: seat.id }); }}
-                        title={[seat.name, seat.targetLabel ?? naming.label(seat.target), detail].filter(Boolean).join(" · ")}
-                        className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[11px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8"
-                      >
-                        <TargetLogo target={seat.target} name={seat.targetLabel} size={14} />
-                        <span className="min-w-0 truncate font-semibold">{seat.name}</span>
-                        {detail && <span className="min-w-0 flex-1 truncate text-[10px]" style={{ color: "var(--chat-text-muted)" }}>{detail}</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+        <AttachmentChips attachments={attachments} onRemove={onRemoveAttachment} />
+        <div className="relative min-w-0">
+          {concludeOpen && showConclude && (
+            <div
+              ref={concludeMenuRef}
+              role="menu"
+              aria-label="결론을 쓸 자리"
+              className="absolute bottom-full right-0 z-40 mb-1 flex max-h-[min(60vh,20rem)] w-[min(240px,100%)] flex-col overflow-y-auto rounded-lg border p-1 shadow-[var(--chat-shadow)]"
+              style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
+            >
+              {concludeSeats.map((seat) => {
+                const detail = seat.id === facilitatorSeatId ? "간사" : seat.role;
+                return (
+                  <button
+                    key={seat.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => { setConcludeOpen(false); onAction({ action: "conclude", seatId: seat.id }); }}
+                    title={[seat.name, seat.targetLabel ?? naming.label(seat.target), detail].filter(Boolean).join(" · ")}
+                    className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[11px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8"
+                  >
+                    <TargetLogo target={seat.target} name={seat.targetLabel} size={14} />
+                    <span className="min-w-0 truncate font-semibold">{seat.name}</span>
+                    {detail && <span className="min-w-0 flex-1 truncate text-[10px]" style={{ color: "var(--chat-text-muted)" }}>{detail}</span>}
+                  </button>
+                );
+              })}
             </div>
           )}
-        </div>
-        )}
-        <div
-          className="flex w-full min-w-0 items-end gap-2 rounded-2xl border p-1 shadow-[var(--chat-shadow)] transition-shadow duration-150 focus-within:ring-1 focus-within:ring-[var(--chat-focus)]"
-          style={{ borderColor: "var(--chat-border)", background: "var(--chat-bg)" }}
-        >
-          <label className="sr-only" htmlFor="chat-meeting-remark">{ready ? noun : `내 ${noun}`}</label>
-          <textarea
-            id="chat-meeting-remark"
-            ref={textareaRef}
-            value={text}
-            rows={1}
-            maxLength={CHAT_LIMITS.maxTextChars}
-            onChange={(event) => onTextChange(event.target.value)}
-            onKeyDown={(event) => {
-              const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !touch) {
-                event.preventDefault();
-                remark();
-              }
-            }}
-            placeholder={`${noun} 입력`}
-            className="min-h-11 min-w-0 flex-1 resize-none bg-transparent px-2 py-2.5 text-[16px] leading-6 outline-none placeholder:text-[var(--chat-text-muted)] sm:min-h-9 sm:py-2 md:text-sm md:leading-5"
-            style={{ color: "var(--chat-text)", caretColor: "var(--chat-accent)" }}
-          />
-          <button
-            type="button"
-            onClick={remark}
-            disabled={!canRemark}
-            title={sendTitle}
-            aria-label={sendTitle}
-            className="inline-flex h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-xl px-3 text-xs font-semibold transition-[filter,opacity] duration-150 hover:brightness-110 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:h-9"
-            style={{ background: "var(--chat-accent)", color: "var(--chat-bg)" }}
+          <div
+            className="flex w-full min-w-0 items-end gap-1 rounded-2xl border p-1.5 shadow-[var(--chat-shadow)] transition-shadow duration-150 focus-within:ring-1 focus-within:ring-[var(--chat-focus)]"
+            style={{ borderColor: "var(--chat-border)", background: "var(--chat-bg)" }}
+            data-role="meeting-input-row"
           >
-            {sending ? <Loader2 size={14} aria-hidden="true" className="motion-safe:animate-spin" /> : ready ? <Play size={12} aria-hidden="true" fill="currentColor" /> : <SendHorizontal size={14} aria-hidden="true" />}
-            <span className={retrying || ready ? "" : "sr-only sm:not-sr-only"}>{sendLabel}</span>
-          </button>
+            <AttachButton onAddFiles={onAddFiles} />
+            <label className="sr-only" htmlFor="chat-meeting-remark">{ready ? noun : `내 ${noun}`}</label>
+            <textarea
+              id="chat-meeting-remark"
+              ref={textareaRef}
+              value={text}
+              rows={1}
+              maxLength={CHAT_LIMITS.maxTextChars}
+              onChange={(event) => onTextChange(event.target.value)}
+              onPaste={pasteImageInto(onAddFiles)}
+              onKeyDown={(event) => {
+                const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !touch) {
+                  event.preventDefault();
+                  remark();
+                }
+              }}
+              placeholder={`${noun} 입력`}
+              className="min-h-11 min-w-0 flex-1 resize-none bg-transparent px-1 py-2.5 text-[16px] leading-6 outline-none placeholder:text-[var(--chat-text-muted)] sm:min-h-9 sm:py-2 md:text-sm md:leading-5"
+              style={{ color: "var(--chat-text)", caretColor: "var(--chat-accent)" }}
+            />
+            {!ready && (
+              <div className="flex shrink-0 items-end gap-1" role="group" aria-label={pipeline ? "단계 진행" : "회의 진행"}>
+                {state === "running" && (
+                  <InputIconButton label={busy === "stop" ? "멈추는 중" : "멈춤"} onClick={() => onAction({ action: "stop" })} disabled={locked}>
+                    <StopGlyph busy={busy === "stop"} />
+                  </InputIconButton>
+                )}
+                {(state === "stopped" || state === "error") && (
+                  <InputIconButton label="이어서" accent onClick={() => onAction({ action: "resume" })} disabled={locked}>
+                    <Play size={18} aria-hidden="true" fill="currentColor" />
+                  </InputIconButton>
+                )}
+                {state === "waiting" && !pipeline && !open && (
+                  <InputIconButton label="다음 바퀴" accent className={tuck} onClick={() => onAction({ action: "next" })} disabled={locked}>
+                    <Play size={18} aria-hidden="true" fill="currentColor" />
+                  </InputIconButton>
+                )}
+                {state === "done" && pipeline && (
+                  <InputIconButton label="한 번 더" className={tuck} onClick={() => onAction({ action: "more", rounds: 1 })} disabled={locked}>
+                    <Play size={18} aria-hidden="true" />
+                  </InputIconButton>
+                )}
+                {(state === "done" || state === "waiting") && open && (
+                  // 글 없이 참석자끼리 한 번 더 돈다. rounds 는 보내지 않는다.
+                  <InputIconButton label="한 번 더" className={tuck} onClick={() => onAction({ action: "more" })} disabled={locked}>
+                    <Repeat size={18} aria-hidden="true" />
+                  </InputIconButton>
+                )}
+                {state === "done" && !pipeline && !open && (
+                  <>
+                    {/* 바퀴를 정해 둔 옛 회의: 더 돌릴 바퀴 수는 넓은 화면에서만 고른다(좁은 화면은 한 바퀴). */}
+                    <span className="hidden items-center sm:inline-flex">
+                      <RoundStepper value={extra} min={1} max={MAX_EXTRA_ROUNDS} onChange={setExtra} label="더 돌릴 바퀴" disabled={locked} />
+                    </span>
+                    <InputIconButton label={moreLabel} accent className={tuck} onClick={() => onAction({ action: "more", rounds: extra })} disabled={locked}>
+                      <Play size={18} aria-hidden="true" />
+                    </InputIconButton>
+                  </>
+                )}
+                {showConclude && (
+                  <InputIconButton
+                    ref={concludeButtonRef}
+                    label={open ? "정리" : "결론 정리"}
+                    className={tuck}
+                    onClick={() => setConcludeOpen((current) => !current)}
+                    disabled={locked}
+                    aria-expanded={concludeOpen}
+                    aria-haspopup="menu"
+                  >
+                    <Flag size={18} aria-hidden="true" />
+                  </InputIconButton>
+                )}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={remark}
+              disabled={!canRemark}
+              title={sendTitle}
+              aria-label={sendTitle}
+              className="inline-flex h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-xl px-3 text-xs font-semibold transition-[filter,opacity] duration-150 hover:brightness-110 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:h-9"
+              style={{ background: "var(--chat-accent)", color: "var(--chat-bg)" }}
+            >
+              {sending ? <Loader2 size={14} aria-hidden="true" className="motion-safe:animate-spin" /> : ready ? <Play size={12} aria-hidden="true" fill="currentColor" /> : <SendHorizontal size={14} aria-hidden="true" />}
+              <span className={retrying || ready ? "" : "sr-only sm:not-sr-only"}>{sendLabel}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

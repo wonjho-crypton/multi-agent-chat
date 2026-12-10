@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, Copy, Link2, Sparkles, Square } from "lucide-react";
+import { Check, Copy, Link2, Sparkles } from "lucide-react";
 import { renderMarkdown } from "./Markdown";
+import { StopGlyph } from "./ComposerParts";
 import { usageCostLabel } from "@/lib/chat/clientState";
 import { isServiceId, type ChatRun, type ChatTargetInfo } from "@/lib/chat/types";
 import {
@@ -160,13 +161,12 @@ export function RunPanel({
                 type="button"
                 onClick={() => onStop(run.id)}
                 disabled={stopping}
-                className={`${ICON_BUTTON} gap-1 px-1.5 text-[10px] font-semibold`}
+                className={ICON_BUTTON}
                 style={{ color: "var(--chat-text-secondary)" }}
                 aria-label={`${name} 답 중단`}
-                title="이 답 중단"
+                title={stopping ? "중단 중" : "이 답 중단"}
               >
-                <Square size={10} aria-hidden="true" fill="currentColor" />
-                {stopping ? "중단 중" : "중단"}
+                <StopGlyph busy={stopping} />
               </button>
             )}
           </div>
