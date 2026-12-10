@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { ChevronsLeft, List, Plus, Settings, Users, Workflow } from "lucide-react";
+import { ChevronsLeft, List, Plus, Settings, Users } from "lucide-react";
 import {
   EMPTY_CHAT_STATE,
   applyEvents,
@@ -1068,9 +1068,6 @@ export function ChatApp() {
           <Mascot runs={appStatus.runs} justFinished={appStatus.justFinished} onOpenConversation={(id) => goToConversation(id)} />
           {/* 회의실에서는 대상별 로고 줄을 쓰지 않는다 — 같은 대상이 여러 자리에 앉으므로 아래 자리 줄(MeetingSeatStrip)이 대신한다. */}
           {!setupOpen && !isMeeting && <AgentStrip ids={stripIds} latest={latest} now={now} />}
-          {(setupOpen || isMeeting) && (isPipeline
-            ? <Workflow size={16} aria-hidden="true" className="hidden shrink-0 sm:block" style={{ color: "var(--chat-text-muted)" }} />
-            : <Users size={16} aria-hidden="true" className="hidden shrink-0 sm:block" style={{ color: "var(--chat-text-muted)" }} />)}
           <div className="flex min-w-0 flex-1 flex-col">
             <h1 className="min-w-0 truncate text-xs font-semibold tracking-[-0.01em] sm:text-sm" title={activeTitle}>{activeTitle}</h1>
             {isMeeting && meeting && <MeetingStatusLine meeting={meeting} />}
