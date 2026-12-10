@@ -8,32 +8,25 @@ import type { ChatAppStatusRun } from "@/lib/chat/types";
 import { TargetLogo } from "./agentVisual";
 
 /**
- * 왼쪽 위 마스코트. 앱 전체에서 실행 중인 답을 보고 쉼·생각·작업·대화 정리·일이 많음 가운데 하나를 그린다.
- * 그림은 public/mascot/ 의 상태별 PNG 다. "일이 많음"은 전용 그림이 없어 작업 그림에 땀방울과 기울기를 얹는다.
+ * 왼쪽 위 마스코트. 앱 전체에서 실행 중인 답을 보고 쉼·생각·작업·대화 정리·일이 많음·일이 너무 많음 가운데 하나를 그린다.
+ * 그림은 public/mascot/ 의 상태별 PNG 다(일이 많음은 busy, 일이 너무 많음은 tired).
  * 누르면 실행 중인 답의 목록이 열리고, 줄을 누르면 그 대화로 간다.
  */
 
-type Pose = "rest" | "thinking" | "working" | "compress" | "done";
+type Pose = "rest" | "thinking" | "working" | "compress" | "busy" | "tired" | "done";
 
-const POSES: readonly Pose[] = ["rest", "thinking", "working", "compress", "done"];
+const POSES: readonly Pose[] = ["rest", "thinking", "working", "compress", "busy", "tired", "done"];
 
 const POSE_OF: Record<MascotState, Pose> = {
   rest: "rest",
   thinking: "thinking",
   working: "working",
   compacting: "compress",
-  busy: "working",
+  busy: "busy",
+  tired: "tired",
 };
 
 const MUTED = { color: "var(--chat-text-muted)" } as const;
-
-function Sweat({ className, delay }: { className: string; delay?: string }) {
-  return (
-    <svg viewBox="0 0 8 11" aria-hidden="true" className={`mascot-mark mascot-sweat h-[7px] w-[5px] ${className}`} style={{ color: "var(--chat-tool-agy)", animationDelay: delay }}>
-      <path d="M4 0C4 0 0 5.4 0 7.4a4 3.6 0 0 0 8 0C8 5.4 4 0 4 0Z" fill="currentColor" />
-    </svg>
-  );
-}
 
 export function Mascot({ runs, justFinished, onOpenConversation }: { runs: ChatAppStatusRun[]; justFinished: boolean; onOpenConversation: (id: string) => void }) {
   const [open, setOpen] = useState(false);
@@ -91,12 +84,6 @@ export function Mascot({ runs, justFinished, onOpenConversation }: { runs: ChatA
               <i />
               <i />
             </span>
-          )}
-          {state === "busy" && (
-            <>
-              <Sweat className="right-0 top-0.5" />
-              <Sweat className="left-0.5 top-1.5" delay="0.7s" />
-            </>
           )}
         </span>
       </button>

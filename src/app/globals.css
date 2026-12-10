@@ -150,9 +150,6 @@ main :where(p, li, td, th, pre, code, a, span, strong) {
 .mascot-dots > i:nth-child(3) {
   animation-delay: 0.36s;
 }
-.mascot-sweat {
-  animation: mascot-sweat 1.4s ease-in infinite;
-}
 [data-mascot="rest"] .mascot-body {
   animation: mascot-breathe 4.2s ease-in-out infinite;
 }
@@ -166,7 +163,10 @@ main :where(p, li, td, th, pre, code, a, span, strong) {
   animation: mascot-squash 1.2s ease-in-out infinite;
 }
 [data-mascot="busy"] .mascot-body {
-  animation: mascot-wobble 1.7s ease-in-out infinite;
+  animation: mascot-jitter 0.24s linear infinite;
+}
+[data-mascot="tired"] .mascot-body {
+  animation: mascot-sway 3.2s ease-in-out infinite;
 }
 @keyframes mascot-breathe {
   0%, 100% { transform: scale(1); }
@@ -185,9 +185,14 @@ main :where(p, li, td, th, pre, code, a, span, strong) {
   35% { transform: scale(1.12, 0.82); }
   65% { transform: scale(0.95, 1.06); }
 }
-@keyframes mascot-wobble {
-  0%, 100% { transform: translateY(1px) rotate(-8deg); }
-  50% { transform: translateY(1.5px) rotate(2deg); }
+@keyframes mascot-jitter {
+  0%, 100% { transform: translate(0, 0); }
+  25% { transform: translate(-0.5px, 0.5px); }
+  75% { transform: translate(0.5px, -0.5px); }
+}
+@keyframes mascot-sway {
+  0%, 100% { transform: rotate(-3deg); }
+  50% { transform: rotate(3deg); }
 }
 @keyframes mascot-z {
   0% { opacity: 0; transform: translate(0, 2px) scale(0.7); }
@@ -198,22 +203,13 @@ main :where(p, li, td, th, pre, code, a, span, strong) {
   0%, 60%, 100% { opacity: 0.3; transform: translateY(0); }
   30% { opacity: 1; transform: translateY(-1.5px); }
 }
-@keyframes mascot-sweat {
-  0% { opacity: 0; transform: translateY(-2px) scale(0.8); }
-  25% { opacity: 1; }
-  100% { opacity: 0; transform: translateY(5px) scale(1); }
-}
 @media (prefers-reduced-motion: reduce) {
   .mascot-body,
   .mascot-z,
-  .mascot-dots > i,
-  .mascot-sweat {
+  .mascot-dots > i {
     animation: none !important;
   }
   .mascot-pose {
     transition: none;
-  }
-  [data-mascot="busy"] .mascot-body {
-    transform: translateY(1px) rotate(-6deg);
   }
 }

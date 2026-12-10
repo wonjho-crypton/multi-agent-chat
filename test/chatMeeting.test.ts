@@ -1671,7 +1671,7 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     assert.deepEqual(service.listConversations(), []);
   });
 
-  it("앱 상태: 실행 중인 답마다 지금 하는 일을 알려 주고, 넷 이상이면 일이 많음이다", async () => {
+  it("앱 상태: 실행 중인 답마다 지금 하는 일을 알려 주고, 셋 이상이면 일이 많음, 다섯 이상이면 일이 너무 많음이다", async () => {
     const waitPhases = async (want: string) => {
       const start = Date.now();
       let got = "";
@@ -1702,18 +1702,26 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     await waitPhases("thinking,working");
     assert.equal(await stateNow(), "working");
 
-    // 대화 정리 중: 도구가 그렇게 알린 때만이다.
+    // 대화 정리 중: 도구가 그렇게 알린 때만이다. 셋이 함께 돌면 하는 일보다 "일이 많음"이 먼저다.
     const c = service.createConversation();
     await service.sendTurn(c.id, { text: "셋째 질문", targets: [{ id: "claude" }], clientRequestId: rid() });
     await waitPhases("thinking,working,compacting");
-    assert.equal(await stateNow(), "compacting");
+    const three = (await status.getAppStatus()).running.map((r) => r.phase);
+    assert.equal(mascotState(three.slice(1)), "compacting");
+    assert.equal(await stateNow(), "busy");
 
-    // 회의의 발언은 자리 이름으로 알린다. 넷이 함께 돌면 일이 많음.
+    // 회의의 발언은 자리 이름으로 알린다. 넷까지는 일이 많음.
     const meeting = await meetings.createMeeting({ topic: "주제", seats: [{ target: "codex", name: "가" }, { target: "codex", name: "나" }], facilitator: { type: "none" }, rounds: 1, clientRequestId: rid() });
     await waitPhases("thinking,working,compacting,thinking");
     const four = await status.getAppStatus();
     assert.deepEqual([four.running[3].conversationId, four.running[3].label, four.running[3].title], [meeting.conversation.id, "가", "주제"]);
     assert.equal(await stateNow(), "busy");
+
+    // 다섯이 함께 돌면 일이 너무 많음.
+    const d = service.createConversation();
+    await service.sendTurn(d.id, { text: "다섯째 질문", targets: [{ id: "codex" }], clientRequestId: rid() });
+    await waitPhases("thinking,working,compacting,thinking,thinking");
+    assert.equal(await stateNow(), "tired");
 
     // 풀어 주면 모두 끝나고 쉼으로 돌아간다. 정리했다는 줄은 그 답의 작업 내역에 남는다.
     release();

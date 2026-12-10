@@ -5,10 +5,12 @@ import type { ChatRunPhase } from "./types.ts";
  * 앱 전체에서 실행 중인 답을 본다 — 열어 둔 대화만 보지 않는다.
  */
 
-export type MascotState = "rest" | "thinking" | "working" | "compacting" | "busy";
+export type MascotState = "rest" | "thinking" | "working" | "compacting" | "busy" | "tired";
 
 /** 동시에 실행 중인 답이 이 수 이상이면 "일이 많음". */
-export const BUSY_RUN_COUNT = 4;
+export const BUSY_RUN_COUNT = 3;
+/** 동시에 실행 중인 답이 이 수 이상이면 "일이 너무 많음". */
+export const TIRED_RUN_COUNT = 5;
 
 export const MASCOT_STATE_LABEL: Record<MascotState, string> = {
   rest: "쉼",
@@ -16,6 +18,7 @@ export const MASCOT_STATE_LABEL: Record<MascotState, string> = {
   working: "작업 중",
   compacting: "대화 정리 중",
   busy: "일이 많음",
+  tired: "일이 너무 많음",
 };
 
 export const RUN_PHASE_LABEL: Record<ChatRunPhase, string> = {
@@ -35,9 +38,10 @@ export function runPhase(run: { text: string; phase?: ChatRunPhase }): ChatRunPh
   return "thinking";
 }
 
-/** 우선순위: 일이 많음 > 대화 정리 중 > 작업 중 > 생각 중 > 쉼. */
-export function mascotState(phases: readonly ChatRunPhase[], busyAt: number = BUSY_RUN_COUNT): MascotState {
+/** 우선순위: 일이 너무 많음 > 일이 많음 > 대화 정리 중 > 작업 중 > 생각 중 > 쉼. */
+export function mascotState(phases: readonly ChatRunPhase[], busyAt: number = BUSY_RUN_COUNT, tiredAt: number = TIRED_RUN_COUNT): MascotState {
   if (phases.length === 0) return "rest";
+  if (phases.length >= tiredAt) return "tired";
   if (phases.length >= busyAt) return "busy";
   if (phases.includes("compacting")) return "compacting";
   if (phases.includes("working")) return "working";

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { BUSY_RUN_COUNT, MASCOT_STATE_LABEL, STATUS_POLL_MS, mascotState, runPhase, statusPollMs } from "../src/lib/chat/appStatus.ts";
+import { BUSY_RUN_COUNT, MASCOT_STATE_LABEL, TIRED_RUN_COUNT, STATUS_POLL_MS, mascotState, runPhase, statusPollMs } from "../src/lib/chat/appStatus.ts";
 import { parseCliLine, type StreamRecord } from "../src/lib/chat/cliStream.ts";
 import type { ChatRunPhase } from "../src/lib/chat/types.ts";
 
@@ -12,18 +12,22 @@ const phaseOf = (records: StreamRecord[]): ChatRunPhase | undefined => {
 };
 
 describe("앱 상태 — 마스코트", () => {
-  it("우선순위: 일이 많음 > 대화 정리 중 > 작업 중 > 생각 중 > 쉼", () => {
+  it("우선순위: 일이 너무 많음 > 일이 많음 > 대화 정리 중 > 작업 중 > 생각 중 > 쉼", () => {
     assert.equal(mascotState([]), "rest");
     assert.equal(mascotState(["thinking"]), "thinking");
     assert.equal(mascotState(["thinking", "working"]), "working");
-    assert.equal(mascotState(["working", "thinking", "compacting"]), "compacting");
+    assert.equal(mascotState(["thinking", "compacting"]), "compacting");
     assert.equal(mascotState(["compacting"]), "compacting");
-    assert.equal(BUSY_RUN_COUNT, 4);
-    assert.equal(mascotState(["thinking", "thinking", "thinking"]), "thinking", "셋까지는 하는 일을 따른다");
-    assert.equal(mascotState(["thinking", "thinking", "thinking", "thinking"]), "busy");
-    assert.equal(mascotState(["compacting", "working", "thinking", "thinking", "working"]), "busy", "많이 돌면 정리 중보다 먼저다");
+    assert.deepEqual([BUSY_RUN_COUNT, TIRED_RUN_COUNT], [3, 5]);
+    assert.equal(mascotState(["compacting", "working"]), "compacting", "둘까지는 하는 일을 따른다");
+    assert.equal(mascotState(["thinking", "thinking", "thinking"]), "busy");
+    assert.equal(mascotState(["compacting", "working", "thinking"]), "busy", "셋이 돌면 정리 중보다 먼저다");
+    assert.equal(mascotState(["thinking", "thinking", "thinking", "thinking"]), "busy", "넷까지는 일이 많음");
+    assert.equal(mascotState(["compacting", "working", "thinking", "thinking", "working"]), "tired");
+    assert.equal(mascotState(Array.from({ length: 9 }, () => "working" as const)), "tired");
     assert.equal(mascotState(["thinking", "working"], 2), "busy", "기준 수는 바꿀 수 있다");
-    assert.deepEqual(Object.values(MASCOT_STATE_LABEL), ["쉼", "생각 중", "작업 중", "대화 정리 중", "일이 많음"]);
+    assert.equal(mascotState(["thinking", "working", "working"], 2, 3), "tired");
+    assert.deepEqual(Object.values(MASCOT_STATE_LABEL), ["쉼", "생각 중", "작업 중", "대화 정리 중", "일이 많음", "일이 너무 많음"]);
   });
 
   it("답 하나가 하는 일: 정리 알림이 먼저, 글이 나오거나 단계 작업이면 작업 중, 아니면 생각 중", () => {
