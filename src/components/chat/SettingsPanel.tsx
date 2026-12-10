@@ -10,6 +10,7 @@ import {
   SERVICE_PRESETS,
   matchesModelQuery,
   type ChatLoginView,
+  type ChatQuota,
   type ChatServiceCheckResult,
   type ChatServiceSettingsPatch,
   type ChatServiceSettingsView,
@@ -25,6 +26,7 @@ import {
 } from "@/lib/chat/types";
 import type { TargetPreference } from "@/lib/chat/clientState";
 import { contextSourceText, contextText, effortRangeText, parseContextInput } from "@/lib/chat/modelMeta";
+import { formatTimeSpan, limitName, resetInText } from "@/lib/chat/limitText";
 import { ICON_BUTTON, TargetLogo, pickDetail } from "./agentVisual";
 import { ModelPopover, POPOVER_MAX_PX } from "./TargetPicker";
 
@@ -493,6 +495,48 @@ function FirstPick({ name, on, disabled, onChange }: { name: string; on: boolean
   );
 }
 
+/** 남은 양이 이 값(%) 이하면 경고색으로 그린다(머리줄의 한도 게이지와 같은 기준). */
+const LOW_QUOTA_PCT = 20;
+/** 읽은 지 이만큼 지난 값에는 언제 값인지 적는다. */
+const QUOTA_AGE_NOTE_MS = 120_000;
+
+/**
+ * 남은 구독 한도: 창마다 이름 · 막대 · 남은 % · 초기화까지 남은 시간. 묶음이 있는 도구(Agy)는 묶음 이름을 앞에 붙인다.
+ * 초기화 시각이 지난 칸은 그리지 않는다. 보일 칸이 없으면 아무것도 그리지 않는다.
+ */
+function QuotaGauges({ name, quota, pending }: { name: string; quota: ChatQuota | undefined; pending: boolean }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  const windows = (quota?.windows ?? []).filter((item) => !item.resetsAt || Date.parse(item.resetsAt) > now);
+  if (!quota || windows.length === 0) {
+    return pending ? <p className="text-[11px]" style={MUTED} role="status" data-role="quota-reading">{t("limit.reading")}</p> : null;
+  }
+  const age = now - Date.parse(quota.at);
+  return (
+    <ul className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-[11px]" aria-label={t("limit.quotaOf", { name })} data-role="quota">
+      {windows.map((item) => {
+        const low = item.remainingPct <= LOW_QUOTA_PCT;
+        const reset = resetInText(item.resetsAt, now);
+        const pct = `${Math.round(item.remainingPct)}%`;
+        return (
+          <li key={`${item.group ?? ""}:${item.window}`} className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1" title={[t("limit.leftPlain", { window: limitName(item), pct }), reset].filter(Boolean).join(" · ")} data-window={item.window} data-group={item.group ?? ""}>
+            <span style={MUTED}>{limitName(item)}</span>
+            <span className="h-1 w-10 shrink-0 overflow-hidden rounded-full" style={{ background: "var(--chat-border)" }} aria-hidden="true">
+              <span className="block h-full rounded-full transition-[width,background-color] duration-300" style={{ width: `${Math.min(100, Math.max(0, item.remainingPct))}%`, background: low ? "var(--chat-warn)" : "var(--chat-text-secondary)" }} />
+            </span>
+            <span className="font-semibold" style={low ? WARN : undefined}>{t("limit.pctLeft", { pct })}</span>
+            {reset && <span style={MUTED}>· {reset}</span>}
+          </li>
+        );
+      })}
+      {Number.isFinite(age) && age >= QUOTA_AGE_NOTE_MS && <li style={MUTED} data-role="quota-age">{t("limit.asOf", { time: formatTimeSpan(age) })}</li>}
+    </ul>
+  );
+}
+
 /** 로그인 상태와, 그 상태에서 할 수 있는 일(로그인·취소). */
 interface LoginControl {
   view: ChatLoginView | null;
@@ -536,8 +580,10 @@ function ToolRow({ tool, busy, firstPick, login, onSave, onFirstPick }: { tool: 
     </button>
   ) : null;
 
-  const note = info?.waiting?.url || info?.error ? (
+  const showQuota = info?.state === "in" && !info.waiting && (info.quota || info.quotaPending);
+  const note = info?.waiting?.url || info?.error || showQuota ? (
     <div className="flex min-w-0 flex-col gap-1 pb-2 pl-10 pr-3 sm:pl-11 sm:pr-4">
+      {showQuota && <QuotaGauges name={tool.label} quota={info.quota} pending={info.quotaPending ?? false} />}
       {info.waiting?.url && (
         <a href={info.waiting.url} target="_blank" rel="noreferrer noopener" className={`min-w-0 break-all text-[11px] underline underline-offset-2 transition-opacity duration-150 hover:opacity-80 active:opacity-70 ${FOCUS}`} style={{ color: "var(--chat-accent)" }} aria-label={`${t("login.openUrl")}: ${info.waiting.url}`} data-role="login-url">
           {info.waiting.url}
@@ -970,7 +1016,13 @@ export function SettingsPanel({
     return () => clearInterval(timer);
   }, [login, loadLogin]);
 
-  // 로그인을 기다리는 동안 상태를 다시 묻는다. 끝나면 설정도 다시 읽는다(로그인하면 모델 목록이 달라질 수 있다).
+  // 로그인을 기다리는 동안, 그리고 남은 한도를 도구에 묻는 동안 상태를 다시 묻는다. 로그인이 끝나면 설정도 다시 읽는다(모델 목록이 달라질 수 있다).
+  const quotaPending = login?.tools.some((item) => item.quotaPending) ?? false;
+  useEffect(() => {
+    if (!quotaPending) return;
+    const timer = setInterval(() => void loadLogin(), LOGIN_POLL_MS);
+    return () => clearInterval(timer);
+  }, [quotaPending, loadLogin]);
   const waiting = login?.tools.some((item) => item.waiting) ?? false;
   const wasWaiting = useRef(false);
   useEffect(() => {

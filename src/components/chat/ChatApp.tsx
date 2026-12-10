@@ -562,9 +562,11 @@ function ChatScreen({
   const latestBySeat = useMemo(() => (isMeeting ? latestRunBySeat(state) : {}), [isMeeting, state]);
   const usageBySeat = useMemo(() => (isMeeting ? seatUsageTotals(state) : {}), [isMeeting, state]);
   // 이 회의에 든 토큰·비용·구독 한도. 도구 순서는 자리 순서(간사는 맨 뒤).
+  // 초기화 시각이 지난 한도는 남은 양으로 보이지 않는다 — 분 단위로만 다시 셈한다.
+  const costNow = Math.floor(now / 60_000) * 60_000;
   const cost = useMemo(
-    () => (meeting ? meetingCost(Object.values(state.runs), [...meeting.seats, ...(meeting.facilitator.type === "seat" ? [meeting.facilitator.seat] : [])]) : null),
-    [meeting, state.runs],
+    () => (meeting ? meetingCost(Object.values(state.runs), [...meeting.seats, ...(meeting.facilitator.type === "seat" ? [meeting.facilitator.seat] : [])], costNow) : null),
+    [meeting, state.runs, costNow],
   );
   // 이 대화에서 켜고 끄는 요청이 가는 중인 자리 id.
   const pendingSeats = useMemo(
@@ -1108,7 +1110,7 @@ function ChatScreen({
             {isMeeting && meeting && <MeetingStatusLine meeting={meeting} />}
           </div>
           {reconnecting && <span role="status" className="shrink-0 text-[10px]" style={{ color: "var(--chat-text-secondary)" }}>{t("status.reconnecting")}</span>}
-          {isMeeting && cost && <MeetingCostButton key={cid} cost={cost} pipeline={isPipeline} />}
+          {isMeeting && cost && <MeetingCostButton key={cid} cost={cost} pipeline={isPipeline} now={costNow} />}
           <button type="button" onClick={() => setSettingsOpen(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("settings.title")} title={t("settings.title")}>
             <Settings size={16} aria-hidden="true" />
           </button>

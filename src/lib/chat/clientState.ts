@@ -483,6 +483,8 @@ export function seatUsageTotals(state: ChatClientState): Record<string, SeatUsag
 
 /** 구독 한도 한 창의 이 회의 동안 변화. 같은 계정을 다른 곳에서도 쓰므로 변화량이 이 회의만의 몫은 아니다. */
 export interface MeetingCostLimit {
+  /** 한도가 모델 묶음별로 따로일 때(Agy) 그 묶음의 이름. */
+  group?: string;
   /** "7d"(주간), "5h"(5시간), 그 밖은 "<분>m". */
   window: string;
   /** 이 회의에서 그 도구의 가장 이른 실행이 처음 본 사용률(startPct, 없으면 usedPct). */
@@ -493,10 +495,13 @@ export interface MeetingCostLimit {
   readings?: number;
   /** 초기화 시각(ISO). 값을 알려 준 실행 가운데 가장 늦은 실행의 것. */
   resetsAt?: string;
+  /** 초기화 시각이 지났다 — 이 값은 더는 "남은 양"이 아니다(지금 값은 모른다). */
+  expired?: boolean;
 }
 
-/** 도구의 한도 창 가운데 남은 양이 가장 적은 창 하나. 머리줄 게이지가 이것만 본다. */
+/** 도구의 한도 창 가운데 남은 양이 가장 적은 창 하나. 머리줄 게이지가 이것만 본다. 초기화 시각이 지난 창은 보지 않는다. */
 export interface MeetingCostTight {
+  group?: string;
   window: string;
   /** 남은 양(100 − toPct, 0 아래로 내려가지 않는다). */
   remainingPct: number;
@@ -588,11 +593,11 @@ function roundPct(value: number): number {
 /** limits 가운데 남은 양이 가장 적은 창(같으면 앞의 것)과, turns 번 답하는 동안 줄어든 속도로 본 남은 횟수. */
 function tightestLimit(limits: readonly MeetingCostLimit[], turns: number): MeetingCostTight | undefined {
   let tightest: MeetingCostLimit | undefined;
-  for (const limit of limits) if (!tightest || limit.toPct > tightest.toPct) tightest = limit;
+  for (const limit of limits) if (!limit.expired && (!tightest || limit.toPct > tightest.toPct)) tightest = limit;
   if (!tightest) return undefined;
   const remainingPct = roundPct(Math.max(0, 100 - tightest.toPct));
   const dropPct = roundPct(Math.max(0, tightest.toPct - tightest.fromPct));
-  const tight: MeetingCostTight = { window: tightest.window, remainingPct, dropPct, measured: (tightest.readings ?? 1) > 1 };
+  const tight: MeetingCostTight = { ...(tightest.group ? { group: tightest.group } : {}), window: tightest.window, remainingPct, dropPct, measured: (tightest.readings ?? 1) > 1 };
   if (dropPct > 0 && turns > 0) tight.turnsLeft = Math.floor(remainingPct / (dropPct / turns) + 1e-9);
   return tight;
 }
@@ -600,8 +605,9 @@ function tightestLimit(limits: readonly MeetingCostLimit[], turns: number): Meet
 /**
  * 이 회의(단계 진행)에 든 토큰·비용·구독 한도 변화. 실행을 시작한 순서(같으면 받은 순서)로 본다.
  * 실패·중단된 실행도 사용량이 있으면 넣는다. 모르는 값을 0 으로 채우지 않는다.
+ * now 를 주면 초기화 시각이 그보다 앞선 한도 창에 expired 를 붙이고, 남은 양을 따질 때 보지 않는다.
  */
-export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<MeetingSeat, "target">[]): MeetingCost {
+export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<MeetingSeat, "target">[], now?: number): MeetingCost {
   const ordered = runs
     .map((run, index) => ({ run, index }))
     .sort((a, b) => (a.run.startedAt === b.run.startedAt ? a.index - b.index : a.run.startedAt < b.run.startedAt ? -1 : 1));
@@ -640,13 +646,14 @@ export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<Meet
       if (!limit || typeof limit.window !== "string" || !limit.window || !isAmount(limit.usedPct)) continue;
       entry.subscription = true;
       const resetsAt = typeof limit.resetsAt === "string" && limit.resetsAt ? limit.resetsAt : undefined;
-      const seen = entry.limits.find((item) => item.window === limit.window);
+      const group = typeof limit.group === "string" && limit.group ? limit.group : undefined;
+      const seen = entry.limits.find((item) => item.window === limit.window && item.group === group);
       if (seen) {
         seen.readings = (seen.readings ?? 1) + 1;
         seen.toPct = limit.usedPct;
         if (resetsAt) seen.resetsAt = resetsAt;
       } else {
-        entry.limits.push({ window: limit.window, fromPct: isAmount(limit.startPct) ? limit.startPct : limit.usedPct, toPct: limit.usedPct, readings: isAmount(limit.startPct) ? 2 : 1, ...(resetsAt ? { resetsAt } : {}) });
+        entry.limits.push({ ...(group ? { group } : {}), window: limit.window, fromPct: isAmount(limit.startPct) ? limit.startPct : limit.usedPct, toPct: limit.usedPct, readings: isAmount(limit.startPct) ? 2 : 1, ...(resetsAt ? { resetsAt } : {}) });
       }
     }
   }
@@ -661,7 +668,14 @@ export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<Meet
   // Array.prototype.sort 는 안정 정렬 — 순위가 같으면 처음 본 순서가 남는다.
   const targets = [...byTarget.values()]
     .map((entry): MeetingCostTarget => {
-      const limits = [...entry.limits].sort((a, b) => windowRank(a.window) - windowRank(b.window));
+      // 묶음은 처음 본 순서, 그 안에서 주간·5시간 순서.
+      const groupOrder = [...new Set(entry.limits.map((limit) => limit.group ?? ""))];
+      const limits = entry.limits
+        .map((limit): MeetingCostLimit => {
+          const reset = now !== undefined && limit.resetsAt ? Date.parse(limit.resetsAt) : NaN;
+          return Number.isFinite(reset) && reset <= now! ? { ...limit, expired: true } : limit;
+        })
+        .sort((a, b) => groupOrder.indexOf(a.group ?? "") - groupOrder.indexOf(b.group ?? "") || windowRank(a.window) - windowRank(b.window));
       const turns = turnsByTarget.get(entry.target);
       const tight = tightestLimit(limits, turns ? turns.rounds.size + turns.plain : entry.runs);
       // 한도 정보를 한 번이라도 준 도구는 구독이다 — 한도 없이 끝난 실행이 섞여 있어도 청구로 부르지 않는다.

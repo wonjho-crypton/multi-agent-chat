@@ -17,6 +17,7 @@ import {
   publicRun,
   saveModelContext,
   saveTargetSession,
+  saveToolQuota,
   touchConversation,
   tx,
   type RunPatch,
@@ -24,7 +25,8 @@ import {
 } from "./db.ts";
 import { runDir, workRoot } from "./paths.ts";
 import { CHAT_LIMITS, isServiceId, type ChatRunStep, type ChatRunUsage } from "./types.ts";
-import { mergeLimits, readCodexLimits } from "./usageLimits.ts";
+import { agyLimitsForModel, mergeLimits, readCodexLimits } from "./usageLimits.ts";
+import { readAgyQuota, resetQuotaCache, runAgyUsageCommand } from "./toolQuota.ts";
 import { withEstimatedCost, withServiceCost, type ServicePrice } from "./pricing.ts";
 import { LocalRequestError, scrub, streamChatCompletion, type LocalConfig, type LocalMessage } from "./openaiCompat.ts";
 import { findService } from "./settings.ts";
@@ -92,6 +94,7 @@ export function resetChatRuntimeForTests() {
   for (const handle of current?.local.values() ?? []) handle.abort.abort();
   current?.emitter.removeAllListeners();
   globalThis.__mmcChatRuntime = undefined;
+  resetQuotaCache();
   closeChatDb();
 }
 
@@ -471,6 +474,8 @@ function finishRun(db: DatabaseSync, runId: string, patch: RunPatch): RunRow {
   const done = getRun(db, runId)!;
   // 도구가 알려 준 context length 는 모델별로 남겨, 그 모델을 고르는 곳에 "마지막 실행이 알려 준 값"으로 보인다.
   if (usage?.contextWindow) saveModelContext(db, done.target, done.model ?? "", done.servedModel, usage.contextWindow, finishedAt);
+  // 도구가 알려 준 구독 한도는 마지막 값으로 남겨 설정 화면의 그 도구 줄에 보인다.
+  if (!service && usage?.limits?.length) saveToolQuota(db, done.target, "", usage.limits, finishedAt);
   appendEvent(db, done.conversationId, done.id, { type: "run.finished", run: publicRun(done) });
   touchConversation(db, done.conversationId);
   return done;
@@ -576,6 +581,34 @@ export function syncCliRun(runId: string): void {
     changed = true;
   });
   if (changed) notifyConversation(conversationId);
+  if (changed && code !== null && first.target === "agy") void attachAgyQuota(runId, conversationId);
+}
+
+/**
+ * Agy 는 구독 한도를 실행 출력에 싣지 않는다. 실행이 끝난 뒤 `agy usage --json`(모델을 부르지 않는다)으로 묻고,
+ * 그 실행의 모델이 드는 묶음의 값을 실행 기록에 붙인다. 몇 초 걸리므로 답을 끝낸 뒤에 따로 한다 —
+ * 붙이면 같은 실행의 run.finished 를 한 번 더 보낸다(화면은 그 실행을 통째로 바꿔 넣는다). 읽지 못하면 아무것도 하지 않는다.
+ */
+async function attachAgyQuota(runId: string, conversationId: string): Promise<void> {
+  try {
+    const bin = cliBinPath("agy");
+    if (!bin) return;
+    const quota = await readAgyQuota(() => runAgyUsageCommand(bin, cliEnv()), { fresh: true });
+    if (!quota) return;
+    let changed = false;
+    tx((db) => {
+      const run = getRun(db, runId);
+      if (!run || run.status === "running" || run.target !== "agy") return;
+      const limits = agyLimitsForModel(quota.limits, quota.groups, run.servedModel ?? run.model);
+      if (!limits.length) return;
+      patchRun(db, runId, { usage: { ...(run.usage ?? {}), limits } });
+      appendEvent(db, run.conversationId, run.id, { type: "run.finished", run: publicRun(getRun(db, runId)!) });
+      changed = true;
+    });
+    if (changed) notifyConversation(conversationId);
+  } catch {
+    /* 한도를 읽지 못해도 실행 결과는 그대로다 */
+  }
 }
 
 // ── 모델 서비스(OpenAI 호환 서버) ──────────────────────────────────────

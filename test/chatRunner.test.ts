@@ -19,6 +19,12 @@ const binDir = path.join(root, "bin");
 const FAKE_CLI = `#!/bin/sh
 name=$(basename "$0")
 D="$FAKE_CLI_DIR"
+# 남은 한도 묻기(agy usage --json): usage-agy.json 이 있으면 그 내용을, 없으면 실패를 돌려준다. 실행 기록에는 적지 않는다.
+if [ "$1" = usage ]; then
+  echo usage >> "$D/usage-calls"
+  [ -f "$D/usage-agy.json" ] && cat "$D/usage-agy.json" && exit 0
+  exit 64
+fi
 { printf '%s' "$name"; for a in "$@"; do printf '\\037%s' "$a"; done; printf '\\036'; } >> "$D/args-$name-$FAKE_CLI_CASE.log"
 resume=0; last=""; prev=""
 for a in "$@"; do
@@ -643,6 +649,64 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     await service.sendTurn(conv.id, { text: "2", targets: [{ id: "agy" }], clientRequestId: rid() });
     const snap = await waitRunsDone(conv.id);
     assert.deepEqual(snap.runs.map((r) => [r.usage?.inputTokens, r.usage?.outputTokens]), [[14827, 36], [2315, 25]]);
+  });
+
+  it("남은 한도: Claude Code 는 실행이 알려 준 값을 남기고, Agy 는 실행이 끝난 뒤에 물어 그 모델의 묶음만 붙인다", async () => {
+    const quota = await import("../src/lib/chat/toolQuota.ts");
+    const usageFile = path.join(fakeDir, "usage-agy.json");
+    const usageCalls = () => (fs.existsSync(path.join(fakeDir, "usage-calls")) ? fs.readFileSync(path.join(fakeDir, "usage-calls"), "utf8").trim().split("\n").length : 0);
+    const reset = new Date(Date.now() + 3 * 3_600_000).toISOString();
+    // 앞 시험의 실행이 늦게 남긴 물음이 섞이지 않게 잠깐 기다렸다가 센다.
+    await sleep(150);
+    fs.rmSync(path.join(fakeDir, "usage-calls"), { force: true });
+    try {
+      // Claude Code 의 실제 출력 모양(2026-12-09)에 지어낸 숫자: 결과 줄 앞에 창별 사용률이 온다.
+      const lines = fs.readFileSync(path.join(FIXTURES, "claude-turn1.jsonl"), "utf8").trimEnd().split("\n");
+      const soon = Math.floor(Date.now() / 1000) + 3600;
+      lines.splice(lines.length - 1, 0, JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: { utilization: 0.68, resetsAt: soon }, seven_day: { utilization: 0.39, resetsAt: soon + 86_400 } } } }));
+      fs.writeFileSync(path.join(fakeDir, "override-claude.jsonl"), lines.join("\n") + "\n");
+      // 도구가 한도를 알려 주지 못하면 실행 기록에 아무것도 붙지 않는다.
+      const conv = service.createConversation();
+      await service.sendTurn(conv.id, { text: "1", targets: [{ id: "agy" }, { id: "claude" }], clientRequestId: rid() });
+      const first = await waitRunsDone(conv.id);
+      for (let i = 0; i < 100 && usageCalls() === 0; i += 1) await sleep(20);
+      assert.equal(usageCalls(), 1, "끝난 뒤에 한 번 묻는다");
+      await sleep(100);
+      assert.equal((await service.getSnapshot(conv.id)).runs.find((r) => r.target === "agy")!.usage?.limits, undefined);
+      assert.equal(quota.quotaOf("agy"), undefined);
+      // Claude Code: 실행 출력(rate_limit_event)의 값이 마지막 값으로 남는다.
+      const claude = first.runs.find((r) => r.target === "claude")!;
+      assert.deepEqual(claude.usage?.limits?.map((limit) => [limit.window, limit.usedPct]), [["5h", 68], ["7d", 39]]);
+      const kept = db.readTx((d) => db.listToolQuota(d, "claude", ""));
+      assert.deepEqual(kept.map((row) => [row.window, row.usedPct, row.resetsAt]).sort(), claude.usage!.limits!.map((limit) => [limit.window, limit.usedPct, limit.resetsAt]).sort());
+      assert.deepEqual(kept.map((row) => row.at), kept.map(() => claude.finishedAt), "읽은 시각은 그 실행이 끝난 때다");
+      assert.deepEqual(quota.quotaOf("claude")?.windows.map((item) => [item.window, item.remainingPct]), [["5h", 32], ["7d", 61]]);
+
+      // 알려 주면: 그 실행의 모델이 드는 묶음만 붙고, 같은 실행의 run.finished 가 한 번 더 간다.
+      fs.writeFileSync(usageFile, JSON.stringify({ command: { data: { description: "someone@example.invalid", groups: [
+        { name: "Gemini Models", description: "Models within this group: Gemini 4 Neon", buckets: [{ window: "weekly", remaining_fraction: 0.42, reset_time: reset }, { window: "5h", remaining_fraction: 0.9 }] },
+        { name: "Claude and GPT models", description: "Models within this group: Claude Opus 5.5", buckets: [{ window: "5h", remaining_fraction: 0.2 }] },
+      ] } } }));
+      const sent = await service.sendTurn(conv.id, { text: "2", targets: [{ id: "agy", model: "gemini-4-neon", effort: "high" }], clientRequestId: rid() });
+      await waitRunsDone(conv.id);
+      const runId = sent.runs[0].id;
+      let limits: NonNullable<ChatRun["usage"]>["limits"];
+      for (let i = 0; i < 150; i += 1) {
+        limits = (await service.getSnapshot(conv.id)).runs.find((r) => r.id === runId)!.usage?.limits;
+        if (limits) break;
+        await sleep(20);
+      }
+      assert.deepEqual(limits, [{ group: "Gemini", window: "7d", usedPct: 58, resetsAt: reset }, { group: "Gemini", window: "5h", usedPct: 10 }]);
+      const finished = (await service.readEvents(conv.id, 0, 0)).events.filter((e: ChatEvent) => e.type === "run.finished" && e.run.id === runId);
+      assert.equal(finished.length, 2);
+      assert.equal((finished[1] as Extract<ChatEvent, { type: "run.finished" }>).run.usage?.limits?.length, 2);
+      // 설정 화면이 보일 마지막 값에는 묶음 전부가 남는다. 계정 정보는 어디에도 없다.
+      assert.deepEqual(quota.quotaOf("agy")?.windows.map((item) => `${item.group}/${item.window}:${item.remainingPct}`), ["Gemini/5h:90", "Gemini/7d:42", "Claude · GPT/5h:20"]);
+      assert.equal(/someone|example/.test(JSON.stringify([await service.getSnapshot(conv.id), quota.quotaOf("agy")])), false);
+    } finally {
+      fs.rmSync(usageFile, { force: true });
+      fs.rmSync(path.join(fakeDir, "usage-calls"), { force: true });
+    }
   });
 
   it("대화 목록·스냅샷의 참여 모델: 실행이 있는 대상, 처음 참여한 순서", async () => {

@@ -42,6 +42,7 @@ import { UserBubble, answerGridStyle } from "./TurnView";
 import { AGENT_STATE_LABEL, AgentAvatar, ICON_BUTTON, TargetLogo, formatTokens, pickDetail, runAgentState, useTargetNames } from "./agentVisual";
 import { AttachButton, AttachmentChips, InputIconButton, StopGlyph, pasteImageInto, type ComposerAttachment } from "./ComposerParts";
 import { t } from "@/lib/chat/i18n";
+import { limitName, resetInText } from "@/lib/chat/limitText";
 
 const LINE_PX = 20;
 const MAX_LINES = 6;
@@ -117,23 +118,15 @@ function formatPct(value: number): string {
   return `${Math.round(value)}%`;
 }
 
-/** "7d" → t("limit.window.weekly"), "5h" → t("limit.window.5h"), 그 밖("<분>m")은 길이 그대로. */
-function limitWindowLabel(windowId: string): string {
-  if (windowId === "7d") return t("limit.window.weekly");
-  if (windowId === "5h") return t("limit.window.5h");
-  const minutes = /^(\d+)m$/.exec(windowId);
-  if (!minutes) return windowId;
-  const length = Number(minutes[1]);
-  if (length > 0 && length % 1440 === 0) return t("time.days", { d: length / 1440 });
-  if (length > 0 && length % 60 === 0) return t("time.hours", { h: length / 60 });
-  return t("time.minutes", { m: length });
-}
-
-/** "주간 39% → 41%". 회의 동안 바뀌지 않았으면 "주간 41%". */
+/**
+ * 남은 양으로 적는다: "주간 한도 61% → 59% 남음". 회의 동안 바뀌지 않았으면 "주간 한도 59% 남음".
+ * 초기화 시각이 지난 값은 남은 양으로 적지 않는다.
+ */
 function formatLimit(limit: MeetingCostLimit): string {
-  const from = formatPct(limit.fromPct);
-  const to = formatPct(limit.toPct);
-  return `${limitWindowLabel(limit.window)} ${from === to ? to : `${from} → ${to}`}`;
+  if (limit.expired) return t("limit.expired", { window: limitName(limit) });
+  const from = formatPct(Math.max(0, 100 - limit.fromPct));
+  const to = formatPct(Math.max(0, 100 - limit.toPct));
+  return t("limit.left", { window: limitName(limit), pct: from === to ? to : `${from} → ${to}` });
 }
 
 /** "12/14 09:00 초기화"(이 기기의 시각). 읽지 못하는 값이면 null. */
@@ -175,7 +168,7 @@ function meetingCostHeadline(cost: MeetingCost): { usd: string | null; text: str
 function limitSentence(tight: MeetingCostTight | undefined, scope: string): string {
   if (!tight) return t("limit.none");
   return [
-    t("limit.left", { window: limitWindowLabel(tight.window), pct: formatPct(tight.remainingPct) }),
+    t("limit.left", { window: limitName(tight), pct: formatPct(tight.remainingPct) }),
     tight.dropPct > 0 ? t("limit.drop", { scope, points: formatPoints(tight.dropPct) }) : tight.measured ? t("limit.noChange", { scope }) : null,
     tight.turnsLeft !== undefined ? t("limit.turnsLeft", { n: tight.turnsLeft.toLocaleString("en-US") }) : null,
   ].filter(Boolean).join(" · ");
@@ -249,7 +242,7 @@ function CostFigures({
  * 좁은 화면에서는 금액과 남은 양이 가장 적은 도구 하나("Claude 28%")만, 더 좁으면 금액만 남긴다. 값이 하나도 없으면(주제를 받기 전 등) 그리지 않는다.
  * 누르면 도구별 한 줄(남은 한도 · 이 회의에서 줄어든 양 · 이 속도로 몇 번 더)과 세부가 머리 아래에 펼쳐진다 — 펼침은 가까운 position:relative 조상(머리줄) 폭 안에 놓인다.
  */
-export function MeetingCostButton({ cost, pipeline = false }: { cost: MeetingCost; pipeline?: boolean }) {
+export function MeetingCostButton({ cost, pipeline = false, now }: { cost: MeetingCost; pipeline?: boolean; /** 지금(ms). 주면 초기화까지 남은 시간으로 적는다. */ now?: number }) {
   const naming = useTargetNames();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -279,7 +272,7 @@ export function MeetingCostButton({ cost, pipeline = false }: { cost: MeetingCos
   // 접근성 이름은 화면 폭과 무관하게 전체 글: "$0.82 · Claude 5시간 28% 남음 · Codex 주간 33% 남음".
   const summary = [
     headline.text,
-    ...gauges.map((entry) => t("limit.leftShort", { name: naming.short(entry.target), window: limitWindowLabel(entry.tight.window), pct: formatPct(entry.tight.remainingPct) })),
+    ...gauges.map((entry) => t("limit.leftShort", { name: naming.short(entry.target), window: limitName(entry.tight), pct: formatPct(entry.tight.remainingPct) })),
   ].filter(Boolean).join(" · ");
   if (!summary) return null;
   const countLabel = pipeline ? t("cost.count.runs") : t("cost.count.remarks");
@@ -348,7 +341,7 @@ export function MeetingCostButton({ cost, pipeline = false }: { cost: MeetingCos
                   {entry.limits.length > 0 ? (
                     <ul className="flex min-w-0 flex-col tabular-nums" style={{ color: "var(--chat-text-secondary)" }}>
                       {entry.limits.map((limit) => (
-                        <li key={limit.window} className="break-words [overflow-wrap:anywhere]">{[formatLimit(limit), formatReset(limit.resetsAt)].filter(Boolean).join(" · ")}</li>
+                        <li key={`${limit.group ?? ""}:${limit.window}`} className="break-words [overflow-wrap:anywhere]">{[formatLimit(limit), limit.expired ? null : (now !== undefined ? resetInText(limit.resetsAt, now) : null) ?? formatReset(limit.resetsAt)].filter(Boolean).join(" · ")}</li>
                       ))}
                     </ul>
                   ) : (

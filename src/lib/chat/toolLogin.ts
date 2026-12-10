@@ -3,6 +3,7 @@ import os from "node:os";
 import type { CliTarget } from "./cliStream.ts";
 import { t } from "./i18n/index.ts";
 import { cliBinPath, cliEnv } from "./runner.ts";
+import { quotaOf, readAgyQuota, resetQuotaCache, runAgyUsageCommand } from "./toolQuota.ts";
 import { CHAT_TOOL_IDS, CHAT_TOOL_LABEL, isToolId, type ChatLoginState, type ChatLoginView, type ChatToolLoginView } from "./types.ts";
 
 /**
@@ -38,6 +39,8 @@ export const LOGIN_LIMITS = {
   cacheMs: 30_000,
   /** 로그인 명령의 출력에서 기억하는 글자 수(주소와 실패 이유를 찾는 데만 쓴다). */
   outputChars: 16_000,
+  /** 상태를 돌려줄 때 남은 한도 읽기를 기다려 주는 시간. */
+  quotaWaitMs: 300,
 } as const;
 
 export interface StatusResult {
@@ -207,9 +210,22 @@ export async function loginView(options: { local: boolean; fresh?: boolean }): P
       const state = await readLoginState(id, { fresh: options.fresh });
       const session = s.sessions.get(id);
       const failure = s.failures.get(id);
+      // 남은 한도는 로그인돼 있을 때만 보인다. Agy 는 여기서 묻고(조금 전에 물었으면 그 값), 다른 도구는 마지막 실행이 알려 준 값이다.
+      // 그 명령은 몇 초 걸린다 — 잠깐만 기다리고, 아직이면 지금 아는 값과 "읽는 중"을 돌려준다(화면이 곧 다시 묻는다).
+      let quotaPending = false;
+      if (id === "agy" && state === "in") {
+        const bin = cliBinPath("agy");
+        if (bin) {
+          const reading = readAgyQuota(() => runAgyUsageCommand(bin, cliEnv()), { fresh: options.fresh }).then(() => false);
+          quotaPending = await Promise.race([reading, new Promise<boolean>((resolve) => setTimeout(() => resolve(true), LOGIN_LIMITS.quotaWaitMs).unref())]);
+        }
+      }
+      const quota = state === "in" ? quotaOf(id) : undefined;
       return {
         id,
         state,
+        ...(quota ? { quota } : {}),
+        ...(quotaPending ? { quotaPending } : {}),
         ...(session ? { waiting: { since: session.since, ...(session.url ? { url: session.url } : {}) } } : {}),
         ...(!session && failure && state !== "in" ? { error: failureText(id, failure) } : {}),
       };
@@ -339,4 +355,5 @@ export async function resetLoginState(): Promise<void> {
   await Promise.all([...s.sessions.keys()].map((tool) => cancelLogin(tool)));
   s.failures.clear();
   s.states.clear();
+  resetQuotaCache();
 }

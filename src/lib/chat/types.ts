@@ -275,10 +275,32 @@ export interface ChatSettingsView {
 /** 구독 도구의 로그인 상태. in 로그인됨 / out 로그인 필요 / missing 설치 안 됨 / unknown 확인하지 못함. */
 export type ChatLoginState = "in" | "out" | "missing" | "unknown";
 
+/** 남은 구독 한도 한 칸. 도구가 알려 준 값만 싣는다. */
+export interface ChatQuotaWindow {
+  /** 한도가 모델 묶음별로 따로일 때(Agy) 그 묶음의 이름. */
+  group?: string;
+  /** "5h": 5시간 창, "7d": 주간 창. 그 밖의 길이는 "<분>m". */
+  window: string;
+  /** 남은 양(0~100). */
+  remainingPct: number;
+  /** 창이 초기화되는 시각(ISO). */
+  resetsAt?: string;
+}
+
+/** 도구(계정) 하나의 남은 한도. at 은 그 값을 읽은 가장 늦은 시각이다. 초기화 시각이 지난 창은 싣지 않는다. */
+export interface ChatQuota {
+  at: string;
+  windows: ChatQuotaWindow[];
+}
+
 /** 도구 하나의 로그인 상태. 계정 정보(이메일 등)는 싣지 않는다. */
 export interface ChatToolLoginView {
   id: ChatToolId;
   state: ChatLoginState;
+  /** 남은 구독 한도(로그인돼 있고 근거가 있을 때만). */
+  quota?: ChatQuota;
+  /** 남은 한도를 도구에 묻는 중이다 — 곧 다시 물으면 새 값이 온다. */
+  quotaPending?: boolean;
   /** 로그인 명령이 돌고 있을 때: 시작한 때(ms)와, 명령이 알려 준 주소(브라우저가 열리지 않았을 때 직접 여는 곳). */
   waiting?: { since: number; url?: string };
   /** 마지막 로그인이 실패한 이유(도구가 준 글). */
@@ -629,10 +651,13 @@ export interface ChatRunStep {
 }
 
 /**
- * 구독 한도 사용률 한 칸. 도구가 실행 중에 알려 준 값 그대로다(Claude Code: rate_limit_event, Codex: 세션 기록의 rate_limits).
- * 알려 주지 않는 도구(Agy)에는 없다. 같은 계정을 다른 곳에서도 쓰므로 변화량이 이 실행만의 몫은 아니다.
+ * 구독 한도 사용률 한 칸. 도구가 알려 준 값 그대로다(Claude Code: rate_limit_event, Codex: 세션 기록의 rate_limits,
+ * Agy: 실행 뒤에 물은 `agy usage --json`). 같은 계정을 다른 곳에서도 쓰므로 변화량이 이 실행만의 몫은 아니다.
+ * 저장은 "쓴 양"으로 하고 화면에는 모두 "남은 양"(100 − usedPct)으로 보인다.
  */
 export interface ChatUsageLimit {
+  /** 한도가 모델 묶음별로 따로일 때(Agy: "Gemini", "Claude · GPT") 그 묶음의 이름. */
+  group?: string;
   /** "5h": 5시간 창, "7d": 주간 창. 그 밖의 길이는 "<분>m". */
   window: string;
   /** 이 실행에서 마지막으로 본 사용률(0~100). */

@@ -61,13 +61,13 @@ export function claudeLimitsFromEvent(event: Obj): ChatUsageLimit[] {
 export function mergeLimits(prev: ChatUsageLimit[] | undefined, next: ChatUsageLimit[]): ChatUsageLimit[] {
   const out = (prev ?? []).map((l) => ({ ...l }));
   for (const item of next) {
-    const at = out.findIndex((l) => l.window === item.window);
+    const at = out.findIndex((l) => l.window === item.window && l.group === item.group);
     if (at < 0) {
       out.push({ ...item });
       continue;
     }
     const old = out[at];
-    out[at] = { window: item.window, usedPct: item.usedPct, startPct: old.startPct ?? old.usedPct, ...(item.resetsAt ?? old.resetsAt ? { resetsAt: item.resetsAt ?? old.resetsAt } : {}) };
+    out[at] = { ...(item.group ? { group: item.group } : {}), window: item.window, usedPct: item.usedPct, startPct: old.startPct ?? old.usedPct, ...(item.resetsAt ?? old.resetsAt ? { resetsAt: item.resetsAt ?? old.resetsAt } : {}) };
   }
   return out;
 }
@@ -159,4 +159,86 @@ export function readCodexLimits(threadId: string, startedAtIso: string, root = c
   } catch {
     return null;
   }
+}
+
+// ── Agy ─────────────────────────────────────────────────────────────
+
+const AGY_WINDOW: Record<string, string> = { weekly: "7d", "5h": "5h" };
+
+/** `agy usage --json` 의 묶음 하나: 화면에 보일 이름과, 그 묶음에 든다고 적힌 모델 이름들. */
+export interface AgyQuotaGroup {
+  group: string;
+  models: string[];
+}
+
+/** 묶음 이름을 짧게: "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude · GPT". */
+export function agyGroupLabel(name: string): string {
+  return name.replace(/\s+models?\s*$/i, "").replace(/\s+and\s+/gi, " · ").trim().slice(0, 40);
+}
+
+/**
+ * `agy usage --json` 의 출력에서 남은 한도를 읽는다. 모델을 부르지 않는 명령이다.
+ * 형식 근거: 2026-12-11 실제 출력 — command.data.groups[] { name, description("Models within this group: A, B"),
+ * buckets[] { id, window("weekly" | "5h"), remaining_fraction(0~1), reset_time?(ISO) } }.
+ * 읽는 것은 이 값들뿐이다. remaining_fraction 이 없는 칸은 넣지 않는다(지어내지 않는다). 형식이 다르면 null.
+ */
+export function parseAgyUsage(stdout: string): { limits: ChatUsageLimit[]; groups: AgyQuotaGroup[] } | null {
+  let root: Obj | null;
+  try { root = asObj(JSON.parse(stdout)); } catch { return null; }
+  const data = asObj(asObj(root?.command)?.data);
+  if (!data || !Array.isArray(data.groups)) return null;
+  const limits: ChatUsageLimit[] = [];
+  const groups: AgyQuotaGroup[] = [];
+  for (const raw of data.groups) {
+    const g = asObj(raw);
+    const name = typeof g?.name === "string" ? agyGroupLabel(g.name) : "";
+    // 묶음 이름은 화면에 그대로 나간다 — 계정 정보처럼 보이는 이름("@")은 쓰지 않는다.
+    if (!g || !name || name.includes("@") || !Array.isArray(g.buckets)) continue;
+    const listed = typeof g.description === "string" ? /:\s*(.+)$/.exec(g.description)?.[1] ?? "" : "";
+    groups.push({ group: name, models: listed.split(",").map((item) => item.trim()).filter(Boolean) });
+    for (const item of g.buckets) {
+      const b = asObj(item);
+      const left = b?.remaining_fraction;
+      if (typeof left !== "number" || !Number.isFinite(left) || left < 0 || left > 1) continue;
+      const window = typeof b?.window === "string" ? AGY_WINDOW[b.window] ?? b.window.slice(0, 20) : "";
+      if (!window) continue;
+      const reset = typeof b?.reset_time === "string" ? Date.parse(b.reset_time) : NaN;
+      limits.push({ group: name, window, usedPct: Math.round((1 - left) * 1000) / 10, ...(Number.isFinite(reset) ? { resetsAt: new Date(reset).toISOString() } : {}) });
+    }
+  }
+  return limits.length ? { limits, groups } : null;
+}
+
+const plain = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/**
+ * 실행한 모델이 드는 묶음의 한도만 고른다(모델 id "gemini-4-neon-high" ↔ 묶음에 적힌 이름 "Gemini 4 Neon").
+ * 모델을 모르거나 어느 묶음에도 없으면 전부 돌려준다.
+ */
+export function agyLimitsForModel(limits: readonly ChatUsageLimit[], groups: readonly AgyQuotaGroup[], model: string | null | undefined): ChatUsageLimit[] {
+  const id = model ? plain(model) : "";
+  const mine = id ? groups.filter((g) => g.models.some((name) => plain(name) && id.startsWith(plain(name)))).map((g) => g.group) : [];
+  return mine.length ? limits.filter((limit) => mine.includes(limit.group ?? "")) : [...limits];
+}
+
+/** 창의 길이(ms). "5h"·"7d"·"<분>m". 모르는 이름은 null. */
+export function windowMs(window: string): number | null {
+  if (window === "5h") return 5 * 3_600_000;
+  if (window === "7d") return 7 * 86_400_000;
+  const m = /^(\d+)m$/.exec(window);
+  return m ? Number(m[1]) * 60_000 : null;
+}
+
+/**
+ * 저장해 둔 값이 지금도 "남은 양"으로 읽히는가: 초기화 시각이 지났으면 아니다.
+ * 초기화 시각을 모르는 값은 읽은 지 그 창의 길이가 지나면 아니다(길이도 모르면 하루).
+ */
+export function quotaStillValid(entry: { window: string; resetsAt?: string; at: string }, now: number): boolean {
+  if (entry.resetsAt) {
+    const reset = Date.parse(entry.resetsAt);
+    if (Number.isFinite(reset)) return reset > now;
+  }
+  const at = Date.parse(entry.at);
+  if (!Number.isFinite(at)) return false;
+  return now - at < (windowMs(entry.window) ?? 86_400_000);
 }

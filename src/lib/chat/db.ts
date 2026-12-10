@@ -118,6 +118,16 @@ CREATE TABLE IF NOT EXISTS chat_model_context (
   served TEXT,
   PRIMARY KEY (target, model)
 );
+CREATE TABLE IF NOT EXISTS chat_tool_quota (
+  target TEXT NOT NULL,
+  account TEXT NOT NULL DEFAULT '',
+  grp TEXT NOT NULL DEFAULT '',
+  window TEXT NOT NULL,
+  used_pct REAL NOT NULL,
+  resets_at TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (target, account, grp, window)
+);
 CREATE TABLE IF NOT EXISTS chat_attachments (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -524,4 +534,43 @@ export function listModelContext(db: DatabaseSync, target: string): Record<strin
     out[String(row.model)] = { tokens: Number(row.tokens), at: String(row.at), ...(row.served ? { served: String(row.served) } : {}) };
   }
   return out;
+}
+
+/** 도구(계정)의 구독 한도에서 마지막으로 읽은 값 한 칸. */
+export interface StoredQuota {
+  group: string;
+  window: string;
+  usedPct: number;
+  resetsAt?: string;
+  at: string;
+}
+
+/**
+ * 도구가 알려 준 구독 한도를 남긴다(창마다 마지막 값 하나). account 는 추가한 계정의 id, 이 컴퓨터의 로그인은 "".
+ * replace 면 그 도구(계정)의 옛 값을 모두 지우고 새로 쓴다 — 한 번에 전부를 알려 주는 도구(Agy)에 쓴다.
+ */
+export function saveToolQuota(db: DatabaseSync, target: string, account: string, limits: readonly { group?: string; window: string; usedPct: number; resetsAt?: string }[], at: string, replace = false) {
+  if (replace) db.prepare(`DELETE FROM chat_tool_quota WHERE target = ? AND account = ?`).run(target, account);
+  const statement = db.prepare(
+    `INSERT INTO chat_tool_quota (target, account, grp, window, used_pct, resets_at, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(target, account, grp, window) DO UPDATE SET used_pct = excluded.used_pct, resets_at = excluded.resets_at, at = excluded.at`
+  );
+  for (const limit of limits) {
+    if (!limit.window || !Number.isFinite(limit.usedPct) || limit.usedPct < 0) continue;
+    statement.run(target, account, limit.group ?? "", limit.window, limit.usedPct, limit.resetsAt ?? null, at);
+  }
+}
+
+export function listToolQuota(db: DatabaseSync, target: string, account: string): StoredQuota[] {
+  return (db.prepare(`SELECT grp, window, used_pct, resets_at, at FROM chat_tool_quota WHERE target = ? AND account = ? ORDER BY rowid`).all(target, account) as Row[]).map((row) => ({
+    group: String(row.grp),
+    window: String(row.window),
+    usedPct: Number(row.used_pct),
+    ...(row.resets_at ? { resetsAt: String(row.resets_at) } : {}),
+    at: String(row.at),
+  }));
+}
+
+export function deleteToolQuota(db: DatabaseSync, target: string, account: string) {
+  db.prepare(`DELETE FROM chat_tool_quota WHERE target = ? AND account = ?`).run(target, account);
 }

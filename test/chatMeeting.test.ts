@@ -418,6 +418,8 @@ const binDir = path.join(root, "bin");
 const FAKE_CLI = `#!/bin/sh
 name=$(basename "$0")
 D="$FAKE_CLI_DIR"
+# 실행이 끝난 뒤의 남은 한도 묻기(agy usage)는 차례로 세지 않는다 — 이 가짜 도구는 한도를 알려 주지 않는다.
+[ "$1" = usage ] && exit 64
 # 동시에 뜨는 호출(동시 차례)이 기록과 순번을 섞지 않게 잠근다.
 # 잠근 동안에는 중단 신호를 받지 않는다 — 잠근 채 죽으면 다음 호출이 영영 기다린다. 풀고 나서, 그 사이 멈춤이 왔으면(부모가 죽었으면) 끝낸다.
 trap '' TERM
