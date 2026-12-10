@@ -826,6 +826,144 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     await assert.rejects(meetings.meetingAction(open.conversation.id, { action: "seatModel", seatId: "f", target: "codex" }), bad(400, "자리를 다시 골라 주세요."));
   });
 
+  // 타이머의 회의 훅을 꺼 두면 조회(getSnapshot)가 실행만 done 으로 만들고 계획은 그대로 남는다. 시간에 기대지 않는다.
+  const pauseMeetingTick = () => runner.registerTickHook("meeting", () => {});
+  const resumeMeetingTick = () => runner.registerTickHook("meeting", service.advanceMeetings);
+  const storedPlan = (id: string) => db.getMeetingPlan(db.chatDb(), id)!;
+  /** count 번째까지의 실행이 모두 끝났고(done) 계획에는 아직 반영되지 않은 상태가 될 때까지. */
+  const waitUnreflected = (id: string, count: number) => waitState(id, (_m, s) => s.runs.length === count && s.runs.every((r) => r.status === "done"));
+  const doneSpeeches = (snap: ChatSnapshot) => speakers(snap).filter((line) => line.endsWith(":speak:done"));
+  const twoCodex = [{ target: "codex" as const }, { target: "codex" as const }];
+
+  it("경합: 발언이 끝난 직후·계획에 반영되기 전에 멈추면, 끝난 발언은 지나간 것으로 남고 이어서가 그 자리를 다시 돌리지 않는다", async () => {
+    pauseMeetingTick();
+    try {
+      const created = await meetings.createMeeting({ topic: "주제", seats: twoCodex, facilitator: { type: "none" }, rounds: 1, clientRequestId: rid() });
+      const id = created.conversation.id;
+      let snap = await waitUnreflected(id, 1);
+      // 실행은 끝났지만 계획은 아직 s1 이 말하는 중으로 적혀 있다.
+      assert.equal(storedPlan(id).pending?.runId, snap.runs[0].id);
+      assert.deepEqual(passedSeatIds(storedPlan(id)), []);
+      const stopped = await meetings.meetingAction(id, { action: "stop" });
+      assert.equal(stopped.meeting.state, "stopped");
+      assert.deepEqual(passedSeatIds(storedPlan(id)), ["s1"]);
+      assert.deepEqual(stopped.meeting.next, { round: 1, seatId: "s2", part: "speak" });
+      resumeMeetingTick();
+      await meetings.meetingAction(id, { action: "resume" });
+      snap = await waitState(id, "done");
+      assert.deepEqual(speakers(snap), ["1:s1:speak:done", "1:s2:speak:done"]);
+      assert.equal(calls().length, 2);
+    } finally {
+      resumeMeetingTick();
+    }
+  });
+
+  it("경합: 간사의 정리가 끝난 직후·반영 전에 멈춰도, 이어서가 간사에게 같은 바퀴를 다시 맡기지 않는다. 마지막 발언이 끝난 뒤의 멈춤은 끝난 회의를 멈춤으로 바꾸지 않는다", async () => {
+    pauseMeetingTick();
+    try {
+      const created = await meetings.createMeeting({ topic: "주제", seats: twoCodex, facilitator: { type: "seat", seat: { target: "codex", name: "간사" } }, rounds: 2, clientRequestId: rid() });
+      const id = created.conversation.id;
+      await waitUnreflected(id, 1);
+      service.advanceMeeting(id);
+      await waitUnreflected(id, 2);
+      service.advanceMeeting(id);
+      let snap = await waitUnreflected(id, 3);
+      assert.deepEqual(speakers(snap), ["1:s1:speak:done", "1:s2:speak:done", "1:f:facilitate:done"]);
+      assert.equal(storedPlan(id).pending?.runId, snap.runs[2].id);
+      const stopped = await meetings.meetingAction(id, { action: "stop" });
+      assert.equal(stopped.meeting.state, "stopped");
+      assert.deepEqual(stopped.meeting.next, { round: 2, seatId: "s1", part: "speak" });
+      resumeMeetingTick();
+      await meetings.meetingAction(id, { action: "resume" });
+      snap = await waitState(id, "done");
+      assert.deepEqual(speakers(snap), ["1:s1:speak:done", "1:s2:speak:done", "1:f:facilitate:done", "2:s1:speak:done", "2:s2:speak:done", "2:f:conclude:done"]);
+      assert.equal(calls().length, 6);
+
+      // 마지막 발언이 끝났고 계획만 모르는 상태에서 멈춤: 회의는 끝난 것이다.
+      pauseMeetingTick();
+      const last = await meetings.createMeeting({ topic: "한 바퀴", seats: twoCodex, facilitator: { type: "none" }, rounds: 1, clientRequestId: rid() });
+      await waitUnreflected(last.conversation.id, 1);
+      service.advanceMeeting(last.conversation.id);
+      await waitUnreflected(last.conversation.id, 2);
+      assert.equal(storedPlan(last.conversation.id).state, "running");
+      const ended = await meetings.meetingAction(last.conversation.id, { action: "stop" });
+      assert.equal(ended.meeting.state, "done");
+      assert.equal(ended.meeting.note, undefined);
+    } finally {
+      resumeMeetingTick();
+    }
+  });
+
+  it("경합: 순서 바꾸기·모델 바꾸기·쉼·글 보내기가 끝난 발언의 반영보다 먼저 와도 그 자리는 한 번만 말한다", async () => {
+    const ops: Record<string, (id: string) => Promise<unknown>> = {
+      reorder: (id) => meetings.meetingAction(id, { action: "reorder", seatIds: ["s2", "s1"] }),
+      seatModel: (id) => meetings.meetingAction(id, { action: "seatModel", seatId: "s1", target: "codex", model: "gpt-6-luna" }),
+      seat: (id) => meetings.meetingAction(id, { action: "seat", seatId: "s1", active: false }),
+      remark: (id) => meetings.meetingAction(id, { action: "remark", text: "한 가지 더", clientRequestId: rid() }),
+    };
+    for (const [name, op] of Object.entries(ops)) {
+      const before = calls().length;
+      pauseMeetingTick();
+      try {
+        const created = await meetings.createMeeting({ topic: `주제 ${name}`, seats: twoCodex, facilitator: { type: "none" }, rounds: 1, clientRequestId: rid() });
+        const id = created.conversation.id;
+        await waitUnreflected(id, 1);
+        assert.deepEqual(passedSeatIds(storedPlan(id)), [], name);
+        await op(id);
+        assert.deepEqual(passedSeatIds(storedPlan(id)), ["s1"], name);
+        resumeMeetingTick();
+        const snap = await waitState(id, "done");
+        assert.deepEqual(doneSpeeches(snap), ["1:s1:speak:done", "1:s2:speak:done"], name);
+        assert.equal(calls().length - before, 2, name);
+      } finally {
+        resumeMeetingTick();
+      }
+    }
+  });
+
+  /** 끝난 발언을 반영하지 않고 멈춘 계획으로 바꿔 쓴다(고치기 전의 멈춤이 하던 일). */
+  const forgetAndStop = (id: string, change: (plan: StoredMeeting) => StoredMeeting = (plan) => plan) => {
+    db.tx((handle) => {
+      const next: StoredMeeting = { ...change(storedPlan(id)), state: "stopped" };
+      delete next.pending;
+      service.writeMeeting(handle, id, next);
+    });
+  };
+
+  it("방어: 계획이 끝난 발언을 잊은 채 멈춰 있어도(옛 멈춤이 남긴 상태), 이어서는 이번 바퀴에 끝난 발언이 있는 자리를 다시 돌리지 않는다 — 지금 계획·옛 계획", async () => {
+    pauseMeetingTick();
+    try {
+      // s1 이 끝났는데 계획은 모른다.
+      let created = await meetings.createMeeting({ topic: "차례로", seats: twoCodex, facilitator: { type: "none" }, rounds: 1, clientRequestId: rid() });
+      let id = created.conversation.id;
+      await waitUnreflected(id, 1);
+      forgetAndStop(id);
+      assert.deepEqual(passedSeatIds(storedPlan(id)), []);
+      resumeMeetingTick();
+      await meetings.meetingAction(id, { action: "resume" });
+      let snap = await waitState(id, "done");
+      assert.deepEqual(speakers(snap), ["1:s1:speak:done", "1:s2:speak:done"]);
+
+      // 옛 계획(passed 없이 자리 번호만): 같은 상황.
+      pauseMeetingTick();
+      created = await meetings.createMeeting({ topic: "옛 계획", seats: twoCodex, facilitator: { type: "none" }, rounds: 2, clientRequestId: rid() });
+      id = created.conversation.id;
+      await waitUnreflected(id, 1);
+      forgetAndStop(id, (plan) => {
+        const { passed: _passed, ...old } = plan;
+        void _passed;
+        return { ...old, cursor: { round: 1, index: 0 } };
+      });
+      assert.equal(storedPlan(id).passed, undefined);
+      resumeMeetingTick();
+      await meetings.meetingAction(id, { action: "resume" });
+      snap = await waitState(id, "done");
+      assert.deepEqual(speakers(snap), ["1:s1:speak:done", "1:s2:speak:done", "2:s1:speak:done", "2:s2:speak:done"]);
+    } finally {
+      resumeMeetingTick();
+    }
+  });
+
   it("대화 지우기: 그 대화의 행·올린 파일·출력 파일·작업 폴더를 지우고, 다른 대화와 함께 쓰는 파일은 남긴다. 진행 중이면 거절한다", async () => {
     const count = (table: string, id: string) => Number((db.chatDb().prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${table === "chat_conversations" ? "id" : "conversation_id"} = ?`).get(id) as { n: number }).n);
     const TABLES = ["chat_conversations", "chat_turns", "chat_runs", "chat_events", "chat_target_sessions"];

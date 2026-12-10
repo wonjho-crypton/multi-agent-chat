@@ -2,19 +2,22 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveAttachmentIds } from "./attachments.ts";
-import { appendEvent, getConversation, getMeetingPlan, getTurn, lastEventId, listRunningRuns, nowIso, readTx, rowToTurn, touchConversation, tx, type Row } from "./db.ts";
+import { appendEvent, getConversation, getMeetingPlan, getRun, getTurn, lastEventId, listRunningRuns, nowIso, readTx, rowToTurn, touchConversation, tx, type Row } from "./db.ts";
 import { workRoot } from "./paths.ts";
 import { FACILITATOR_SEAT_ID, autoSeatName, isAutoSeatName, nameSeats, publicMeeting, reorderSeats, seatOf, seatTargetLabel, type StoredMeeting } from "./meetingPlan.ts";
 import { ensureTicker, notifyConversation, stopRun } from "./runner.ts";
 import {
   ChatError,
   advanceMeeting,
+  applyFinishedStep,
   findCreatingEventId,
   firstLineTitle,
   parseClientRequestId,
   parseSelection,
+  settleMeeting,
   targetInfo,
   validateSelection,
+  withFinishedSpeeches,
   writeMeeting,
 } from "./service.ts";
 import {
@@ -197,25 +200,61 @@ function insertRemark(db: Parameters<Parameters<typeof tx>[0]>[0], conversationI
 export async function meetingAction(conversationId: string, body: unknown): Promise<MeetingActionResponse> {
   const raw = asObject(body) ?? {};
   const action = raw.action;
-  const current = readTx((db) => (getConversation(db, conversationId) ? getMeetingPlan(db, conversationId) : undefined));
-  if (current === undefined) throw new ChatError(404, "대화를 찾지 못했습니다.");
-  if (!current) throw new ChatError(400, "회의실이 아닙니다.");
+  const found = readTx((db) => (getConversation(db, conversationId) ? getMeetingPlan(db, conversationId) : undefined));
+  if (found === undefined) throw new ChatError(404, "대화를 찾지 못했습니다.");
+  if (!found) throw new ChatError(400, "회의실이 아닙니다.");
+  // 어떤 조작이든 계획을 읽기 전에, 이미 끝난 발언을 먼저 계획에 반영한다 — 발언이 끝난 직후·진행 타이머가 돌기 전에 온 조작이
+  // 그 발언을 모른 채 계획을 고쳐 쓰면(멈춤이 "말하는 중"을 지우는 등) 같은 자리가 다시 말하게 된다. 새 발언은 여기서 시작하지 않는다.
+  await settleMeeting(conversationId);
+  const current = readTx((db) => getMeetingPlan(db, conversationId))!;
   const respond = (turn?: ChatTurn): MeetingActionResponse =>
     readTx((db) => ({ meeting: publicMeeting(getMeetingPlan(db, conversationId)!), ...(turn ? { turn } : {}), lastEventId: lastEventId(db, conversationId) }));
   const wrongState = (allowed: string) => new ChatError(409, `지금 상태에서는 할 수 없습니다(${allowed}).`);
 
   if (action === "stop") {
     // 상태를 먼저 멈춤으로 바꾼다 — 발언을 끊는 사이에 다음 발언이 시작되지 않게.
+    // 이미 끝난 발언은 위(settleMeeting)에서 계획에 반영됐다 — 여기서 지우는 "말하는 중"은 아직 도는 발언뿐이다.
     const running = tx((db) => {
       const plan = getMeetingPlan(db, conversationId)!;
       if (plan.state !== "running" && plan.state !== "waiting") return null;
-      const next: StoredMeeting = { ...plan, state: "stopped", note: "멈췄습니다." };
+      // 지금 도는 발언. 그 사이에 끝났으면 지나간 것으로 적어 둔다 — "이어서"는 끝나지 않은 자리만 다시 돌린다.
+      const flying = plan.pending ? [plan.pending] : [];
+      let kept: StoredMeeting = { ...plan };
+      delete kept.pending;
+      const live: typeof flying = [];
+      for (const pending of flying) {
+        const run = getRun(db, pending.runId);
+        if (run?.status === "done" && run.text.trim()) kept = applyFinishedStep(kept, pending.step);
+        else live.push(pending);
+      }
+      // 반영한 발언으로 회의가 끝났으면(결론) 멈출 것이 없다.
+      const next: StoredMeeting = kept.state === "done" ? { ...kept } : { ...kept, state: "stopped", note: "멈췄습니다." };
+      if (next.state === "done") delete next.note;
       delete next.pending;
       writeMeeting(db, conversationId, next);
-      return listRunningRuns(db, conversationId);
+      return { runs: listRunningRuns(db, conversationId), flying: live };
     });
     if (running) {
-      for (const run of running) await stopRun(run.id, { waitExit: true });
+      for (const run of running.runs) await stopRun(run.id, { waitExit: true });
+      // 멈추는 사이에 끝까지 간 발언도 지나간 것으로 적는다 — 끊으려던 프로세스가 그보다 먼저 답을 다 쓰고 끝났을 수 있다.
+      tx((db) => {
+        const plan = getMeetingPlan(db, conversationId)!;
+        if (plan.state !== "stopped") return;
+        let kept = plan;
+        for (const pending of running.flying) {
+          const run = getRun(db, pending.runId);
+          if (pending.step.round !== kept.cursor.round || run?.status !== "done" || !run.text.trim()) continue;
+          kept = applyFinishedStep(kept, pending.step);
+        }
+        // 방어: 그래도 계획이 모르는 끝난 발언이 있으면 지나간 자리로 적는다.
+        kept = withFinishedSpeeches(db, conversationId, kept);
+        if (kept === plan) return;
+        if (kept.state === "done") {
+          kept = { ...kept };
+          delete kept.note;
+        }
+        writeMeeting(db, conversationId, kept);
+      });
       notifyConversation(conversationId);
     }
     return respond();

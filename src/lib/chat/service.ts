@@ -31,7 +31,7 @@ import {
   type Row,
   type RunRow,
 } from "./db.ts";
-import { afterStep, buildMeetingPrompt, buildPipelinePrompt, publicMeeting, seatOf, settle, type StoredMeeting, type TranscriptEntry } from "./meetingPlan.ts";
+import { afterStep, buildMeetingPrompt, buildPipelinePrompt, passedSeatIds, publicMeeting, seatOf, settle, type MeetingStep, type StoredMeeting, type TranscriptEntry } from "./meetingPlan.ts";
 import { agyModels, claudeModels, codexModels, runAgyModelsCommand, type ModelList } from "./models.ts";
 import {
   catchUp,
@@ -731,47 +731,89 @@ export function writeMeeting(db: ReturnType<typeof chatDb>, conversationId: stri
 }
 
 /**
+ * 끝난 발언 하나를 계획에 반영한다. 진행 타이머와 "멈춤"이 같은 길로 쓴다.
+ */
+export function applyFinishedStep(plan: StoredMeeting, step: MeetingStep): StoredMeeting {
+  return afterStep(plan, step);
+}
+
+/**
+ * 방어: 이번 바퀴에 끝난(done, 답 있음) 발언이 있는 자리는 계획에 "지나간 자리"로 적혀 있어야 한다 — 빠져 있으면 적는다(트랜잭션 안).
+ * 계획이 끝난 발언을 놓쳤더라도(끝난 직후에 들어온 조작, 옛 버전이 남긴 계획) 같은 바퀴에 같은 자리를 다시 돌리지 않는다.
+ * 바퀴 번호는 회의 안에서 다시 쓰이지 않으므로 지금 바퀴 번호의 발언만 본다. 지금 도는 발언(pending)이 없을 때 부른다.
+ */
+export function withFinishedSpeeches(db: ReturnType<typeof chatDb>, conversationId: string, plan: StoredMeeting): StoredMeeting {
+  let next = plan;
+  for (const run of listRuns(db, conversationId)) {
+    const meta = run.meta;
+    if (!meta?.seatId || meta.part !== "speak" || meta.round !== plan.cursor.round) continue;
+    if (run.status !== "done" || !run.text.trim()) continue;
+    if (!plan.seats.some((s) => s.id === meta.seatId) || passedSeatIds(next).includes(meta.seatId)) continue;
+    next = afterStep(next, { seatId: meta.seatId, part: "speak", round: meta.round });
+  }
+  return next;
+}
+
+/**
  * 진행 상태인 회의에서, 끝난 발언을 반영하고 다음 발언을 시작한다. 발언 중이면 아무것도 하지 않는다.
  * 진행 타이머와 회의 조작(시작·다음 바퀴·이어서)이 부른다. 여러 번 불러도 발언이 겹치지 않는다(트랜잭션 안에서 확인).
+ * launch: false 면 끝난 발언을 반영하기만 하고 새 발언은 시작하지 않는다(회의 조작이 계획을 읽기 전에 쓴다 — settleMeeting).
  */
-export function advanceMeeting(conversationId: string): void {
+export function advanceMeeting(conversationId: string, options: { launch?: boolean } = {}): void {
+  const launching = options.launch !== false;
   let changed = false;
   const started = tx((db) => {
     let plan = getMeetingPlan(db, conversationId);
     if (!plan || plan.state !== "running") return null;
     if (listRunningRuns(db, conversationId).length) return null;
+    const save = (next: StoredMeeting) => {
+      writeMeeting(db, conversationId, next);
+      changed = true;
+    };
+    let dirty = false;
     if (plan.pending) {
       const last = getRun(db, plan.pending.runId);
       const step = plan.pending.step;
       if (last?.status === "done" && last.text.trim()) {
-        plan = afterStep(plan, step);
+        plan = applyFinishedStep(plan, step);
+        dirty = true;
       } else if (last?.status === "error" && plan.mode !== "pipeline" && isServiceId(last.target) && !findService(last.target)) {
         // 지운 서비스의 자리: 다시 해도 보낼 곳이 없다. 실패 이유는 그 발언 칸에 남기고 회의는 다음 차례로 넘어간다.
         // 단계 진행은 넘기지 않고 멈춘다 — 빠진 단계의 결과 없이 다음 단계를 돌리지 않는다.
         plan = afterStep(plan, step);
+        dirty = true;
       } else {
         // 실패·중단: 차례를 넘기지 않고 멈춘다. "이어서"는 같은 자리부터 다시 한다.
         const who = last?.meta?.seatName ?? "발언";
         const failed = last?.status !== "interrupted";
         const next: StoredMeeting = { ...plan, state: failed ? "error" : "stopped", note: failed ? `${who}: ${last?.errorText || "답을 받지 못했습니다."}` : `${who} ${plan.mode === "pipeline" ? "단계" : "발언"}에서 멈췄습니다.` };
         delete next.pending;
-        writeMeeting(db, conversationId, next);
-        changed = true;
+        save(next);
         return null;
       }
     }
+    // 방어: 이번 바퀴에 끝난 발언이 있는데 계획이 모르는 자리는 지나간 자리로 적는다 — 같은 발언을 두 번 돌리지 않는다.
+    const known = withFinishedSpeeches(db, conversationId, plan);
+    if (known !== plan) {
+      plan = known;
+      dirty = true;
+    }
+    const reflected = plan;
     const settled = settle(plan);
     plan = settled.plan;
     if (!settled.step) {
       delete plan.note;
-      writeMeeting(db, conversationId, plan);
-      changed = true;
+      save(plan);
+      return null;
+    }
+    if (!launching) {
+      // 반영만 한다: 다음 발언은 시작하지 않는다.
+      if (dirty) save(reflected);
       return null;
     }
     const seat = seatOf(plan, settled.step.seatId);
     if (!seat) {
-      writeMeeting(db, conversationId, { ...plan, state: "error", note: "회의 자리를 찾지 못했습니다." });
-      changed = true;
+      save({ ...plan, state: "error", note: "회의 자리를 찾지 못했습니다." });
       return null;
     }
     const turns = listTurns(db, conversationId);
@@ -792,8 +834,7 @@ export function advanceMeeting(conversationId: string): void {
     const next: StoredMeeting = { ...plan, pending: { runId: run.id, step: settled.step } };
     delete next.note;
     appendEvent(db, conversationId, run.id, { type: "run.started", run: publicRun(run) });
-    writeMeeting(db, conversationId, next);
-    changed = true;
+    save(next);
     return run;
   });
   if (started) {
@@ -802,6 +843,15 @@ export function advanceMeeting(conversationId: string): void {
   }
   if (changed) notifyConversation(conversationId);
   ensureTicker();
+}
+
+/**
+ * 회의 조작이 계획을 읽기 전에: 프로세스가 이미 끝난 발언을 실행 기록에 옮기고(catchUp), 그것을 계획에 반영한다. 새 발언은 시작하지 않는다.
+ * 발언이 끝난 직후·진행 타이머가 돌기 전에 들어온 조작(멈춤 등)이 끝난 발언을 모른 채 계획을 고쳐 쓰지 않게 한다.
+ */
+export async function settleMeeting(conversationId: string): Promise<void> {
+  await catchUp(conversationId);
+  advanceMeeting(conversationId, { launch: false });
 }
 
 /** 진행 타이머에서: 진행 상태인 회의를 모두 살핀다. */
