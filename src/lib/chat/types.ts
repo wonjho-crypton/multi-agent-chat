@@ -207,6 +207,8 @@ export interface ChatSettingsModel {
   id: string;
   label: string;
   efforts?: string[];
+  /** 생각 수준을 정하지 않았을 때 도구가 쓰는 값(알 때만, 표시용). */
+  defaultEffort?: string;
   /** tool: 도구가 알려 준 모델 / added: 직접 넣은 모델 */
   source: "tool" | "added";
   /** true 면 고르는 곳에 보이지 않는다. */
@@ -268,6 +270,26 @@ export interface ChatSettingsView {
   defaultTargets: ChatTargetId[];
   /** 지금 쓰는 언어(설정에 정한 것, 없으면 브라우저의 언어). */
   language: "ko" | "en";
+}
+
+/** 구독 도구의 로그인 상태. in 로그인됨 / out 로그인 필요 / missing 설치 안 됨 / unknown 확인하지 못함. */
+export type ChatLoginState = "in" | "out" | "missing" | "unknown";
+
+/** 도구 하나의 로그인 상태. 계정 정보(이메일 등)는 싣지 않는다. */
+export interface ChatToolLoginView {
+  id: ChatToolId;
+  state: ChatLoginState;
+  /** 로그인 명령이 돌고 있을 때: 시작한 때(ms)와, 명령이 알려 준 주소(브라우저가 열리지 않았을 때 직접 여는 곳). */
+  waiting?: { since: number; url?: string };
+  /** 마지막 로그인이 실패한 이유(도구가 준 글). */
+  error?: string;
+}
+
+/** GET/POST /api/chat/login 응답. */
+export interface ChatLoginView {
+  tools: ChatToolLoginView[];
+  /** 이 화면에서 로그인을 시작할 수 있는지(앱이 실행 중인 컴퓨터에서 연 화면인지). */
+  canLogin: boolean;
 }
 
 export interface ChatToolSettingsPatch {

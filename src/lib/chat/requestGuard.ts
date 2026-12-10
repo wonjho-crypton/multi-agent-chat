@@ -39,6 +39,14 @@ function originHost(origin: string): string | null {
   }
 }
 
+/**
+ * 이 컴퓨터에서 연 화면의 요청인지(Host 가 localhost·127.0.0.1·[::1]). MMC_ALLOWED_HOSTS 로 받게 한 다른 이름은 아니다.
+ * 로그인 명령은 이 컴퓨터의 브라우저를 열기 때문에, 다른 이름으로 연 화면에서는 시작하지 않는다.
+ */
+export function isLocalRequest(req: GuardRequest): boolean {
+  return LOCAL_NAMES.has(hostName(req.headers.get("host") ?? ""));
+}
+
 /** 받을 수 없는 요청이면 이유(화면에 보일 글)를, 받아도 되면 null 을 돌려준다. */
 export function requestGuard(req: GuardRequest): string | null {
   const refused = checkRequest(req);
