@@ -261,7 +261,7 @@ export const en: Record<MessageKey, string> = {
   "login.state.in": "Logged in",
   "login.state.missing": "Not installed",
   "login.state.out": "Login needed",
-  "login.state.unknown": "Not checked",
+  "login.state.unknown": "Could not check",
   "login.waiting": "Waiting for login",
 
   "main.label": "Chat",
@@ -683,9 +683,9 @@ export const en: Record<MessageKey, string> = {
 
   "setup.addOf": "Add {name}",
   "setup.addParticipant": "Add a participant",
-  "setup.addParticipantOf": "Add a {name} participant",
+  "setup.addParticipantOf": "Add participant: {name}",
   "setup.addStep": "Add a step",
-  "setup.addStepOf": "Add a {name} step",
+  "setup.addStepOf": "Add step: {name}",
   "setup.auto": "Auto run",
   "setup.chooseModel": "choose a model",
   "setup.goalExample": "Goal — e.g. decide whether and when to release",
