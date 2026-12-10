@@ -264,7 +264,9 @@ const binDir = path.join(root, "bin");
 const FAKE_CLI = `#!/bin/sh
 name=$(basename "$0")
 D="$FAKE_CLI_DIR"
-{ printf '%s' "$name"; for a in "$@"; do printf '\\037%s' "$a"; done; printf '\\036'; } >> "$D/args.log"
+# 동시에 도는 호출이 서로의 기록에 끼어들지 않게, 한 호출의 기록을 따로 모아 한 번에 붙인다.
+{ printf '%s' "$name"; for a in "$@"; do printf '\\037%s' "$a"; done; printf '\\036'; } > "$D/rec.$$"
+cat "$D/rec.$$" >> "$D/args.log"; rm -f "$D/rec.$$"
 n=$(cat "$D/count" 2>/dev/null); [ -n "$n" ] || n=0; n=$((n+1)); printf '%s' "$n" > "$D/count"
 last=""; prev=""
 for a in "$@"; do
