@@ -166,6 +166,8 @@ npm test
 
 시험은 가짜 도구와 가짜 HTTP 서버로 돌며 실제 모델을 부르지 않습니다.
 
+돌고 있는 서버의 `.next` 를 건드리지 않고 따로 빌드해 보려면 `MMC_DIST_DIR=.next-check npx next build` 처럼 빌드 폴더를 바꿉니다(`next start`, `next dev` 에도 같은 값을 줍니다).
+
 ## 라이선스
 
 아직 정하지 않음.
