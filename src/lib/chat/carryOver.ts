@@ -1,3 +1,4 @@
+import { MESSAGES, currentLanguage, tIn, type Lang } from "./i18n/index.ts";
 import { CHAT_LIMITS, targetLabel, type ChatCarryInfo, type ChatRunKind, type ChatRunStatus, type ChatTargetId } from "./types.ts";
 
 /**
@@ -40,13 +41,14 @@ export type CarryItem =
 /** 요약기: 넘치는 앞부분을 maxChars 안으로 요약한다. 실패하면 null 또는 throw. */
 export type CarrySummarizer = (input: { text: string; maxChars: number }) => Promise<string | null>;
 
-export const CARRY_HEADER = '[이 대화에서 아직 보지 못한 앞부분입니다. 참고만 하고 아래 "현재 질문"에 답하십시오.]';
+/** 앞부분을 붙일 때의 머리말(한국어). 요청문은 지금 언어의 것을 쓴다(prompt.carry.header). */
+export const CARRY_HEADER = MESSAGES.ko["prompt.carry.header"];
 /**
  * 종합 요청. 어느 질문을 종합하는지 번호로 못 박는다 — 번호 없이 "위 질문"이라고만 보내자
  * 이어가던 세션의 가장 최근 질문을 종합하려 든 적이 있다.
  */
-export function synthesisRequest(seq: number): string {
-  return `[요청]\n위 (질문 ${seq})에 대한 답들을 종합하십시오. 이 대화의 다른 질문이 아니라 (질문 ${seq})과 그 답들만 대상으로 합니다. 답들이 일치하는 점, 서로 다른 점, 추가 확인이 필요한 점을 구분해 정리하십시오. 답에 없는 내용을 지어내지 마십시오.`;
+export function synthesisRequest(seq: number, lang: Lang = currentLanguage()): string {
+  return tIn(lang, "prompt.carry.synthesisRequest", { seq });
 }
 const TRUNCATE_ANSWER_CHARS = 800;
 
@@ -99,32 +101,33 @@ export function computeUnseen(input: {
   return items;
 }
 
-function itemLabel(item: CarryItem): string {
-  if (item.kind === "turn") return `(질문 ${item.seq})`;
+function itemLabel(item: CarryItem, lang: Lang): string {
+  if (item.kind === "turn") return tIn(lang, "prompt.carry.question", { seq: item.seq });
   const name = item.label ?? targetLabel(item.target);
-  if (item.interrupted) return `(${name} 중단된 ${item.runKind === "synthesis" ? "종합" : "답"})`;
-  return `(${name} ${item.runKind === "synthesis" ? "종합" : "답"})`;
+  const synthesis = item.runKind === "synthesis";
+  if (item.interrupted) return tIn(lang, synthesis ? "prompt.carry.synthesisStopped" : "prompt.carry.answerStopped", { name });
+  return tIn(lang, synthesis ? "prompt.carry.synthesis" : "prompt.carry.answer", { name });
 }
 
-export function renderItem(item: CarryItem, text = item.text): string {
-  return `${itemLabel(item)} ${text}`;
+export function renderItem(item: CarryItem, text = item.text, lang: Lang = currentLanguage()): string {
+  return `${itemLabel(item, lang)} ${text}`;
 }
 
-function renderItems(items: CarryItem[]): string {
-  return items.map((item) => renderItem(item)).join("\n\n");
+function renderItems(items: CarryItem[], lang: Lang): string {
+  return items.map((item) => renderItem(item, item.text, lang)).join("\n\n");
 }
 
-function truncateItems(items: CarryItem[]): string[] {
+function truncateItems(items: CarryItem[], lang: Lang): string[] {
   return items.map((item) => {
     if (item.kind === "run" && item.text.length > TRUNCATE_ANSWER_CHARS) {
-      return renderItem(item, `${item.text.slice(0, TRUNCATE_ANSWER_CHARS)}\n(이하 생략, 전체 ${item.text.length}자)`);
+      return renderItem(item, `${item.text.slice(0, TRUNCATE_ANSWER_CHARS)}\n${tIn(lang, "prompt.cutTotal", { n: item.text.length })}`, lang);
     }
-    return renderItem(item);
+    return renderItem(item, item.text, lang);
   });
 }
 
-function tail(userText: string, synthesis: boolean, synthesisSeq: number): string {
-  return synthesis ? synthesisRequest(synthesisSeq) : `[현재 질문]\n${userText}`;
+function tail(userText: string, synthesis: boolean, synthesisSeq: number, lang: Lang): string {
+  return synthesis ? synthesisRequest(synthesisSeq, lang) : `${tIn(lang, "prompt.carry.current")}\n${userText}`;
 }
 
 export interface CarryResult {
@@ -134,10 +137,11 @@ export interface CarryResult {
   carriedRunIds: string[];
 }
 
-export const SYNTHESIS_HEADER = "[종합할 질문과 답입니다. 그 앞에 다른 질문이 붙어 있으면 참고용입니다.]";
+/** 종합 요청의 머리말(한국어). 요청문은 지금 언어의 것을 쓴다(prompt.carry.synthesisHeader). */
+export const SYNTHESIS_HEADER = MESSAGES.ko["prompt.carry.synthesisHeader"];
 
-function assemble(blocks: string[], userText: string, synthesis: boolean, synthesisSeq: number): string {
-  return `${synthesis ? SYNTHESIS_HEADER : CARRY_HEADER}\n\n${blocks.join("\n\n")}\n\n${tail(userText, synthesis, synthesisSeq)}`;
+function assemble(blocks: string[], userText: string, synthesis: boolean, synthesisSeq: number, lang: Lang): string {
+  return `${tIn(lang, synthesis ? "prompt.carry.synthesisHeader" : "prompt.carry.header")}\n\n${blocks.join("\n\n")}\n\n${tail(userText, synthesis, synthesisSeq, lang)}`;
 }
 
 export async function buildCarryPrompt(input: {
@@ -149,12 +153,14 @@ export async function buildCarryPrompt(input: {
   summarizer?: CarrySummarizer | null;
   limits?: { carryVerbatimChars: number; maxPromptChars: number };
 }): Promise<CarryResult> {
+  // 요청문 하나는 한 언어로 쓴다 — 요약을 기다리는 동안 설정의 언어가 바뀌어도 처음 읽은 언어로 끝낸다.
+  const lang = currentLanguage();
   const limits = input.limits ?? { carryVerbatimChars: CHAT_LIMITS.carryVerbatimChars, maxPromptChars: CHAT_LIMITS.maxPromptChars };
   const items = input.items;
   const synthesisSeq = input.synthesisSeq ?? items.reduce((max, item) => Math.max(max, item.seq), 0);
   if (!items.length) {
     return {
-      prompt: input.synthesis ? synthesisRequest(synthesisSeq) : input.userText,
+      prompt: input.synthesis ? synthesisRequest(synthesisSeq, lang) : input.userText,
       carry: { mode: "none", turns: 0, chars: 0 },
       carriedTurnIds: [],
       carriedRunIds: [],
@@ -165,7 +171,7 @@ export async function buildCarryPrompt(input: {
     carriedRunIds: list.filter((i) => i.kind === "run").map((i) => i.id),
   });
   const turnCount = (list: CarryItem[]) => new Set(list.map((i) => i.seq)).size;
-  const verbatim = renderItems(items);
+  const verbatim = renderItems(items, lang);
 
   let mode: ChatCarryInfo["mode"];
   let blocks: string[];
@@ -178,7 +184,7 @@ export async function buildCarryPrompt(input: {
     let split = items.length;
     let used = 0;
     while (split > 0) {
-      const size = renderItem(items[split - 1]).length + 2;
+      const size = renderItem(items[split - 1], undefined, lang).length + 2;
       if (used + size > keepBudget) break;
       used += size;
       split -= 1;
@@ -188,7 +194,7 @@ export async function buildCarryPrompt(input: {
     let summary: string | null = null;
     if (input.summarizer && older.length) {
       try {
-        const raw = await input.summarizer({ text: renderItems(older), maxChars: keepBudget });
+        const raw = await input.summarizer({ text: renderItems(older, lang), maxChars: keepBudget });
         summary = raw && raw.trim() ? raw.trim().slice(0, keepBudget) : null;
       } catch {
         summary = null;
@@ -196,37 +202,37 @@ export async function buildCarryPrompt(input: {
     }
     if (summary) {
       mode = "summarized";
-      blocks = [`[앞부분 요약 — 모델이 요약한 것이며 원문이 아닙니다. 항목 ${older.length}개]\n${summary}`];
-      if (recent.length) blocks.push(renderItems(recent));
+      blocks = [`${tIn(lang, "prompt.carry.summaryHead", { n: older.length })}\n${summary}`];
+      if (recent.length) blocks.push(renderItems(recent, lang));
     } else {
       mode = "truncated";
-      blocks = truncateItems(items);
+      blocks = truncateItems(items, lang);
     }
   }
 
   // 전체 상한을 넘으면 가장 오래된 항목부터 뺀다. truncated 는 항목마다 블록 하나,
   // summarized 는 [요약, 최근 원문 묶음] 두 블록이다.
   let dropped = 0;
-  const withNote = (list: string[]) => (dropped ? [`(앞부분 ${dropped}개 항목은 분량 때문에 뺐습니다.)`, ...list] : list);
+  const withNote = (list: string[]) => (dropped ? [tIn(lang, "prompt.carry.dropped", { n: dropped }), ...list] : list);
   let finalBlocks = blocks;
-  let prompt = assemble(finalBlocks, input.userText, input.synthesis, synthesisSeq);
+  let prompt = assemble(finalBlocks, input.userText, input.synthesis, synthesisSeq, lang);
   if (mode === "verbatim" && prompt.length > limits.maxPromptChars) {
     // 원문 한 덩어리를 항목 단위로 나눠 오래된 것부터 뺄 수 있게 한다.
-    blocks = items.map((item) => renderItem(item));
+    blocks = items.map((item) => renderItem(item, item.text, lang));
   }
   while (prompt.length > limits.maxPromptChars && blocks.length > 1) {
     blocks = blocks.slice(1);
     dropped += 1;
     finalBlocks = withNote(blocks);
-    prompt = assemble(finalBlocks, input.userText, input.synthesis, synthesisSeq);
+    prompt = assemble(finalBlocks, input.userText, input.synthesis, synthesisSeq, lang);
   }
   if (prompt.length > limits.maxPromptChars) {
     // 블록 하나만 남았는데도 넘친다 — 그 블록을 잘라 상한을 지킨다(사실대로 적는다).
     const only = blocks[0] ?? "";
-    const room = Math.max(0, limits.maxPromptChars - assemble(withNote([""]), input.userText, input.synthesis, synthesisSeq).length - 40);
-    blocks = [`${only.slice(0, room)}\n(이하 생략, 전체 ${only.length}자)`];
+    const room = Math.max(0, limits.maxPromptChars - assemble(withNote([""]), input.userText, input.synthesis, synthesisSeq, lang).length - 40);
+    blocks = [`${only.slice(0, room)}\n${tIn(lang, "prompt.cutTotal", { n: only.length })}`];
     finalBlocks = withNote(blocks);
-    prompt = assemble(finalBlocks, input.userText, input.synthesis, synthesisSeq);
+    prompt = assemble(finalBlocks, input.userText, input.synthesis, synthesisSeq, lang);
   }
 
   // 실제로 보낸 항목만 "본 것"으로 기록한다. 뺀 항목은 다음에 다시 붙을 수 있다.
@@ -234,7 +240,7 @@ export async function buildCarryPrompt(input: {
   if (dropped) {
     if (mode === "summarized") {
       // 요약 블록이 빠지면 older 전부가, 그 뒤로는 recent 묶음이 빠진다.
-      sent = dropped >= 2 ? [] : items.slice(countSummarized(blocks, items));
+      sent = dropped >= 2 ? [] : items.slice(countSummarized(blocks, items, lang));
     } else {
       sent = items.slice(dropped);
     }
@@ -247,12 +253,12 @@ export async function buildCarryPrompt(input: {
 }
 
 /** summarized 에서 요약 블록이 빠졌을 때 남은 recent 항목 수를 센다. */
-function countSummarized(remainingBlocks: string[], items: CarryItem[]): number {
+function countSummarized(remainingBlocks: string[], items: CarryItem[], lang: Lang): number {
   if (!remainingBlocks.length) return items.length;
   // 남은 블록은 recent 묶음 하나다. 그 렌더와 일치하는 꼬리 항목 수를 찾는다.
   const block = remainingBlocks[remainingBlocks.length - 1];
   for (let n = 1; n <= items.length; n++) {
-    if (renderItems(items.slice(items.length - n)) === block) return items.length - n;
+    if (renderItems(items.slice(items.length - n), lang) === block) return items.length - n;
   }
   return items.length;
 }

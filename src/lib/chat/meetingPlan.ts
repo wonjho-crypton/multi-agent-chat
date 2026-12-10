@@ -11,6 +11,7 @@ import {
   type MeetingSpeak,
   type MeetingState,
 } from "./types.ts";
+import { currentLanguage, messageMap, t, withLanguage } from "./i18n/index.ts";
 
 /**
  * 회의실의 차례 계산과 발언 요청문. DB·프로세스를 모르는 순수 함수만 둔다(시험하기 쉽게).
@@ -254,6 +255,15 @@ export function orderParallel<T extends { meta?: ChatRunMeta }>(runs: readonly T
 
 /** 간사 요청문에 넣는 표식. 간사가 답 끝에 결정 덩어리를 붙여야 하는 발언에만 들어간다. */
 export const DECISION_MARK = "[간사 결정]";
+/** 영어 요청문의 같은 표식. */
+export const DECISION_MARK_EN = "[Facilitator decision]";
+/** 두 언어의 표식. 요청문이 간사의 결정을 요구하는지는 이 중 하나가 들어 있는지로 본다. */
+export const DECISION_MARKS: readonly string[] = [DECISION_MARK, DECISION_MARK_EN];
+
+/** 요청문이 간사의 결정 덩어리를 요구하는지(언어와 무관). */
+export function asksDecision(prompt: string): boolean {
+  return DECISION_MARKS.some((mark) => prompt.includes(mark));
+}
 
 /** 간사가 답 끝에 붙인 덩어리를 읽은 값(이름은 간사가 쓴 그대로). */
 export interface FacilitatorDecision {
@@ -345,13 +355,13 @@ export function resolveDecision(seats: readonly MeetingSeat[], decision: Facilit
   };
 }
 
-const SPEAK_LABEL: Record<MeetingSpeak, string> = { parallel: "동시에", sequential: "차례로" };
+const SPEAK_LABEL: Readonly<Record<MeetingSpeak, string>> = messageMap({ parallel: "decision.parallel", sequential: "decision.sequential" });
 
-/** 결정 한 줄: "다음: 동시에 · 기획, 개발 · 쟁점 첫 달 비용 상한", "다음: 결론". 화면과 발언록이 덩어리 대신 이 줄을 쓴다. */
+/** 결정 한 줄: "다음: 동시에 · 기획, 개발 · 쟁점 첫 달 비용 상한", t("decision.conclude"). 화면과 발언록이 덩어리 대신 이 줄을 쓴다. */
 export function decisionLine(decision: FacilitatorDecision | null): string {
-  if (!decision) return `다음: ${SPEAK_LABEL.sequential} · 전원 (결정을 읽지 못해 차례로 이어 갑니다)`;
-  if (decision.next === "conclude") return "다음: 결론";
-  return [`다음: ${SPEAK_LABEL[decision.mode]}`, decision.speakers.length ? decision.speakers.join(", ") : "전원", decision.issue ? `쟁점 ${decision.issue}` : null].filter(Boolean).join(" · ");
+  if (!decision) return t("decision.unread", { mode: SPEAK_LABEL.sequential });
+  if (decision.next === "conclude") return t("decision.conclude");
+  return [t("decision.next", { mode: SPEAK_LABEL[decision.mode] }), decision.speakers.length ? decision.speakers.join(", ") : t("decision.everyone"), decision.issue ? t("decision.issue", { issue: decision.issue }) : null].filter(Boolean).join(" · ");
 }
 
 /** 자동 회의의 간사 발언(열기·정리)이 끝난 뒤의 상태와, 그 발언에 남길 기록(읽지 못함·뺀 이름 등). fresh: 그 발언을 쓰는 동안 새 글이 오지 않았다. */
@@ -361,14 +371,14 @@ export function afterFacilitatorStep(input: StoredMeeting, step: MeetingStep, te
   const parsed = parseFacilitatorDecision(text);
   const applied = resolveDecision(plan.seats, parsed.decision, parsed.body, step.part === "open");
   const notes: string[] = [];
-  if (applied.unread) notes.push("결정을 읽지 못해 차례로, 켜진 자리 전부로 이어 갑니다.");
-  if (applied.forced) notes.push("여는 말에서는 결론을 낼 수 없어 계속으로 봅니다.");
-  if (applied.ignored.length) notes.push(`없거나 쉬는 자리는 뺐습니다: ${applied.ignored.join(", ")}`);
+  if (applied.unread) notes.push(t("decision.note.unread"));
+  if (applied.forced) notes.push(t("decision.note.forced"));
+  if (applied.ignored.length) notes.push(t("decision.note.ignored", { names: applied.ignored.join(", ") }));
   const record = notes.length ? notes.join(" ") : null;
   if (!plan.auto) return { plan: afterStep(input, step), applied, redo: false, record };
   if (applied.next === "conclude") {
     // 결정을 쓰는 동안 새 글이 왔으면 그 글을 보고 다시 정한다.
-    if (!fresh) return { plan, applied, redo: true, record: "결정하는 동안 새 글이 와서 다시 정합니다." };
+    if (!fresh) return { plan, applied, redo: true, record: t("decision.note.redo") };
     return { plan: { ...plan, conclude: FACILITATOR_SEAT_ID }, applied, redo: false, record };
   }
   plan.auto = { ...plan.auto, next: { mode: applied.mode, ...(applied.speakers ? { speakers: applied.speakers } : {}), ...(applied.issue ? { issue: applied.issue } : {}) } };
@@ -454,16 +464,16 @@ export function seatTargetLabel(seat: Pick<MeetingSeat, "target" | "targetLabel"
 function seatLine(seat: MeetingSeat): string {
   const model = seatTargetLabel(seat);
   const who = seat.name === model ? seat.name : `${seat.name} (${model})`;
-  const line = seat.role ? `- ${who} — 역할: ${seat.role}` : `- ${who}`;
-  return seat.off ? `${line} (지금은 쉬는 중 — 이번에는 발언하지 않습니다)` : line;
+  const line = seat.role ? t("prompt.seat.role", { who, role: seat.role }) : `- ${who}`;
+  return seat.off ? t("prompt.seat.off", { line }) : line;
 }
 
 function entryLabel(entry: TranscriptEntry): string {
-  if (entry.kind === "user") return "(사용자)";
-  if (entry.part === "open") return `(여는 말 · 간사 ${entry.name})`;
-  if (entry.part === "facilitate") return `(${entry.round}바퀴 정리 · 간사 ${entry.name})`;
-  if (entry.part === "conclude") return `(결론 · ${entry.name})`;
-  return `(${entry.round}바퀴 · ${entry.name})`;
+  if (entry.kind === "user") return t("prompt.entry.user");
+  if (entry.part === "open") return t("prompt.entry.open", { name: entry.name });
+  if (entry.part === "facilitate") return t("prompt.entry.facilitate", { round: entry.round, name: entry.name });
+  if (entry.part === "conclude") return t("prompt.entry.conclude", { name: entry.name });
+  return t("prompt.entry.speak", { round: entry.round, name: entry.name });
 }
 
 function renderEntry(entry: TranscriptEntry, text = entry.text): string {
@@ -482,7 +492,7 @@ export function fitTranscript(entries: TranscriptEntry[], currentRound: number, 
   const cut = MEETING_PROMPT_LIMITS.shortenedSpeechChars;
   let lines = entries.map((e) =>
     e.kind === "speech" && e.round < currentRound && e.part === "speak" && e.text.length > cut
-      ? renderEntry(e, `${e.text.slice(0, cut)}\n(이하 생략, 전체 ${e.text.length}자)`)
+      ? renderEntry(e, `${e.text.slice(0, cut)}\n${t("prompt.cutTotal", { n: e.text.length })}`)
       : renderEntry(e)
   );
   let dropped = 0;
@@ -491,57 +501,62 @@ export function fitTranscript(entries: TranscriptEntry[], currentRound: number, 
     dropped += 1;
   }
   let text = join(lines);
-  if (text.length > limit) text = `${text.slice(0, limit)}\n(이하 생략)`;
-  if (dropped) text = `(앞의 발언 ${dropped}개는 분량 때문에 뺐습니다.)\n\n${text}`;
+  if (text.length > limit) text = `${text.slice(0, limit)}\n${t("prompt.cut")}`;
+  if (dropped) text = `${t("prompt.droppedRemarks", { n: dropped })}\n\n${text}`;
   return { text, mode: "truncated", dropped };
 }
 
 /** 자동 회의에서 간사가 답 끝에 붙일 결정의 형식과 예시. 가짜 CLI 와 시험도 이 표식(DECISION_MARK)으로 간사 요청문을 알아본다. */
 function decisionFormat(seats: readonly MeetingSeat[], opening: boolean): string {
   const on = seats.filter((s) => !s.off).map((s) => `"${s.name}"`);
-  const example = JSON.stringify({ next: "continue", mode: "parallel", speakers: seats.filter((s) => !s.off).slice(0, 2).map((s) => s.name), issue: "이번 바퀴에서 다룰 쟁점 한 줄" });
+  const example = JSON.stringify({ next: "continue", mode: "parallel", speakers: seats.filter((s) => !s.off).slice(0, 2).map((s) => s.name), issue: t("prompt.decision.issueExample") });
   return [
-    `${DECISION_MARK} 답의 맨 끝에 아래 형식의 결정을 한 번만 붙이십시오. 코드 블록 그대로 쓰고, 그 뒤에는 아무것도 쓰지 않습니다.`,
+    `${currentLanguage() === "en" ? DECISION_MARK_EN : DECISION_MARK} ${t("prompt.decision.head")}`,
     "```json",
     example,
     "```",
     opening
-      ? '- next: 여는 말에서는 "continue" 만 씁니다.'
-      : '- next: "continue"(한 바퀴 더) 또는 "conclude"(결론으로 — 결론은 바로 이어지는 다음 요청에서 따로 씁니다. 여기서는 쓰지 않습니다).',
-    '- mode: "parallel"(참석자가 동시에 답한다. 서로의 이번 답을 보지 못한다 — 각자 조사하거나 첫 의견을 낼 때) 또는 "sequential"(차례로, 앞 발언을 읽고 말한다 — 반박하고 좁혀 갈 때).',
-    `- speakers: 이번 바퀴에 말할 참석자 이름을 말할 순서대로. 전부 말하게 하려면 빈 배열([]). 쓸 수 있는 이름: ${on.join(", ")}`,
-    "- issue: 이번 바퀴에서 다룰 쟁점 한 줄.",
+      ? t("prompt.decision.nextOpen")
+      : t("prompt.decision.next"),
+    t("prompt.decision.mode"),
+    t("prompt.decision.speakers", { names: on.join(", ") }),
+    t("prompt.decision.issue"),
   ].join("\n");
 }
 
 function autoInstruction(part: "open" | "facilitate", round: number, auto: MeetingAuto, seats: readonly MeetingSeat[]): string {
-  const lead = "이 회의는 자동 진행입니다. 당신이 목표와 회의 규칙에 따라 끝까지 이끌고, 회의를 연 사람은 결과만 봅니다. 당신의 의견은 넣지 마십시오.";
+  const lead = t("prompt.auto.lead");
   if (part === "open") {
-    return [lead, "아직 발언이 없습니다. 주제와 목표를 보고 첫 바퀴에서 다룰 쟁점과 진행 방식을 정해 참석자에게 알리십시오.", decisionFormat(seats, true)].join("\n");
+    return [lead, t("prompt.auto.open"), decisionFormat(seats, true)].join("\n");
   }
   return [
     lead,
-    `${round}바퀴 발언에서 의견이 모인 점과 갈린 점을 정리하십시오. 그다음 목표에 답할 만큼 논의가 됐는지 판단하십시오 — 됐거나 더 돌아도 새로 나올 것이 없으면 결론으로, 아니면 다음 바퀴의 쟁점과 방식을 정하십시오.`,
-    `지금까지 ${round}바퀴를 돌았고 최대 ${auto.maxRounds}바퀴입니다.`,
+    t("prompt.auto.review", { round }),
+    t("prompt.auto.rounds", { round, max: auto.maxRounds }),
     decisionFormat(seats, false),
   ].join("\n");
 }
 
 function instruction(part: MeetingPart, round: number, rounds: number, hasEarlierSpeech: boolean): string {
   if (part === "facilitate" || part === "open") {
-    return `당신은 이 회의의 간사입니다. ${round}바퀴 발언에서 의견이 모인 점과 갈린 점을 정리하고, 다음 바퀴에서 다룰 쟁점을 한두 개 제시하십시오. 당신의 의견은 넣지 마십시오.`;
+    return t("prompt.facilitate", { round });
   }
   if (part === "conclude") {
-    return "회의 전체를 정리하십시오. 결론, 의견이 모인 점, 남은 이견(누가 어떤 입장인지), 다음에 할 일 순서로 쓰십시오. 발언에 없던 내용을 지어 넣지 마십시오.";
+    return t("prompt.conclude");
   }
   const lines: string[] = [];
-  if (!hasEarlierSpeech) lines.push("주제에 대한 당신의 의견을 말하십시오.");
-  else lines.push("앞 발언을 읽고 동의하는 점, 반박할 점, 빠진 점을 짚은 뒤 당신의 의견을 말하십시오. 앞에서 나온 말을 되풀이하지 마십시오.");
-  if (rounds > 1 && round >= rounds) lines.push("마지막 바퀴입니다. 최종 입장을 분명히 하십시오.");
+  if (!hasEarlierSpeech) lines.push(t("prompt.speak.first"));
+  else lines.push(t("prompt.speak.later"));
+  if (rounds > 1 && round >= rounds) lines.push(t("prompt.speak.last"));
   return lines.join(" ");
 }
 
-export function buildMeetingPrompt(input: {
+/** 요청문 하나는 한 언어로 쓴다: 만드는 동안 지금 언어를 붙들어 둔다. */
+export function buildMeetingPrompt(input: Parameters<typeof meetingPrompt>[0]): ReturnType<typeof meetingPrompt> {
+  return withLanguage(currentLanguage(), () => meetingPrompt(input));
+}
+
+function meetingPrompt(input: {
   plan: Pick<StoredMeeting, "topic" | "seats" | "facilitator" | "rounds" | "open"> & Pick<Partial<StoredMeeting>, "auto">;
   seat: MeetingSeat;
   step: MeetingStep;
@@ -555,10 +570,10 @@ export function buildMeetingPrompt(input: {
   const { plan, seat, step } = input;
   const facilitator =
     plan.facilitator.type === "seat"
-      ? `간사: ${plan.facilitator.seat.name} (${seatTargetLabel(plan.facilitator.seat)})`
+      ? t("prompt.facilitator.seat", { name: plan.facilitator.seat.name, target: seatTargetLabel(plan.facilitator.seat) })
       : plan.facilitator.type === "user"
-        ? "간사: 사용자"
-        : "간사: 없음";
+        ? t("prompt.facilitator.user")
+        : t("prompt.facilitator.none");
   const fitted = fitTranscript(input.transcript, step.round);
   const isFacilitator = step.seatId === FACILITATOR_SEAT_ID;
   const limit = step.part === "conclude" ? MEETING_PROMPT_LIMITS.concludeChars : MEETING_PROMPT_LIMITS.speechChars;
@@ -568,28 +583,28 @@ export function buildMeetingPrompt(input: {
   const running = auto?.on ? auto : null;
   const cap = running ? Math.min(plan.rounds, running.maxRounds) : plan.rounds;
   const progress = plan.open
-    ? `진행: ${step.round}번째 차례 (정해 둔 바퀴 수 없음 — 사용자가 글을 보낼 때마다 한 번씩 답합니다)`
-    : `${facilitator}\n진행: 전체 ${cap}바퀴 중 ${step.round}바퀴째${running ? " (자동 진행 — 간사가 바퀴마다 계속할지 정합니다. 더 일찍 끝날 수 있습니다)" : ""}`;
+    ? t("prompt.progress.open", { round: step.round })
+    : `${facilitator}\n${t("prompt.progress.rounds", { cap, round: step.round })}${running ? t("prompt.progress.auto") : ""}`;
   const blocks = [
-    "[회의]\n여러 참석자가 한 주제를 놓고 차례로 발언하는 회의입니다. 아래 발언록은 다른 참석자들이 실제로 한 말입니다.",
-    [`주제: ${plan.topic}${input.topicExtra ? `\n${input.topicExtra}` : ""}`, auto ? `목표: ${auto.goal}` : null, running?.rules ? `회의 규칙:\n${running.rules}` : null].filter(Boolean).join("\n"),
-    `참석자:\n${plan.seats.map(seatLine).join("\n")}\n${progress}`,
+    t("prompt.meeting.head"),
+    [`${t("prompt.topic", { topic: plan.topic })}${input.topicExtra ? `\n${input.topicExtra}` : ""}`, auto ? t("prompt.goal", { goal: auto.goal }) : null, running?.rules ? t("prompt.rules", { rules: running.rules }) : null].filter(Boolean).join("\n"),
+    `${t("prompt.participants")}\n${plan.seats.map(seatLine).join("\n")}\n${progress}`,
   ];
-  if (fitted.text) blocks.push(`[지금까지의 발언]\n${fitted.text}`);
+  if (fitted.text) blocks.push(`${t("prompt.transcript")}\n${fitted.text}`);
   if (input.materials) blocks.push(input.materials);
   blocks.push(
     [
-      "[당신의 차례]",
-      isFacilitator ? `당신은 간사 "${seat.name}"입니다.` : `당신은 참석자 "${seat.name}"입니다.${seat.role ? ` 맡은 역할: ${seat.role}` : ""}`,
+      t("prompt.yourTurn"),
+      isFacilitator ? t("prompt.you.facilitator", { name: seat.name }) : `${t("prompt.you.participant", { name: seat.name })}${seat.role ? t("prompt.you.role", { role: seat.role }) : ""}`,
       running && isFacilitator && (step.part === "open" || step.part === "facilitate")
         ? autoInstruction(step.part, step.round, running, plan.seats)
         : instruction(step.part, step.round, plan.open ? Number.POSITIVE_INFINITY : cap, hasEarlierSpeech),
-      auto && step.part === "conclude" ? "첫 줄에 목표에 답하는 결론을 한 문장으로 쓰십시오." : null,
-      running && step.part === "speak" && running.next?.issue ? `이번 바퀴의 쟁점: ${running.next.issue}` : null,
-      step.part === "speak" && step.parallel ? "다른 참석자도 지금 같은 글에 동시에 답하고 있습니다. 서로의 이번 답은 보지 못합니다." : null,
-      "(사용자)로 표시된 글은 회의를 연 사람의 지시입니다. 그대로 따르십시오.",
-      `발언 내용만 ${limit}자 안팎으로 쓰십시오. 인사, 자기소개, "발언하겠습니다" 같은 말은 쓰지 않습니다.`,
-      "의견을 나누는 자리입니다. 파일을 만들거나 고치지 마십시오. 사실 확인에 필요한 검색과 읽기는 해도 됩니다.",
+      auto && step.part === "conclude" ? t("prompt.concludeFirstLine") : null,
+      running && step.part === "speak" && running.next?.issue ? t("prompt.roundIssue", { issue: running.next.issue }) : null,
+      step.part === "speak" && step.parallel ? t("prompt.parallelNote") : null,
+      t("prompt.userNote"),
+      t("prompt.length", { limit }),
+      t("prompt.noFiles"),
     ].filter(Boolean).join("\n")
   );
   const turns = input.transcript.filter((e) => e.kind === "user").length + 1;
@@ -611,7 +626,11 @@ export const PIPELINE_PROMPT_LIMITS = {
  * 앞 단계 결과는 요약하지 않는다 — 다음 단계가 그대로 받아 써야 한다. 한도를 넘으면 오래된 단계부터 빼고 뺐다고 적는다.
  * 다시 돌릴 때(2회차 이상)는 지난 회차 결과와 사용자 지시가 같은 발언록에 들어 있다.
  */
-export function buildPipelinePrompt(input: {
+export function buildPipelinePrompt(input: Parameters<typeof pipelinePrompt>[0]): ReturnType<typeof pipelinePrompt> {
+  return withLanguage(currentLanguage(), () => pipelinePrompt(input));
+}
+
+function pipelinePrompt(input: {
   plan: Pick<StoredMeeting, "topic" | "seats" | "rounds" | "workDir">;
   seat: MeetingSeat;
   step: MeetingStep;
@@ -627,11 +646,11 @@ export function buildPipelinePrompt(input: {
   const total = plan.seats.length;
   const mine = order(seat.name, seat.id);
   const label = (e: TranscriptEntry) => {
-    if (e.kind === "user") return "(사용자 지시)";
+    if (e.kind === "user") return t("prompt.step.entry.user");
     const n = order(e.name, e.seatId);
     const role = plan.seats[n - 1]?.role;
-    const run = plan.rounds > 1 || e.round > 1 ? `${e.round}회차 ` : "";
-    return `(${run}${n > 0 ? `${n}단계` : "단계"} 결과 · ${e.name}${role ? ` · ${role}` : ""})`;
+    const run = plan.rounds > 1 || e.round > 1 ? t("prompt.step.run", { n: e.round }) : "";
+    return `(${run}${n > 0 ? t("prompt.step.resultOf", { n }) : t("prompt.step.result")} · ${e.name}${role ? ` · ${role}` : ""})`;
   };
   let lines = input.transcript.map((e) => `${label(e)}\n${e.text}`);
   const join = (ls: string[]) => ls.join("\n\n---\n\n");
@@ -643,31 +662,31 @@ export function buildPipelinePrompt(input: {
   let results = join(lines);
   let mode: ChatCarryInfo["mode"] = lines.length ? "verbatim" : "none";
   if (results.length > PIPELINE_PROMPT_LIMITS.resultsChars) {
-    results = `${results.slice(0, PIPELINE_PROMPT_LIMITS.resultsChars)}\n(이하 생략)`;
+    results = `${results.slice(0, PIPELINE_PROMPT_LIMITS.resultsChars)}\n${t("prompt.cut")}`;
     mode = "truncated";
   }
   if (dropped) {
-    results = `(앞의 결과 ${dropped}개는 분량 때문에 뺐습니다.)\n\n${results}`;
+    results = `${t("prompt.step.dropped", { n: dropped })}\n\n${results}`;
     mode = "truncated";
   }
-  const steps = plan.seats.map((s, i) => `${i + 1}. ${s.name}${s.name === seatTargetLabel(s) ? "" : ` (${seatTargetLabel(s)})`} — ${s.role ?? "맡은 일 없음"}`).join("\n");
+  const steps = plan.seats.map((s, i) => `${i + 1}. ${s.name}${s.name === seatTargetLabel(s) ? "" : ` (${seatTargetLabel(s)})`} — ${s.role ?? t("prompt.step.noRole")}`).join("\n");
   const blocks = [
-    "[단계 작업]\n한 과제를 여러 담당자가 단계별로 이어서 처리합니다. 앞 단계의 결과가 다음 단계의 입력입니다. 아래 결과는 앞 단계 담당자가 실제로 낸 것입니다.",
-    `과제: ${plan.topic}${input.topicExtra ? `\n${input.topicExtra}` : ""}`,
-    `단계:\n${steps}`,
+    t("prompt.step.head"),
+    `${t("prompt.step.task", { task: plan.topic })}${input.topicExtra ? `\n${input.topicExtra}` : ""}`,
+    `${t("prompt.step.list")}\n${steps}`,
   ];
-  if (plan.workDir) blocks.push(`작업 폴더: ${plan.workDir}\n파일을 만들 때는 이 폴더 안에 만드십시오. 앞 단계가 만든 파일도 여기에 있습니다.`);
-  if (results) blocks.push(`[앞 단계의 결과]\n${results}`);
+  if (plan.workDir) blocks.push(t("prompt.step.workDir", { dir: plan.workDir }));
+  if (results) blocks.push(`${t("prompt.step.results")}\n${results}`);
   if (input.materials) blocks.push(input.materials);
   const last = mine === total;
   blocks.push(
     [
-      "[당신의 단계]",
-      `당신은 ${mine}단계(전체 ${total}단계) 담당 "${seat.name}"입니다. 맡은 일: ${seat.role ?? "과제에서 당신 몫을 하십시오."}`,
-      step.round > 1 ? `${step.round}회차입니다. 지난 회차 결과와 사용자 지시를 반영해 당신의 단계를 다시 하십시오.` : mine === 1 ? "첫 단계입니다. 과제에서 당신이 맡은 일을 하십시오." : "앞 단계의 결과를 입력으로 받아 당신이 맡은 일만 하십시오. 앞 단계를 다시 하지 마십시오. 앞 결과에 문제가 있으면 무엇이 문제인지 적고, 할 수 있는 데까지 진행하십시오.",
-      "(사용자 지시)로 표시된 글은 과제를 맡긴 사람의 지시입니다. 그대로 따르십시오.",
-      last ? "마지막 단계입니다. 최종 결과와, 만든 파일이 있으면 절대 경로, 확인하지 못한 점을 적으십시오." : "당신의 결과는 다음 단계 담당자가 그대로 받아 씁니다. 결과물 자체를 빠짐없이 쓰고, 만든 파일이 있으면 절대 경로를 적으십시오.",
-      "실제로 하지 않은 일을 한 것처럼 쓰지 마십시오. 못 한 일은 못 했다고 쓰십시오.",
+      t("prompt.step.yours"),
+      t("prompt.step.you", { mine, total, name: seat.name, role: seat.role ?? t("prompt.step.yourPart") }),
+      step.round > 1 ? t("prompt.step.rerun", { n: step.round }) : mine === 1 ? t("prompt.step.first") : t("prompt.step.next"),
+      t("prompt.step.userNote"),
+      last ? t("prompt.step.last") : t("prompt.step.handover"),
+      t("prompt.step.honest"),
     ].join("\n")
   );
   const turns = input.transcript.filter((e) => e.kind === "user").length + 1;

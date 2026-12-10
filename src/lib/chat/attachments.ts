@@ -87,21 +87,21 @@ export function saveUpload(db: DatabaseSync, input: { name: string; mime: string
   const ext = path.extname(name).toLowerCase();
   const declared = (input.mime || "").split(";")[0].trim().toLowerCase();
   const size = input.bytes.byteLength;
-  if (size === 0) throw new AttachmentError(400, "빈 파일은 올릴 수 없습니다.");
+  if (size === 0) throw new AttachmentError(400, t("attach.error.empty"));
   const wantsImage = CHAT_IMAGE_MIMES.includes(declared) || IMAGE_EXTENSIONS.has(ext);
   let kind: "image" | "file";
   let mime: string;
   let storedExt: string;
   if (wantsImage) {
     const sniffed = sniffImageMime(input.bytes);
-    if (!sniffed || !CHAT_IMAGE_MIMES.includes(sniffed)) throw new AttachmentError(400, "이미지 내용이 PNG·JPEG·WebP·GIF 형식이 아닙니다.");
-    if (size > CHAT_LIMITS.maxImageBytes) throw new AttachmentError(413, `이미지는 ${Math.round(CHAT_LIMITS.maxImageBytes / 1024 / 1024)}MB 까지 올릴 수 있습니다.`);
+    if (!sniffed || !CHAT_IMAGE_MIMES.includes(sniffed)) throw new AttachmentError(400, t("attach.error.imageType"));
+    if (size > CHAT_LIMITS.maxImageBytes) throw new AttachmentError(413, t("attach.error.imageMax", { mb: Math.round(CHAT_LIMITS.maxImageBytes / 1024 / 1024) }));
     kind = "image";
     mime = sniffed;
     storedExt = IMAGE_EXT[sniffed];
   } else {
     if (!CHAT_FILE_EXTENSIONS.includes(ext)) throw new AttachmentError(400, t("attach.error.fileType", { files: t("attach.fileHint") }));
-    if (size > CHAT_LIMITS.maxFileBytes) throw new AttachmentError(413, `파일은 ${Math.round(CHAT_LIMITS.maxFileBytes / 1024 / 1024)}MB 까지 올릴 수 있습니다.`);
+    if (size > CHAT_LIMITS.maxFileBytes) throw new AttachmentError(413, t("attach.error.fileMax", { mb: Math.round(CHAT_LIMITS.maxFileBytes / 1024 / 1024) }));
     kind = "file";
     // 표에 없는 글 파일(코드 등)은 그냥 글로 내려 준다 — 내려받기 응답은 nosniff·attachment 라 브라우저가 실행하지 않는다.
     mime = FILE_MIME[ext] ?? (CHAT_TEXT_EXTENSIONS.includes(ext) ? "text/plain; charset=utf-8" : "application/octet-stream");
@@ -133,13 +133,13 @@ export function getStoredAttachment(db: DatabaseSync, id: string): StoredAttachm
 /** 전송 때 받은 id 목록을 확인한다. 없는 id·중복·개수 초과는 400. */
 export function resolveAttachmentIds(db: DatabaseSync, raw: unknown): ChatAttachment[] {
   if (raw === undefined || raw === null) return [];
-  if (!Array.isArray(raw)) throw new AttachmentError(400, "attachmentIds 형식이 올바르지 않습니다.");
+  if (!Array.isArray(raw)) throw new AttachmentError(400, t("attach.error.idsFormat"));
   const ids = [...new Set(raw)];
-  if (ids.length > CHAT_LIMITS.maxAttachments) throw new AttachmentError(400, `첨부는 한 번에 ${CHAT_LIMITS.maxAttachments}개까지입니다.`);
+  if (ids.length > CHAT_LIMITS.maxAttachments) throw new AttachmentError(400, t("attach.error.max", { max: CHAT_LIMITS.maxAttachments }));
   return ids.map((id) => {
-    if (typeof id !== "string" || !id) throw new AttachmentError(400, "첨부 id 가 올바르지 않습니다.");
+    if (typeof id !== "string" || !id) throw new AttachmentError(400, t("attach.error.id"));
     const found = getStoredAttachment(db, id);
-    if (!found || !fs.existsSync(found.path)) throw new AttachmentError(400, "첨부를 찾지 못했습니다. 다시 올려 주세요.");
+    if (!found || !fs.existsSync(found.path)) throw new AttachmentError(400, t("attach.error.missing"));
     const { path: _path, ...pub } = found;
     void _path;
     return pub;

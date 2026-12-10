@@ -1,8 +1,8 @@
 import { resetLocalModelsCache } from "./localTool.ts";
 import { modelWithContext, reportedContexts, withModelContext } from "./modelContext.ts";
-import { fetchLocalModels, NO_MODEL_LIST_NOTE } from "./openaiCompat.ts";
+import { fetchLocalModels } from "./openaiCompat.ts";
 import { detectService, detectTarget } from "./service.ts";
-import { applySettingsPatch, findService, hiddenModelTest, picksModels, readSettings, resolveServices, serverLanguage, serviceConfig, SERVICE_NOT_FOUND, SettingsError, writeSettings, type ModelVisibility, type ResolvedService, type Settings } from "./settings.ts";
+import { applySettingsPatch, findService, hiddenModelTest, picksModels, readSettings, resolveServices, serverLanguage, serviceConfig, serviceNotFound, SettingsError, writeSettings, type ModelVisibility, type ResolvedService, type Settings } from "./settings.ts";
 import {
   CHAT_TOOL_IDS,
   CHAT_TOOL_LABEL,
@@ -15,6 +15,7 @@ import {
   type ChatToolId,
   type ChatToolSettingsView,
 } from "./types.ts";
+import { t } from "./i18n/index.ts";
 
 /**
  * 설정 화면이 읽고 쓰는 것. 응답에는 API 키 값을 싣지 않는다 — 저장 여부만.
@@ -116,15 +117,15 @@ export async function updateSettings(body: unknown): Promise<{ settings: ChatSet
 
 /** 저장된 서비스 설정으로 모델 목록을 읽어 본다. 답을 만드는 요청은 보내지 않는다. */
 export async function checkServiceConnection(id: unknown): Promise<ChatServiceCheckResult> {
-  if (!isServiceId(id)) throw new SettingsError(400, `${SERVICE_NOT_FOUND}.`);
+  if (!isServiceId(id)) throw new SettingsError(400, `${serviceNotFound()}.`);
   const service = findService(id);
-  if (!service) throw new SettingsError(404, `${SERVICE_NOT_FOUND}.`);
+  if (!service) throw new SettingsError(404, `${serviceNotFound()}.`);
   const result = await fetchLocalModels(serviceConfig(service), 6000);
   if (!result.ok) {
     if (!result.noList) return { ok: false, error: result.error };
     // 서버는 답했지만 목록을 주지 않는다 — 모델 ID 를 직접 넣으면 쓸 수 있다.
     const known = new Set([...(service.model ? [service.model] : []), ...service.addedModels]).size;
-    return { ok: false, noModelList: true, error: known ? `모델 목록을 주지 않는 서버입니다 — 직접 넣은 모델 ${known}개를 씁니다` : NO_MODEL_LIST_NOTE };
+    return { ok: false, noModelList: true, error: known ? t("service.noModelListKnown", { known }) : t("service.noModelList") };
   }
   // 방금 읽었으니 고르는 곳도 새 목록을 보게 한다.
   resetLocalModelsCache();

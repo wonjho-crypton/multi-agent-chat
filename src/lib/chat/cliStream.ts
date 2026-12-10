@@ -1,5 +1,6 @@
 import type { ChatRunPhase, ChatRunUsage, ChatUsageLimit } from "./types.ts";
 import { claudeLimitsFromEvent } from "./usageLimits.ts";
+import { t } from "./i18n/index.ts";
 
 /**
  * CLI 진행 출력 한 줄 → 기록. 순수 함수(파일·DB 접근 없음).
@@ -91,10 +92,10 @@ function parseClaude(obj: Obj): StreamRecord[] {
       if (str(obj.model)) out.push({ kind: "model", model: String(obj.model) });
       return out;
     }
-    if (obj.subtype === "status" && obj.status === "requesting") return [{ kind: "status", text: "응답 요청 중", step: false, phase: "thinking" }];
+    if (obj.subtype === "status" && obj.status === "requesting") return [{ kind: "status", text: t("status.requesting"), step: false, phase: "thinking" }];
     // 긴 대화를 줄이는 중. status 줄의 모양은 fixture(requesting)로, "compacting" 값과 compact_boundary 는 Agent SDK 문서로 확인했다.
-    if (obj.subtype === "status" && obj.status === "compacting") return [{ kind: "status", text: "대화 정리 중", step: true, phase: "compacting" }];
-    if (obj.subtype === "compact_boundary") return [{ kind: "status", text: "대화 정리함", step: true, phase: "thinking" }];
+    if (obj.subtype === "status" && obj.status === "compacting") return [{ kind: "status", text: t("phase.compacting"), step: true, phase: "compacting" }];
+    if (obj.subtype === "compact_boundary") return [{ kind: "status", text: t("status.compacted"), step: true, phase: "thinking" }];
     return [];
   }
   if (type === "stream_event") {
@@ -108,10 +109,10 @@ function parseClaude(obj: Obj): StreamRecord[] {
     if (ev.type === "content_block_start") {
       const block = asObj(ev.content_block);
       if (block?.type === "tool_use" || block?.type === "server_tool_use") {
-        const name = str(block.name) || "도구";
-        return [{ kind: "status", text: `도구: ${name}`, step: true, phase: "working" }];
+        const name = str(block.name) || t("status.toolWord");
+        return [{ kind: "status", text: t("status.tool", { name }), step: true, phase: "working" }];
       }
-      if (block?.type === "thinking") return [{ kind: "status", text: "생각 중", step: false, phase: "thinking" }];
+      if (block?.type === "thinking") return [{ kind: "status", text: t("phase.thinking"), step: false, phase: "thinking" }];
       return [];
     }
     return [];
@@ -136,7 +137,7 @@ function parseClaude(obj: Obj): StreamRecord[] {
       text: resultText && resultText.trim() ? resultText : null,
       isError,
       errorText: isError
-        ? (resultText && resultText.trim()) || errors.join("\n") || `Claude Code 종료 상태: ${String(obj.subtype ?? "error")}`
+        ? (resultText && resultText.trim()) || errors.join("\n") || t("cli.claudeExit", { status: String(obj.subtype ?? "error") })
         : null,
     });
     const usage = asObj(obj.usage);
@@ -168,36 +169,36 @@ function codexItemSummary(item: Obj): string {
   if (type === "command_execution") {
     const cmd = str(item.command);
     const code = num(item.exit_code);
-    return `명령 실행${cmd ? `: ${clip(cmd, 120)}` : ""}${code !== undefined ? ` (종료 ${code})` : ""}`;
+    return `${t("status.command")}${cmd ? `: ${clip(cmd, 120)}` : ""}${code !== undefined ? t("status.exitCode", { code }) : ""}`;
   }
   if (type === "reasoning") {
     const text = str(item.text);
-    return `생각${text ? `: ${clip(text, 120)}` : ""}`;
+    return `${t("status.reasoning")}${text ? `: ${clip(text, 120)}` : ""}`;
   }
   if (type === "file_change") {
     const changes = Array.isArray(item.changes) ? item.changes.map(asObj).filter(Boolean) as Obj[] : [];
     const paths = changes.map((c) => str(c.path)).filter(Boolean) as string[];
-    return `파일 변경${paths.length ? `: ${clip(paths.join(", "), 120)}` : ""}`;
+    return `${t("status.fileChange")}${paths.length ? `: ${clip(paths.join(", "), 120)}` : ""}`;
   }
   if (type === "web_search") {
     const q = str(item.query);
-    return `웹 검색${q ? `: ${clip(q, 120)}` : ""}`;
+    return `${t("status.webSearch")}${q ? `: ${clip(q, 120)}` : ""}`;
   }
   if (type === "mcp_tool_call") {
     const server = str(item.server);
     const tool = str(item.tool);
-    return `도구: ${[server, tool].filter(Boolean).join(".") || "MCP"}`;
+    return t("status.tool", { name: [server, tool].filter(Boolean).join(".") || "MCP" });
   }
   if (type === "todo_list") {
     const items = Array.isArray(item.items) ? item.items.length : 0;
-    return `할 일 목록 (${items}개)`;
+    return t("status.todo", { items });
   }
   if (type === "error") {
     // 항목 단위 error 는 실행을 멈추지 않는 경고다(실측: 이어가기에서 모델을 바꾸면
     // "This session was recorded with model …" 이 item.completed type=error 로 오고 답은 정상으로 나온다).
     // 실행을 멈추는 오류는 최상위 error / turn.failed 로 온다.
     const msg = str(item.message);
-    return `경고${msg ? `: ${clip(msg, 160)}` : ""}`;
+    return `${t("status.warning")}${msg ? `: ${clip(msg, 160)}` : ""}`;
   }
   return type;
 }
@@ -216,7 +217,7 @@ function withPhase(record: { kind: "status"; text: string; step: boolean }, phas
 function parseCodex(obj: Obj): StreamRecord[] {
   const type = str(obj.type);
   if (type === "thread.started" && str(obj.thread_id)) return [{ kind: "session", sessionId: String(obj.thread_id) }];
-  if (type === "turn.started") return [{ kind: "status", text: "작업 시작", step: false, phase: "thinking" }];
+  if (type === "turn.started") return [{ kind: "status", text: t("status.turnStarted"), step: false, phase: "thinking" }];
   if (type === "item.started" || type === "item.updated") {
     const item = asObj(obj.item);
     if (!item || item.type === "agent_message") return [];
@@ -238,10 +239,10 @@ function parseCodex(obj: Obj): StreamRecord[] {
   }
   if (type === "turn.failed") {
     const err = asObj(obj.error);
-    return [{ kind: "error", text: str(err?.message) || "Codex 작업이 실패했습니다." }];
+    return [{ kind: "error", text: str(err?.message) || t("cli.codexFailed") }];
   }
   if (type === "error") {
-    return [{ kind: "error", text: str(obj.message) || "Codex 오류" }];
+    return [{ kind: "error", text: str(obj.message) || t("cli.codexError") }];
   }
   return [];
 }
@@ -273,7 +274,7 @@ function parseAgy(obj: Obj): StreamRecord[] {
     if (stepType === "user_input") return out;
     const done = step.state === "DONE";
     const tool = stepType === "tool" ? str(step.tool_name) : null;
-    return [withPhase({ kind: "status", text: tool ? `도구: ${tool}` : stepType, step: done }, tool ? "working" : undefined), ...out];
+    return [withPhase({ kind: "status", text: tool ? t("status.tool", { name: tool }) : stepType, step: done }, tool ? "working" : undefined), ...out];
   }
   if (event === "result") {
     const result = asObj(obj.result);
@@ -292,8 +293,8 @@ function parseAgy(obj: Obj): StreamRecord[] {
       errorText: !isError
         ? null
         : denied
-          ? "Agy 가 승인이 필요한 작업을 만나 멈췄습니다. Antigravity 에서 같은 대화를 열어 승인 여부를 정해 주세요."
-          : error || (status ? `Agy 종료 상태: ${status}` : "Agy 실행 오류"),
+          ? t("cli.agyDenied")
+          : error || (status ? t("cli.agyExit", { status }) : t("cli.agyRunError")),
     });
     // result.usage 는 대화 누적이다(실측: 이어가기 result 의 input = 첫 질문 + 이번 질문). 이 실행만의 값일 때(num_turns 1)만 쓴다.
     const usage = asObj(result.usage);
@@ -302,7 +303,7 @@ function parseAgy(obj: Obj): StreamRecord[] {
     return out;
   }
   if (event === "error") {
-    return [{ kind: "error", text: str(obj.message) || str(obj.error) || "Agy 오류" }];
+    return [{ kind: "error", text: str(obj.message) || str(obj.error) || t("cli.agyError") }];
   }
   return [];
 }

@@ -28,6 +28,7 @@ import { mergeLimits, readCodexLimits } from "./usageLimits.ts";
 import { withEstimatedCost, withServiceCost, type ServicePrice } from "./pricing.ts";
 import { LocalRequestError, scrub, streamChatCompletion, type LocalConfig, type LocalMessage } from "./openaiCompat.ts";
 import { findService } from "./settings.ts";
+import { MESSAGES, t } from "./i18n/index.ts";
 
 /**
  * 실행기. 서버가 끊겨도 기록이 빠지거나 겹치지 않게 한다.
@@ -229,7 +230,7 @@ export function cliEnv(): NodeJS.ProcessEnv {
 /** CLI 를 분리 실행하고 pid 를 돌려준다. stdin 은 반드시 닫는다(codex 가 입력을 기다리며 멈춘다 — 실측). */
 export function spawnCli(input: { runId: string; target: CliTarget; prompt: string; cwd: string; resumeSessionId: string | null; options?: CliRunOptions }): number {
   const bin = cliBinPath(input.target);
-  if (!bin) throw new Error(`${input.target} 실행 파일을 찾지 못했습니다(설치 안 됨).`);
+  if (!bin) throw new Error(t("run.error.noBinary", { target: input.target }));
   const f = runFiles(input.runId);
   fs.mkdirSync(chatLogDir(), { recursive: true, mode: 0o700 });
   const { cmd, args } = buildCliCommand(input.target, bin, input.prompt, input.cwd, input.resumeSessionId, f.last, input.options);
@@ -260,7 +261,7 @@ export function spawnCli(input: { runId: string; target: CliTarget; prompt: stri
     fs.closeSync(out);
     fs.closeSync(err);
   }
-  if (!pid) throw new Error(`${input.target} 실행을 시작하지 못했습니다.`);
+  if (!pid) throw new Error(t("run.error.spawn", { target: input.target }));
   return pid;
 }
 
@@ -412,7 +413,7 @@ function applyRecords(db: DatabaseSync, run: RunRow, records: StreamRecord[], pa
       if (size) usage = { ...(usage ?? {}), contextWindow: size };
     } else if (rec.kind === "error") {
       runtime.errors = [...(runtime.errors ?? []), rec.text].slice(-10);
-      const line = `오류: ${rec.text.slice(0, 300)}`;
+      const line = t("run.error.line", { text: rec.text.slice(0, 300) });
       steps = pushStep(steps, line);
       appendEvent(db, run.conversationId, run.id, { type: "run.status", runId: run.id, text: line, step: true });
       wrote = true;
@@ -501,7 +502,7 @@ function cliOutcome(run: RunRow, code: number, files: ReturnType<typeof runFiles
   }
   if (code === 0 && answer && !errorText) return { ...patch, status: "done", text: answer, errorText: null };
   const label = { claude: "Claude Code", codex: "Codex", agy: "Agy" }[target];
-  const fallback = code !== 0 ? `${label} 가 종료 코드 ${code} 로 끝났습니다.` : `${label} 가 답변을 내지 않았습니다.`;
+  const fallback = code !== 0 ? t("run.error.exitCode", { label, code }) : t("run.error.noAnswer", { label });
   return { ...patch, status: "error", errorText: errorText || stderrTail() || fallback };
 }
 
@@ -523,7 +524,7 @@ export function syncCliRun(runId: string): void {
       tx((db) => {
         const run = getRun(db, runId);
         if (!run || run.status !== "running" || run.pid !== null) return;
-        finishRun(db, runId, { status: "interrupted", errorText: "준비 중에 서버가 다시 시작되어 실행하지 못했습니다." });
+        finishRun(db, runId, { status: "interrupted", errorText: t("run.error.restartBeforeRun") });
         changed = true;
       });
     }
@@ -570,7 +571,7 @@ export function syncCliRun(runId: string): void {
     } else {
       // 사용자가 멈춘 실행은 오류가 아니다 — 죽인 프로세스를 수거가 먼저 발견해도 오류 문구를 남기지 않는다.
       const byUser = stoppingRuns.has(runId);
-      finishRun(db, runId, { ...patch, status: "interrupted", errorText: byUser ? null : readTail(files.err, 800) || "프로세스가 종료 기록 없이 끝났습니다." });
+      finishRun(db, runId, { ...patch, status: "interrupted", errorText: byUser ? null : readTail(files.err, 800) || t("run.error.noExitRecord") });
     }
     changed = true;
   });
@@ -580,7 +581,8 @@ export function syncCliRun(runId: string): void {
 // ── 모델 서비스(OpenAI 호환 서버) ──────────────────────────────────────
 
 const LOCAL_FLUSH_MS = 80;
-export const LOCAL_LOST_NOTE = "서버가 다시 시작되어 답이 끊겼습니다.";
+/** 서버가 다시 시작돼 끊긴 답의 글(한국어). 기록에는 지금 언어의 글(run.error.lost)을 남긴다. */
+export const LOCAL_LOST_NOTE = MESSAGES.ko["run.error.lost"];
 
 /**
  * 서비스로 보내는 run 을 시작한다. label 은 오류 글에 쓰는 서비스 이름이다. 요청은 이 서버 프로세스 안에서 돌고, 받은 조각을 짧은 간격으로 모아 DB 와 기록에 쓴다.
@@ -649,20 +651,20 @@ export function startLocalRun(input: { runId: string; conversationId: string; co
           onDelta: (text) => {
             handle.pending += text;
             if (!firstOutputAt && text.trim()) firstOutputAt = nowIso();
-            statusNote = "답하는 중";
+            statusNote = t("state.writing");
             schedule();
           },
           onThinking: () => {
             sawThinking = true;
             if (statusNote) return;
-            statusNote = "생각 중";
+            statusNote = t("state.thinking");
             schedule();
           },
         }
       );
       finish((cur) => {
         // 답이 없으면 지어내지 않고 오류로 둔다.
-        if (!cur.text.trim()) return { status: "error", errorText: `${label}: 답변을 내지 않았습니다.` };
+        if (!cur.text.trim()) return { status: "error", errorText: t("run.error.noAnswerOf", { label }) };
         const usage: ChatRunUsage = { ...(result.usage ?? {}), ...(firstOutputAt ? { firstOutputAt } : {}) };
         // 생각 조각은 왔는데 생각 토큰 수가 없으면 출력 토큰 가운데 답 글의 몫을 알 수 없다 — 속도를 셈하지 않게 표시한다.
         if (sawThinking && usage.outputTokens !== undefined && usage.thinkingTokens === undefined) usage.thinkingUncounted = true;
@@ -670,7 +672,7 @@ export function startLocalRun(input: { runId: string; conversationId: string; co
       });
     } catch (error) {
       if (handle.abort.signal.aborted) return;
-      const message = error instanceof LocalRequestError ? error.message : scrub(`${label}: 요청에 실패했습니다: ${error instanceof Error ? error.message : String(error)}`, input.config);
+      const message = error instanceof LocalRequestError ? error.message : scrub(t("run.error.requestFailed", { label, reason: error instanceof Error ? error.message : String(error) }), input.config);
       finish(() => ({ status: "error", errorText: message }));
     } finally {
       if (timer) clearTimeout(timer);
@@ -689,7 +691,7 @@ function syncLocalRun(run: RunRow): void {
   if (!run.runtime.local && Date.now() - Date.parse(run.startedAt) <= STALE_PREPARE_MS) return;
   tx((db) => {
     const cur = getRun(db, run.id);
-    if (cur && cur.status === "running") finishRun(db, run.id, { status: "interrupted", errorText: cur.runtime.local ? LOCAL_LOST_NOTE : "준비 중 서버가 다시 시작되어 중단됐습니다." });
+    if (cur && cur.status === "running") finishRun(db, run.id, { status: "interrupted", errorText: cur.runtime.local ? t("run.error.lost") : t("run.error.restartStopped") });
   });
   notifyConversation(run.conversationId);
 }

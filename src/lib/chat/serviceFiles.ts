@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { CHAT_LIMITS, CHAT_TEXT_EXTENSIONS, type ChatAttachment, type ChatRunDelivery } from "./types.ts";
+import { MESSAGES, t } from "./i18n/index.ts";
 
 /**
  * 모델 서비스(글만 받는 서버)에 붙인 자료를 전하는 방법.
@@ -23,7 +24,8 @@ export interface ServiceMaterials {
   delivery?: ChatRunDelivery;
 }
 
-export const SERVICE_MATERIALS_HEADER = "[붙인 자료]";
+/** 붙인 자료 묶음의 머리말(한국어). 요청문에는 지금 언어의 것(prompt.materials.header)을 쓴다. */
+export const SERVICE_MATERIALS_HEADER = MESSAGES.ko["prompt.materials.header"];
 
 type State = "full" | "cut" | "none";
 
@@ -71,23 +73,23 @@ export function buildServiceMaterials(
     if (take < text.length) {
       states.set(id, "cut");
       truncated.push(name);
-      parts.push(`--- 파일: ${name} (전체 ${count(text.length)}자 가운데 앞 ${count(take)}자) ---\n${text.slice(0, take)}\n(이하 생략 — 분량 한도 때문에 여기서 잘랐습니다. 뒷부분은 읽지 못한 것입니다.)\n--- 파일 끝: ${name} ---`);
+      parts.push(t("prompt.materials.fileCut", { name, total: count(text.length), taken: count(take), text: text.slice(0, take) }));
     } else {
       states.set(id, "full");
-      parts.push(`--- 파일: ${name} ---\n${text}\n--- 파일 끝: ${name} ---`);
+      parts.push(t("prompt.materials.file", { name, text }));
     }
   }
   const blocks: string[] = [];
-  if (parts.length) blocks.push(`사용자가 붙인 파일의 내용입니다.\n\n${parts.join("\n\n")}`);
-  if (undelivered.length) blocks.push(`내용을 전하지 못한 자료: ${undelivered.join(", ")}\n(이 서비스에는 글 파일의 내용만 전할 수 있습니다. 이 자료를 읽은 것처럼 답하지 마십시오.)`);
+  if (parts.length) blocks.push(`${t("prompt.materials.intro")}\n\n${parts.join("\n\n")}`);
+  if (undelivered.length) blocks.push(t("prompt.materials.undelivered", { names: undelivered.join(", ") }));
   const delivery: ChatRunDelivery = { ...(undelivered.length ? { undelivered } : {}), ...(truncated.length ? { truncated } : {}) };
   return {
-    block: blocks.length ? `${SERVICE_MATERIALS_HEADER}\n${blocks.join("\n\n")}` : "",
+    block: blocks.length ? `${t("prompt.materials.header")}\n${blocks.join("\n\n")}` : "",
     lineOf: (attachment) => {
       const state = states.get(attachment.id);
-      if (state === "full") return `첨부 파일: ${attachment.name} (내용은 아래 ${SERVICE_MATERIALS_HEADER} 에 있습니다)`;
-      if (state === "cut") return `첨부 파일: ${attachment.name} (앞부분만 아래 ${SERVICE_MATERIALS_HEADER} 에 있습니다)`;
-      return `첨부 파일: ${attachment.name} (내용을 전하지 못했습니다)`;
+      if (state === "full") return t("prompt.attach.full", { name: attachment.name, header: t("prompt.materials.header") });
+      if (state === "cut") return t("prompt.attach.cut", { name: attachment.name, header: t("prompt.materials.header") });
+      return t("prompt.attach.undelivered", { name: attachment.name });
     },
     ...(undelivered.length || truncated.length ? { delivery } : {}),
   };

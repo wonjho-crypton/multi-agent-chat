@@ -1,4 +1,5 @@
 import type { ChatRunUsage, ChatTargetModel } from "./types.ts";
+import { MESSAGES, t } from "./i18n/index.ts";
 
 /**
  * OpenAI 호환 서버(`/v1/chat/completions`, `/v1/models`)를 부르는 부분. `local` 도구가 쓴다.
@@ -18,7 +19,8 @@ export interface LocalMessage {
   content: string;
 }
 
-export const NOT_CONFIGURED = "설정 안 됨";
+/** "설정 안 됨"(한국어). 화면에는 지금 언어의 글(target.notConfigured)을 쓴다. */
+export const NOT_CONFIGURED = MESSAGES.ko["target.notConfigured"];
 
 /** 주소를 다듬는다. http/https 가 아니거나 주소가 아니면 null. */
 export function normalizeBaseUrl(value: string | undefined | null): string | null {
@@ -77,13 +79,13 @@ export function reasonFromBody(body: string): string {
 
 function connectReason(error: unknown): string {
   const e = error as { name?: string; message?: string; cause?: { code?: string; message?: string } };
-  if (e?.name === "TimeoutError") return "응답이 없습니다(시간 초과)";
+  if (e?.name === "TimeoutError") return t("net.timeout");
   const code = e?.cause?.code;
-  if (code === "ECONNREFUSED") return "연결이 거절됐습니다(서버가 꺼져 있거나 주소가 다릅니다)";
-  if (code === "ENOTFOUND") return "주소를 찾지 못했습니다";
+  if (code === "ECONNREFUSED") return t("net.refused");
+  if (code === "ENOTFOUND") return t("net.notFound");
   // fetch 가 막아 둔 포트(예: 9, 25)는 연결을 시도하지도 않는다.
-  if (e?.cause?.message === "bad port") return "이 포트로는 요청을 보낼 수 없습니다(bad port)";
-  return e?.cause?.message || e?.message || "연결하지 못했습니다";
+  if (e?.cause?.message === "bad port") return t("net.badPort");
+  return e?.cause?.message || e?.message || t("net.failed");
 }
 
 /** noList: 서버는 답했지만 모델 목록을 주지 않는다(경로가 없거나 목록 형식이 아니다). 연결 실패·키 거절과는 다르다. */
@@ -104,7 +106,8 @@ function contextFromModelItem(item: Record<string, unknown>): number | undefined
 }
 
 /** 모델 목록(`/models`)이 없는 서버에 붙는 글. 화면에 그대로 보인다. */
-export const NO_MODEL_LIST_NOTE = "모델 목록을 주지 않는 서버입니다 — 모델 ID 를 직접 추가해 주세요";
+/** 모델 목록을 주지 않는 서버의 안내(한국어). 화면에는 지금 언어의 글(service.noModelList)을 쓴다. */
+export const NO_MODEL_LIST_NOTE = MESSAGES.ko["service.noModelList"];
 /** 이 상태 코드로 답하면 `/models` 경로가 없는 서버로 본다. */
 const NO_LIST_STATUS: readonly number[] = [404, 405, 501];
 
@@ -124,7 +127,7 @@ export async function fetchLocalModels(config: LocalConfig, timeoutMs = 4000): P
   try {
     const data = JSON.parse(body) as { data?: unknown };
     const list = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? (data as unknown[]) : null;
-    if (!list) return { ok: false, error: "모델 목록 형식을 읽지 못했습니다", noList: true };
+    if (!list) return { ok: false, error: t("service.modelListFormat"), noList: true };
     const ids: string[] = [];
     const context: Record<string, number> = {};
     for (const item of list) {
@@ -136,7 +139,7 @@ export async function fetchLocalModels(config: LocalConfig, timeoutMs = 4000): P
     }
     return { ok: true, ids: [...new Set(ids)], ...(Object.keys(context).length ? { context } : {}) };
   } catch {
-    return { ok: false, error: "모델 목록 형식을 읽지 못했습니다", noList: true };
+    return { ok: false, error: t("service.modelListFormat"), noList: true };
   }
 }
 
@@ -157,7 +160,7 @@ export function buildLocalModelList(config: LocalConfig, result: ModelsResult): 
       return { id, label: id, ...(tokens ? { context: { tokens, source: "list" as const } } : {}) };
     }),
     ...(defaultModel ? { defaultModel } : {}),
-    ...(result.ok ? {} : { modelsNote: result.noList ? NO_MODEL_LIST_NOTE : `모델 목록을 읽지 못했습니다: ${result.error}` }),
+    ...(result.ok ? {} : { modelsNote: result.noList ? t("service.noModelList") : t("service.modelListFailed", { reason: result.error }) }),
   };
 }
 
@@ -208,12 +211,12 @@ export async function streamChatCompletion(input: { config: LocalConfig; model: 
     });
   } catch (error) {
     if (input.signal.aborted) throw error;
-    throw new LocalRequestError(scrub(`서버에 연결하지 못했습니다: ${connectReason(error)}`, config));
+    throw new LocalRequestError(scrub(t("net.connectFailed", { reason: connectReason(error) }), config));
   }
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     const reason = reasonFromBody(body);
-    throw new LocalRequestError(scrub(`서버가 오류를 돌려줬습니다(HTTP ${res.status})${reason ? `: ${reason}` : ""}`, config));
+    throw new LocalRequestError(scrub(`${t("net.httpError", { status: res.status })}${reason ? `: ${reason}` : ""}`, config));
   }
   let usage: ChatRunUsage | null = null;
   let model: string | null = null;
@@ -222,7 +225,7 @@ export async function streamChatCompletion(input: { config: LocalConfig; model: 
   const take = (chunk: unknown) => {
     if (!chunk || typeof chunk !== "object") return;
     const data = chunk as { error?: unknown; model?: unknown; usage?: unknown; choices?: { delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown }; message?: { content?: unknown } }[] };
-    if (data.error) throw new LocalRequestError(scrub(`서버가 오류를 돌려줬습니다: ${reasonFromBody(JSON.stringify({ error: data.error }))}`, config));
+    if (data.error) throw new LocalRequestError(scrub(t("net.serverError", { reason: reasonFromBody(JSON.stringify({ error: data.error })) }), config));
     if (typeof data.model === "string" && data.model && data.model !== model) {
       model = data.model;
       handlers.onModel?.(model);
@@ -247,11 +250,11 @@ export async function streamChatCompletion(input: { config: LocalConfig; model: 
       take(JSON.parse(body));
     } catch (error) {
       if (error instanceof LocalRequestError) throw error;
-      throw new LocalRequestError("서버 응답 형식을 읽지 못했습니다.");
+      throw new LocalRequestError(t("net.badFormat"));
     }
     return { usage, model };
   }
-  if (!res.body) throw new LocalRequestError("서버가 본문 없이 응답했습니다.");
+  if (!res.body) throw new LocalRequestError(t("net.noBody"));
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -285,7 +288,7 @@ export async function streamChatCompletion(input: { config: LocalConfig; model: 
     if (buffer.trim()) handleLine(buffer);
   } catch (error) {
     if (input.signal.aborted || error instanceof LocalRequestError) throw error;
-    throw new LocalRequestError(scrub(`답을 받는 중 연결이 끊겼습니다: ${connectReason(error)}`, config));
+    throw new LocalRequestError(scrub(t("net.dropped", { reason: connectReason(error) }), config));
   }
   return { usage, model };
 }

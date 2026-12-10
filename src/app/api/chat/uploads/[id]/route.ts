@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { NextRequest, NextResponse } from "next/server";
 import { readAttachment, toHttpError, validId } from "@/lib/chat/service";
 import { requestGuard } from "@/lib/chat/requestGuard";
+import { t } from "@/lib/chat/i18n";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,7 +35,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       },
     });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return NextResponse.json({ error: "첨부 파일이 없습니다." }, { status: 404, headers: NO_STORE });
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return NextResponse.json({ error: t("attach.error.gone") }, { status: 404, headers: NO_STORE });
     const e = toHttpError(error);
     return NextResponse.json(e.body, { status: e.status, headers: NO_STORE });
   }

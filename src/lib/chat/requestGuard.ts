@@ -1,4 +1,4 @@
-import { noteBrowserLanguage } from "./i18n/index.ts";
+import { noteBrowserLanguage, t } from "./i18n/index.ts";
 
 /**
  * 이 서버는 로그인이 없다. 다른 웹 페이지가 사용자의 브라우저를 통해 API 를 부르지 못하게 요청을 가린다.
@@ -14,7 +14,7 @@ export interface GuardRequest {
 }
 
 const LOCAL_NAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
-const REFUSED = "이 앱의 화면에서 보낸 요청만 받습니다.";
+const refusedText = () => t("error.refused");
 
 function hostName(host: string): string {
   const value = host.trim().toLowerCase();
@@ -51,10 +51,10 @@ function checkRequest(req: GuardRequest): string | null {
   const method = (req.method ?? "GET").toUpperCase();
   const read = method === "GET" || method === "HEAD";
   const host = (req.headers.get("host") ?? "").toLowerCase();
-  if (!allowedHost(host)) return REFUSED;
-  if ((req.headers.get("sec-fetch-site") ?? "").toLowerCase() === "cross-site") return REFUSED;
+  if (!allowedHost(host)) return refusedText();
+  if ((req.headers.get("sec-fetch-site") ?? "").toLowerCase() === "cross-site") return refusedText();
   const origin = req.headers.get("origin");
-  if (origin) return originHost(origin) === host ? null : REFUSED;
+  if (origin) return originHost(origin) === host ? null : refusedText();
   // Origin 이 없는 쓰기 요청은 받지 않는다. 읽기는 주소창·같은 출처 요청에서 Origin 이 없을 수 있다.
-  return read ? null : REFUSED;
+  return read ? null : refusedText();
 }

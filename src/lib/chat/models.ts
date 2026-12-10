@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ChatTargetModel } from "./types.ts";
+import { t } from "./i18n/index.ts";
 
 /**
  * CLI 대상(Claude Code·Codex·Agy)의 모델·추론 강도 목록 (2차, 2026-12-09 실측).
@@ -69,7 +70,7 @@ export function codexModels(): ModelList {
   try {
     cache = JSON.parse(fs.readFileSync(path.join(dir, "models_cache.json"), "utf8")) as { models?: unknown };
   } catch (error) {
-    return { models: [], modelsNote: `Codex 모델 목록(models_cache.json)을 읽지 못했습니다: ${(error as NodeJS.ErrnoException).code ?? "형식 오류"}` };
+    return { models: [], modelsNote: t("models.codexRead", { reason: (error as NodeJS.ErrnoException).code ?? t("models.formatError") }) };
   }
   let configModel: string | undefined;
   let configEffort: string | undefined;
@@ -104,7 +105,7 @@ export function codexModels(): ModelList {
       ...(tokens ? { context: { tokens, source: "list" as const } } : {}),
     });
   }
-  if (!models.length) return { models: [], modelsNote: "Codex 모델 목록이 비어 있습니다." };
+  if (!models.length) return { models: [], modelsNote: t("models.codexEmpty") };
   return { models, ...(configModel && models.some((m) => m.id === configModel) ? { defaultModel: configModel } : {}) };
 }
 
@@ -202,11 +203,11 @@ export async function agyModels(defaultRunner: AgyModelsRunner): Promise<ModelLi
   const inflight = (async (): Promise<ModelList> => {
     try {
       const models = parseAgyModels(await run());
-      const list: ModelList = models.length ? { models } : { models: [], modelsNote: "agy models 가 모델을 하나도 돌려주지 않았습니다." };
+      const list: ModelList = models.length ? { models } : { models: [], modelsNote: t("models.agyEmpty") };
       globalThis.__mmcChatAgyModels = { at: Date.now(), ok: models.length > 0, list, inflight: null };
       return list;
     } catch (error) {
-      const list: ModelList = { models: [], modelsNote: `Agy 모델 목록을 가져오지 못했습니다: ${error instanceof Error ? error.message : String(error)}` };
+      const list: ModelList = { models: [], modelsNote: t("models.agyFailed", { reason: error instanceof Error ? error.message : String(error) }) };
       globalThis.__mmcChatAgyModels = { at: Date.now(), ok: false, list, inflight: null };
       return list;
     }

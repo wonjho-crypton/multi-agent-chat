@@ -32,13 +32,22 @@ export function setLanguageSource(source: (() => Lang) | undefined) {
   globalThis.__mmcLanguageSource = source;
 }
 
+let resolving = false;
+let lastLanguage: Lang = "ko";
+
 export function currentLanguage(): Lang {
+  // 언어를 알아내는 도중에 다시 물으면(설정 파일을 읽다 난 오류의 글을 만들 때) 마지막으로 안 언어를 쓴다 — 서로를 끝없이 부르지 않게.
+  if (resolving) return lastLanguage;
+  resolving = true;
   try {
     const lang = globalThis.__mmcLanguageSource?.();
-    return isLang(lang) ? lang : "ko";
+    lastLanguage = isLang(lang) ? lang : "ko";
   } catch {
-    return "ko";
+    lastLanguage = "ko";
+  } finally {
+    resolving = false;
   }
+  return lastLanguage;
 }
 
 /**
@@ -102,4 +111,9 @@ export function messageMap<K extends string>(keys: Record<K, MessageKey>): Reado
   const out = {} as Record<K, string>;
   for (const name of Object.keys(keys) as K[]) Object.defineProperty(out, name, { enumerable: true, get: () => t(keys[name]) });
   return out;
+}
+
+/** 글이 그 키의 글인지(어느 언어로 만들어졌든). 언어를 바꾸기 전에 만들어 둔 글과도 맞는다. */
+export function isMessage(text: string | null | undefined, key: MessageKey): boolean {
+  return typeof text === "string" && LANGS.some((lang) => MESSAGES[lang][key] === text);
 }

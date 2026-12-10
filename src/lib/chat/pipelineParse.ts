@@ -56,8 +56,10 @@ function aliasTable(services: readonly PipelineService[]): [RegExp, ChatTargetId
 
 /** 이름 앞이 글의 처음이거나 구분 기호(쉼표·줄바꿈·화살표·마침표·목록 번호)로 끝난다. */
 const CLAUSE_START = /(?:^|[,;，、\n→>·/.!?。])\s*(?:\d+\s*[.)]\s*)?$/;
+/** 영어의 이음말 뒤("…, then Codex writes", "and finally Agy reviews")도 토막의 처음으로 본다. */
+const CLAUSE_START_EN = /(?:^|[\s,;.])(?:and\s+)?(?:then|next|finally|after\s+that)[,\s]+$/i;
 /** 이름 바로 뒤의 조사나 기호. 조사 뒤에는 공백이나 글의 끝이 온다. */
-const NAME_FOLLOW = /^(?:\s*[:：\-–—=→>]|(?:에게는|한테는|에게|한테|으로는|로는|으로|이는|은|는|이|가|도|로)(?=\s|$))/;
+const NAME_FOLLOW = /^(?:\s*[:：\-–—=→>]|(?:에게는|한테는|에게|한테|으로는|로는|으로|이는|은|는|이|가|도|로)(?=\s|$)|\s+(?:will|should)\s)/i;
 
 function targetOf(word: string, aliases: readonly [RegExp, ChatTargetId][]): ChatTargetId | null {
   for (const [re, target] of aliases) if (new RegExp(`^(?:${re.source})$`, "i").test(word)) return target;
@@ -69,6 +71,7 @@ function stripLeading(text: string): string {
   return text
     .replace(/^\s*(?:에게는|한테는|에게|한테|으로는|로는|으로|이는|은|는|이|가|도|로)(?=\s|$)/, "")
     .replace(/^[\s:：\-–—=>→,.]+/, "")
+    .replace(/^(?:will|should)\s+/i, "")
     .trim();
 }
 
@@ -80,6 +83,8 @@ function cleanRole(text: string): string {
   role = role.replace(/\s*(?:으로|로)?\s*(?:파이프라인|단계)(?:을|를)?\s*(?:구축|구성|진행).*$/, "");
   role = role.replace(/\s*(?:을|를)\s*(?:하고|하며|맡고|맡아|맡기고|맡겨|맡긴다|맡김|시키고|시켜|시킨다|한\s*뒤|한\s*다음|한\s*후)\s*$/, "");
   role = role.replace(/\s*(?:하고|하며|한\s*뒤|한\s*다음|한\s*후|그\s*다음|그리고|다음에|다음)\s*$/, "");
+  // 영어의 이음말("…, then", "and finally", 끝의 "and").
+  role = role.replace(/[\s,;]+(?:and\s+)?(?:then|next|finally|after\s+that)\s*$/i, "").replace(/[\s,;]+and\s*$/i, "");
   role = role.replace(/^[\s,.:;·\-–—=>→]+|[\s,.:;·\-–—=>→]+$/g, "");
   return role;
 }
@@ -95,7 +100,8 @@ export function parsePipelineText(input: string, services: readonly PipelineServ
     const end = m.index + m[0].length;
     // 할 일 안에 나온 모델 이름("코덱스는 Claude 문서 조사")은 단계가 아니다.
     // 토막의 첫머리에 있거나, 바로 뒤에 조사·기호(는/가/한테/: /- …)가 붙은 이름만 단계로 본다.
-    if (!CLAUSE_START.test(text.slice(0, m.index)) && !NAME_FOLLOW.test(text.slice(end))) continue;
+    const before = text.slice(0, m.index);
+    if (!CLAUSE_START.test(before) && !CLAUSE_START_EN.test(before) && !NAME_FOLLOW.test(text.slice(end))) continue;
     marks.push({ index: m.index, end, target });
   }
   if (!marks.length) return { steps: [], lead: text.trim() };
