@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronsRight, Plus, Search, Trash2, Users, X } from "lucide-react";
+import { Check, ChevronsRight, Flag, Plus, Search, Trash2, Users, X } from "lucide-react";
 import type { ChatConversationSummary } from "@/lib/chat/types";
 import { ICON_BUTTON, TargetLogo, relativeTime, useTargetNames } from "./agentVisual";
 
@@ -228,6 +228,12 @@ export function ConversationList({
                 <span className={`min-w-0 flex-1 truncate text-[13px] ${active ? "font-semibold" : "font-medium"}`} style={{ color: active ? "var(--chat-accent)" : "var(--chat-text)" }}>{title}</span>
                 {conversation.running && (
                   <span title="답하는 중" aria-label="답하는 중" className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full bg-current motion-safe:animate-pulse" style={{ color: "var(--chat-ok)" }} />
+                )}
+                {/* 결론이 난 자동 회의: 진행 표시 자리에 결론 표시를 둔다(다시 돌면 진행 표시로 바뀐다). */}
+                {conversation.concluded && !conversation.running && (
+                  <span role="img" title="결론 남" aria-label="결론 남" data-concluded className="inline-flex shrink-0" style={{ color: "var(--chat-accent)" }}>
+                    <Flag aria-hidden="true" className="h-3 w-3" />
+                  </span>
                 )}
                 <span className={`shrink-0 text-[10px] tabular-nums ${active ? "" : TIME_YIELD}`} style={{ color: "var(--chat-text-muted)" }}>{relativeTime(conversation.updatedAt, now)}</span>
               </button>

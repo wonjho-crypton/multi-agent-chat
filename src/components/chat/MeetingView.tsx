@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type RefObject } from "react";
-import { Check, ChevronRight, Flag, Folder, Loader2, Play, Repeat, SendHorizontal, User, X } from "lucide-react";
+import { Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Flag, Folder, Loader2, Play, Repeat, SendHorizontal, User, X } from "lucide-react";
 import {
   CHAT_LIMITS,
   isServiceId,
@@ -14,6 +14,7 @@ import {
   type MeetingState,
 } from "@/lib/chat/types";
 import {
+  isAutoMeeting,
   isMeetingReady,
   isOpenMeeting,
   isPipelineMeeting,
@@ -24,6 +25,7 @@ import {
   pipelineStatusText,
   SPEAK_TOGGLE_IN_PANEL_SEATS,
   shortWorkDir,
+  type AutoMeetingResult,
   type MeetingCost,
   type MeetingCostLimit,
   type MeetingCostTarget,
@@ -604,6 +606,60 @@ export function MeetingTranscript({
   );
 }
 
+/**
+ * 회의실 본문. 보통은 발언록 그대로다. 자동 회의가 결론을 내고 끝났으면(result) 결과부터 보인다:
+ * 한 줄(목표 · 걸린 바퀴 수 · 아는 만큼의 비용·토큰 · 발언록 펼치기 단추)과 결론, 발언록은 접어 둔다.
+ * 펼치면 결론 아래에 발언록(결론 발언은 위에 이미 있으므로 뺀다)이 나온다. 글을 보내 다시 돌면 발언록으로 돌아간다.
+ */
+export function MeetingBody({
+  items,
+  result,
+  cost,
+  targetInfo,
+  now,
+  pipeline = false,
+}: {
+  items: MeetingTranscriptItem[];
+  /** 끝난 자동 회의의 결과(autoMeetingResult). 없으면 발언록만 그린다. */
+  result: AutoMeetingResult | null;
+  cost: MeetingCost | null;
+  targetInfo: Partial<Record<ChatTargetId, ChatTargetInfo>>;
+  now: number;
+  pipeline?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!result) return <MeetingTranscript items={items} targetInfo={targetInfo} now={now} pipeline={pipeline} />;
+  const headline = cost ? meetingCostHeadline(cost) : null;
+  const tokens = cost ? formatTokens(sumKnown(cost.inputTokens, cost.outputTokens)) : null;
+  const figures = [`${result.rounds}바퀴`, headline?.usd ?? null, tokens ? `${tokens} tok` : null].filter(Boolean).join(" · ");
+  const label = open ? "발언록 접기" : "발언록 펼치기";
+  return (
+    <>
+      <section aria-label="회의 결과" data-meeting-result className="flex min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <p className="min-w-0 flex-1 break-words text-[11px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-secondary)" }}>
+            <span className="font-semibold" style={{ color: "var(--chat-text)" }}>목표</span> {result.goal}
+            <span className="whitespace-nowrap tabular-nums" style={{ color: "var(--chat-text-muted)" }}> · {figures}</span>
+          </p>
+          <button
+            type="button"
+            onClick={() => setOpen((current) => !current)}
+            aria-expanded={open}
+            aria-label="발언록"
+            title={label}
+            className={ICON_BUTTON}
+            style={{ color: open ? "var(--chat-accent)" : "var(--chat-text-secondary)", background: open ? "var(--chat-accent-soft)" : undefined }}
+          >
+            {open ? <ChevronsDownUp size={16} aria-hidden="true" /> : <ChevronsUpDown size={16} aria-hidden="true" />}
+          </button>
+        </div>
+        <RunPanel run={result.run} target={targetInfo[result.run.target]} now={now} />
+      </section>
+      {open && <MeetingTranscript items={items.filter((item) => !(item.type === "run" && item.run.id === result.run.id))} targetInfo={targetInfo} now={now} pipeline={pipeline} />}
+    </>
+  );
+}
+
 /** 자리 한 칸의 안쪽 묶음(버튼이든 아니든 같은 모양): 토큰(또는 "쉼") · 로고 · 이름을 아래로 맞춰 쌓는다. */
 const SEAT_CELL = "flex w-full min-w-0 flex-col items-center justify-end gap-1 rounded-md py-1 sm:px-1";
 
@@ -708,13 +764,15 @@ export function MeetingBar({
   const state = meeting.state;
   const pipeline = isPipelineMeeting(meeting);
   const open = isOpenMeeting(meeting);
+  // 자동 회의는 바퀴를 간사가 정한다 — 더 돌릴 바퀴 수를 고르지 않고 열린 회의와 같은 버튼을 쓴다.
+  const auto = isAutoMeeting(meeting);
   const locked = busy !== null || sending;
   const hasText = text.trim().length > 0;
   const uploading = attachments.some((item) => item.status === "uploading");
   const hasFiles = attachments.some((item) => item.status === "ready" && item.attachment);
   // 주제(과제)는 글이 있어야 한다. 그 뒤에는 자료만 보내도 된다.
   const canRemark = (hasText || (hasFiles && !ready)) && !locked && !uploading;
-  const remark = () => { if (canRemark) onRemark(open ? undefined : state === "done" ? (pipeline ? 1 : extra) : undefined); };
+  const remark = () => { if (canRemark) onRemark(open ? undefined : state === "done" ? (pipeline || auto ? 1 : extra) : undefined); };
   // 결론은 계약상 끝남·내 차례·멈춤에서 맡길 수 있다. 단계 진행에는 없다(마지막 단계의 결과가 결론이다).
   const canConclude = !pipeline && (state === "done" || state === "waiting" || state === "stopped");
   // 입력칸에 적는 것: 주제를 받기 전에는 주제(과제), 그 뒤에는 내 발언(지시). 열린 회의는 채팅처럼 "글".
@@ -826,7 +884,13 @@ export function MeetingBar({
                     <Repeat size={18} aria-hidden="true" />
                   </InputIconButton>
                 )}
-                {state === "done" && !pipeline && !open && (
+                {state === "done" && auto && !open && (
+                  // 결론이 난 자동 회의: 참석자가 한 바퀴 더 돌고 간사가 결론을 다시 쓴다.
+                  <InputIconButton label="한 번 더" className={tuck} onClick={() => onAction({ action: "more", rounds: 1 })} disabled={locked}>
+                    <Repeat size={18} aria-hidden="true" />
+                  </InputIconButton>
+                )}
+                {state === "done" && !pipeline && !open && !auto && (
                   <>
                     {/* 바퀴를 정해 둔 옛 회의: 더 돌릴 바퀴 수는 넓은 화면에서만 고른다(좁은 화면은 한 바퀴). */}
                     <span className="hidden items-center sm:inline-flex">
@@ -840,7 +904,7 @@ export function MeetingBar({
                 {showConclude && (
                   <InputIconButton
                     ref={concludeButtonRef}
-                    label={open ? "정리" : "결론 정리"}
+                    label={open || auto ? "정리" : "결론 정리"}
                     className={tuck}
                     onClick={() => setConcludeOpen((current) => !current)}
                     disabled={locked}

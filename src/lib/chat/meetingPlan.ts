@@ -3,6 +3,7 @@ import {
   type ChatCarryInfo,
   type ChatMeeting,
   type ChatRunMeta,
+  type MeetingAuto,
   type MeetingFacilitator,
   type MeetingMode,
   type MeetingPart,
@@ -24,6 +25,7 @@ import {
  *
  * 발언 방식: 차례마다 "차례로"(위와 같다) 또는 "동시에"(그 차례에 말할 자리가 한꺼번에 답한다 — settleSteps 가 여러 발언을 돌려준다).
  * 방식은 그 차례의 첫 발언을 시작할 때 굳힌다(roundPlan) — 도중에 바꿔도 지금 차례는 그대로 끝난다.
+ * 자동 회의(auto.on): 모델 간사가 먼저 열고(open), 바퀴마다 정리하면서 다음을 정한다(계속·결론). 결정은 답 끝의 json 덩어리로 받는다.
  */
 
 export const FACILITATOR_SEAT_ID = "f";
@@ -73,6 +75,8 @@ export interface StoredMeeting {
   pendings?: { runId: string; step: MeetingStep }[];
   /** 동시 차례에서 이번에 실패하거나 끊긴 자리. 차례의 답이 모두 끝나면 이것으로 멈춘다(그때 지운다). */
   failed?: { seatId: string; name: string; text: string; interrupted: boolean }[];
+  /** 자동 회의. 없으면 보통 회의(옛 계획도 그렇다). */
+  auto?: MeetingAuto;
 }
 
 export function seatOf(plan: Pick<StoredMeeting, "seats" | "facilitator">, seatId: string): MeetingSeat | null {
@@ -92,22 +96,35 @@ export function settle(input: StoredMeeting): { plan: StoredMeeting; step: Meeti
     }
     delete plan.conclude;
   }
+  // 자동 회의: 간사가 모델일 때만 돈다. 상한(auto.maxRounds)은 바퀴 수를 누가 늘려 놓아도 넘지 않는다.
+  const auto = plan.auto?.on && plan.facilitator.type === "seat" && plan.mode !== "pipeline" ? plan.auto : null;
   for (;;) {
     if (plan.cursor.round > plan.rounds) return { plan: { ...plan, state: "done" }, step: null };
-    // 앉은 순서에서 아직 차례가 지나지 않은 첫 자리. 쉬는 자리는 지나간 것으로 적고 넘어간다.
+    // 자동 회의는 간사가 먼저 연다 — 쟁점과 첫 바퀴의 방식을 정하기 전에는(auto.next 없음) 참석자가 말하지 않는다.
+    if (auto && !auto.next) return { plan, step: { seatId: FACILITATOR_SEAT_ID, part: "open", round: plan.cursor.round } };
     const passed = passedSeatIds(plan);
     let next: MeetingSeat | undefined;
-    for (const seat of plan.seats) {
-      if (passed.includes(seat.id)) continue;
-      if (!seat.off) {
-        next = seat;
-        break;
+    // 동시 차례는 시작할 때 굳힌 자리(roundPlan.order)만 말한다 — 실패해 다시 도는 자리도 그 안에서 고른다.
+    const frozen = plan.roundPlan?.round === plan.cursor.round && plan.roundPlan.mode === "parallel" ? plan.roundPlan.order : null;
+    if (frozen) {
+      next = frozen.flatMap((id) => plan.seats.find((s) => s.id === id) ?? []).find((s) => !s.off && !passed.includes(s.id));
+    } else if (auto?.next?.speakers?.length) {
+      // 간사가 고른 자리만, 고른 순서로.
+      next = roundSeats(plan).find((s) => !passed.includes(s.id));
+    } else {
+      // 앉은 순서에서 아직 차례가 지나지 않은 첫 자리. 쉬는 자리는 지나간 것으로 적고 넘어간다.
+      for (const seat of plan.seats) {
+        if (passed.includes(seat.id)) continue;
+        if (!seat.off) {
+          next = seat;
+          break;
+        }
+        passed.push(seat.id);
       }
-      passed.push(seat.id);
     }
     setPassed(plan, plan.cursor.round, passed);
     if (next) return { plan, step: { seatId: next.id, part: "speak", round: plan.cursor.round } };
-    const last = plan.cursor.round >= plan.rounds;
+    const last = plan.cursor.round >= (auto ? Math.min(plan.rounds, auto.maxRounds) : plan.rounds);
     if (plan.facilitator.type === "seat") {
       return { plan, step: { seatId: FACILITATOR_SEAT_ID, part: last ? "conclude" : "facilitate", round: plan.cursor.round } };
     }
@@ -161,18 +178,27 @@ export function afterStep(input: StoredMeeting, step: MeetingStep): StoredMeetin
     const passed = passedSeatIds(plan);
     if (!passed.includes(step.seatId)) passed.push(step.seatId);
     setPassed(plan, plan.cursor.round, passed);
-  } else setPassed(plan, plan.cursor.round + 1, []);
+  } else if (step.part !== "open") setPassed(plan, plan.cursor.round + 1, []);
   return plan;
 }
 
-/** 이번 바퀴에 말할 자리(켜진 자리)와 말할 순서. */
-export function roundSeats(plan: Pick<StoredMeeting, "seats">): MeetingSeat[] {
-  return plan.seats.filter((s) => !s.off);
+/**
+ * 이번 바퀴에 말할 자리(켜진 자리)와 말할 순서. 보통은 켜진 자리 전부를 앉은 순서로.
+ * 자동 회의에서 간사가 자리를 골랐으면 그 자리만 그 순서로 — 고른 자리가 모두 쉬는 중이면 켜진 자리 전부다(고른 자리의 차례가 이미 지나갔다면 더 부르지 않는다).
+ */
+export function roundSeats(plan: Pick<StoredMeeting, "seats" | "cursor" | "passed" | "auto">): MeetingSeat[] {
+  const on = plan.seats.filter((s) => !s.off);
+  const picked = plan.auto?.on ? plan.auto.next?.speakers : undefined;
+  if (!picked?.length) return on;
+  const chosen = picked.flatMap((id) => on.find((s) => s.id === id) ?? []);
+  if (chosen.length) return chosen;
+  const passed = passedSeatIds(plan);
+  return picked.some((id) => passed.includes(id)) ? [] : on;
 }
 
 /**
  * 다음에 시작할 발언들. 차례로 도는 바퀴는 하나, 동시에 도는 바퀴는 아직 차례가 지나지 않은 켜진 자리 전부(자리 순서).
- * 바퀴의 첫 발언을 정할 때 그 바퀴의 방식과 순서를 굳힌다(roundPlan). 동시 차례는 그때 켜진 자리가 함께 답한다 —
+ * 바퀴의 첫 발언을 정할 때 그 바퀴의 방식과 순서를 굳힌다(roundPlan) — 자동 회의는 간사가 정한 방식, 아니면 plan.speak. 동시 차례는 그때 켜진 자리가 함께 답한다 —
  * 그때 쉬던 자리는 이번 바퀴를 지나간 것으로 적는다(도중에 켜도 다음 차례부터 말한다). 단계 진행은 늘 하나씩이다.
  */
 export function settleSteps(input: StoredMeeting): { plan: StoredMeeting; steps: MeetingStep[] } {
@@ -182,7 +208,7 @@ export function settleSteps(input: StoredMeeting): { plan: StoredMeeting; steps:
   if (!step) return { plan, steps: [] };
   if (step.part !== "speak" || plan.mode === "pipeline") return { plan, steps: [step] };
   if (plan.roundPlan?.round !== step.round) {
-    const mode: MeetingSpeak = plan.speak === "parallel" ? "parallel" : "sequential";
+    const mode: MeetingSpeak = (plan.auto?.on ? plan.auto.next?.mode : plan.speak) === "parallel" ? "parallel" : "sequential";
     const passed = passedSeatIds(plan);
     plan = { ...plan, roundPlan: { round: step.round, mode, order: roundSeats(plan).filter((s) => !passed.includes(s.id)).map((s) => s.id) } };
     if (mode === "parallel") {
@@ -194,13 +220,10 @@ export function settleSteps(input: StoredMeeting): { plan: StoredMeeting; steps:
   const round = plan.roundPlan!;
   if (round.mode !== "parallel") return { plan, steps: [step] };
   const passed = passedSeatIds(plan);
-  // 굳힌 순서에 없는 자리는 그 뒤에, 지금 앉은 순서로.
-  const slotOf = (id: string) => {
-    const at = round.order.indexOf(id);
-    return at >= 0 ? at : round.order.length + plan.seats.findIndex((s) => s.id === id);
-  };
-  const steps = roundSeats(plan)
-    .filter((s) => !passed.includes(s.id))
+  const slotOf = (id: string) => round.order.indexOf(id);
+  const steps = round.order
+    .flatMap((id) => plan.seats.find((s) => s.id === id) ?? [])
+    .filter((s) => !s.off && !passed.includes(s.id))
     .map((s): MeetingStep => ({ seatId: s.id, part: "speak", round: step.round, parallel: true, slot: slotOf(s.id) }))
     .sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0));
   return { plan, steps };
@@ -225,6 +248,154 @@ export function orderParallel<T extends { meta?: ChatRunMeta }>(runs: readonly T
     at.forEach((index, i) => { out[index] = sorted[i]; });
   }
   return out;
+}
+
+// ── 자동 회의: 간사의 결정 ────────────────────────────────────────────
+
+/** 간사 요청문에 넣는 표식. 간사가 답 끝에 결정 덩어리를 붙여야 하는 발언에만 들어간다. */
+export const DECISION_MARK = "[간사 결정]";
+
+/** 간사가 답 끝에 붙인 덩어리를 읽은 값(이름은 간사가 쓴 그대로). */
+export interface FacilitatorDecision {
+  next: "continue" | "conclude";
+  mode: MeetingSpeak;
+  /** 말할 참석자 이름. 비면 켜진 자리 전부. */
+  speakers: string[];
+  issue: string;
+}
+
+function readDecision(source: string): FacilitatorDecision | null {
+  let value: unknown;
+  try { value = JSON.parse(source); } catch { return null; }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.next !== "continue" && raw.next !== "conclude") return null;
+  return {
+    next: raw.next,
+    mode: raw.mode === "parallel" ? "parallel" : "sequential",
+    speakers: Array.isArray(raw.speakers) ? raw.speakers.filter((name): name is string => typeof name === "string").map((name) => name.trim()).filter(Boolean) : [],
+    issue: typeof raw.issue === "string" ? raw.issue.replace(/\s+/g, " ").trim() : "",
+  };
+}
+
+/**
+ * 간사 답에서 결정 덩어리를 찾는다. 코드 블록(```json … ```) 가운데 마지막 것, 없으면 글 안의 마지막 {"next": …} 한 덩어리.
+ * body 는 덩어리를 뺀 글이다. 읽지 못하면 decision 은 null — 쓰다 만 코드 블록(스트리밍 중)은 body 에서만 뺀다.
+ */
+export function parseFacilitatorDecision(text: string): { decision: FacilitatorDecision | null; body: string } {
+  const cut = (start: number, end: number) => `${text.slice(0, start).trimEnd()}\n\n${text.slice(end).trimStart()}`.trim();
+  const fences = [...text.matchAll(/```[a-zA-Z]*\s*([\s\S]*?)```/g)];
+  for (let i = fences.length - 1; i >= 0; i -= 1) {
+    const decision = readDecision(fences[i][1].trim());
+    if (decision) return { decision, body: cut(fences[i].index, fences[i].index + fences[i][0].length) };
+  }
+  const bare = [...text.matchAll(/\{[^{}]*"next"[^{}]*\}/g)];
+  for (let i = bare.length - 1; i >= 0; i -= 1) {
+    const decision = readDecision(bare[i][0]);
+    if (decision) return { decision, body: cut(bare[i].index, bare[i].index + bare[i][0].length) };
+  }
+  // 닫히지 않은 마지막 코드 블록(쓰는 중)은 화면에 보이지 않게 뺀다.
+  const open = text.lastIndexOf("```");
+  const closed = (text.match(/```/g)?.length ?? 0) % 2 === 0;
+  return { decision: null, body: !closed && open >= 0 ? text.slice(0, open).trimEnd() : text.trim() };
+}
+
+/** 적용한 결정. speakers 는 자리 id(말할 순서) — 없으면 켜진 자리 전부. */
+export interface AppliedDecision {
+  next: "continue" | "conclude";
+  mode: MeetingSpeak;
+  speakers?: string[];
+  issue?: string;
+  /** 덩어리를 읽지 못해 "계속 · 차례로 · 켜진 자리 전부"로 본 것. */
+  unread: boolean;
+  /** 간사가 적었지만 뺀 이름(없는 자리·쉬는 자리). */
+  ignored: string[];
+  /** 여는 말에서 결론을 골라 계속으로 바꾼 것. */
+  forced: boolean;
+}
+
+const ISSUE_CHARS = 200;
+
+/**
+ * 읽은 결정을 지금 자리에 맞춘다. 없는 자리 이름·쉬는 자리는 빼고, 남는 자리가 없으면 켜진 자리 전부(speakers 없음).
+ * 읽지 못했으면(decision null) 계속 · 차례로 · 켜진 자리 전부이고, 간사 답 전체가 쟁점 설명이다.
+ * opening: 여는 말은 결론을 고를 수 없다(아직 발언이 없다) — 계속으로 본다.
+ */
+export function resolveDecision(seats: readonly MeetingSeat[], decision: FacilitatorDecision | null, body: string, opening = false): AppliedDecision {
+  if (!decision) {
+    const issue = body.replace(/\s+/g, " ").trim().slice(0, ISSUE_CHARS);
+    return { next: "continue", mode: "sequential", ...(issue ? { issue } : {}), unread: true, ignored: [], forced: false };
+  }
+  const ids: string[] = [];
+  const ignored: string[] = [];
+  for (const name of decision.speakers) {
+    const seat = seats.find((s) => s.name === name) ?? seats.find((s) => s.id === name);
+    if (!seat || seat.off) ignored.push(name);
+    else if (!ids.includes(seat.id)) ids.push(seat.id);
+  }
+  const forced = opening && decision.next === "conclude";
+  return {
+    next: forced ? "continue" : decision.next,
+    mode: decision.mode,
+    ...(ids.length ? { speakers: ids } : {}),
+    ...(decision.issue ? { issue: decision.issue.slice(0, ISSUE_CHARS) } : {}),
+    unread: false,
+    ignored,
+    forced,
+  };
+}
+
+const SPEAK_LABEL: Record<MeetingSpeak, string> = { parallel: "동시에", sequential: "차례로" };
+
+/** 결정 한 줄: "다음: 동시에 · 기획, 개발 · 쟁점 첫 달 비용 상한", "다음: 결론". 화면과 발언록이 덩어리 대신 이 줄을 쓴다. */
+export function decisionLine(decision: FacilitatorDecision | null): string {
+  if (!decision) return `다음: ${SPEAK_LABEL.sequential} · 전원 (결정을 읽지 못해 차례로 이어 갑니다)`;
+  if (decision.next === "conclude") return "다음: 결론";
+  return [`다음: ${SPEAK_LABEL[decision.mode]}`, decision.speakers.length ? decision.speakers.join(", ") : "전원", decision.issue ? `쟁점 ${decision.issue}` : null].filter(Boolean).join(" · ");
+}
+
+/** 자동 회의의 간사 발언(열기·정리)이 끝난 뒤의 상태와, 그 발언에 남길 기록(읽지 못함·뺀 이름 등). fresh: 그 발언을 쓰는 동안 새 글이 오지 않았다. */
+export function afterFacilitatorStep(input: StoredMeeting, step: MeetingStep, text: string, fresh = true): { plan: StoredMeeting; applied: AppliedDecision; redo: boolean; record: string | null } {
+  const plan: StoredMeeting = { ...input, cursor: { ...input.cursor } };
+  delete plan.pending;
+  const parsed = parseFacilitatorDecision(text);
+  const applied = resolveDecision(plan.seats, parsed.decision, parsed.body, step.part === "open");
+  const notes: string[] = [];
+  if (applied.unread) notes.push("결정을 읽지 못해 차례로, 켜진 자리 전부로 이어 갑니다.");
+  if (applied.forced) notes.push("여는 말에서는 결론을 낼 수 없어 계속으로 봅니다.");
+  if (applied.ignored.length) notes.push(`없거나 쉬는 자리는 뺐습니다: ${applied.ignored.join(", ")}`);
+  const record = notes.length ? notes.join(" ") : null;
+  if (!plan.auto) return { plan: afterStep(input, step), applied, redo: false, record };
+  if (applied.next === "conclude") {
+    // 결정을 쓰는 동안 새 글이 왔으면 그 글을 보고 다시 정한다.
+    if (!fresh) return { plan, applied, redo: true, record: "결정하는 동안 새 글이 와서 다시 정합니다." };
+    return { plan: { ...plan, conclude: FACILITATOR_SEAT_ID }, applied, redo: false, record };
+  }
+  plan.auto = { ...plan.auto, next: { mode: applied.mode, ...(applied.speakers ? { speakers: applied.speakers } : {}), ...(applied.issue ? { issue: applied.issue } : {}) } };
+  if (step.part !== "open") setPassed(plan, plan.cursor.round + 1, []);
+  return { plan, applied, redo: false, record };
+}
+
+/**
+ * 자동 회의가 도는 중에 결론 발언이 끝난 뒤의 상태. 회의가 끝나고(done) 자동 진행이 꺼진다 — 바퀴 수는 실제로 돈 만큼으로 줄인다
+ * (그 뒤 글을 보내면 한 바퀴 더 돌고 간사가 결론을 다시 쓴다). 결론을 쓰는 동안 새 글이 왔으면(fresh false) 결론을 다시 쓴다.
+ */
+export function afterAutoConclude(input: StoredMeeting, step: MeetingStep, fresh = true): { plan: StoredMeeting; redo: boolean } {
+  const plan: StoredMeeting = { ...input, cursor: { ...input.cursor } };
+  delete plan.pending;
+  if (!plan.auto) return { plan: afterStep(input, step), redo: false };
+  if (!fresh) return { plan: { ...plan, conclude: step.seatId }, redo: true };
+  delete plan.conclude;
+  // 이번 바퀴에 말한 자리가 있으면 이 바퀴까지, 없으면(바퀴가 시작되기 전에 맡긴 결론) 앞 바퀴까지 돈 것이다.
+  const spoke = plan.roundPlan?.round === plan.cursor.round ? passedSeatIds(plan).some((id) => plan.roundPlan!.order.includes(id)) : false;
+  const rounds = spoke ? plan.cursor.round : plan.cursor.round - 1;
+  plan.rounds = Math.max(1, rounds);
+  setPassed(plan, plan.rounds + 1, []);
+  const { next: _next, ...auto } = plan.auto;
+  void _next;
+  plan.auto = { ...auto, on: false, ended: { rounds: Math.max(0, rounds) } };
+  delete plan.roundPlan;
+  return { plan: { ...plan, state: "done" }, redo: false };
 }
 
 export function publicMeeting(plan: StoredMeeting): ChatMeeting {
@@ -255,6 +426,7 @@ export function publicMeeting(plan: StoredMeeting): ChatMeeting {
     }
   }
   if (plan.speak === "parallel" && plan.mode !== "pipeline") out.speak = "parallel";
+  if (plan.auto && plan.mode !== "pipeline") out.auto = plan.auto;
   if (plan.note) out.note = plan.note;
   return out;
 }
@@ -288,6 +460,7 @@ function seatLine(seat: MeetingSeat): string {
 
 function entryLabel(entry: TranscriptEntry): string {
   if (entry.kind === "user") return "(사용자)";
+  if (entry.part === "open") return `(여는 말 · 간사 ${entry.name})`;
   if (entry.part === "facilitate") return `(${entry.round}바퀴 정리 · 간사 ${entry.name})`;
   if (entry.part === "conclude") return `(결론 · ${entry.name})`;
   return `(${entry.round}바퀴 · ${entry.name})`;
@@ -323,8 +496,39 @@ export function fitTranscript(entries: TranscriptEntry[], currentRound: number, 
   return { text, mode: "truncated", dropped };
 }
 
+/** 자동 회의에서 간사가 답 끝에 붙일 결정의 형식과 예시. 가짜 CLI 와 시험도 이 표식(DECISION_MARK)으로 간사 요청문을 알아본다. */
+function decisionFormat(seats: readonly MeetingSeat[], opening: boolean): string {
+  const on = seats.filter((s) => !s.off).map((s) => `"${s.name}"`);
+  const example = JSON.stringify({ next: "continue", mode: "parallel", speakers: seats.filter((s) => !s.off).slice(0, 2).map((s) => s.name), issue: "이번 바퀴에서 다룰 쟁점 한 줄" });
+  return [
+    `${DECISION_MARK} 답의 맨 끝에 아래 형식의 결정을 한 번만 붙이십시오. 코드 블록 그대로 쓰고, 그 뒤에는 아무것도 쓰지 않습니다.`,
+    "```json",
+    example,
+    "```",
+    opening
+      ? '- next: 여는 말에서는 "continue" 만 씁니다.'
+      : '- next: "continue"(한 바퀴 더) 또는 "conclude"(결론으로 — 결론은 바로 이어지는 다음 요청에서 따로 씁니다. 여기서는 쓰지 않습니다).',
+    '- mode: "parallel"(참석자가 동시에 답한다. 서로의 이번 답을 보지 못한다 — 각자 조사하거나 첫 의견을 낼 때) 또는 "sequential"(차례로, 앞 발언을 읽고 말한다 — 반박하고 좁혀 갈 때).',
+    `- speakers: 이번 바퀴에 말할 참석자 이름을 말할 순서대로. 전부 말하게 하려면 빈 배열([]). 쓸 수 있는 이름: ${on.join(", ")}`,
+    "- issue: 이번 바퀴에서 다룰 쟁점 한 줄.",
+  ].join("\n");
+}
+
+function autoInstruction(part: "open" | "facilitate", round: number, auto: MeetingAuto, seats: readonly MeetingSeat[]): string {
+  const lead = "이 회의는 자동 진행입니다. 당신이 목표와 회의 규칙에 따라 끝까지 이끌고, 회의를 연 사람은 결과만 봅니다. 당신의 의견은 넣지 마십시오.";
+  if (part === "open") {
+    return [lead, "아직 발언이 없습니다. 주제와 목표를 보고 첫 바퀴에서 다룰 쟁점과 진행 방식을 정해 참석자에게 알리십시오.", decisionFormat(seats, true)].join("\n");
+  }
+  return [
+    lead,
+    `${round}바퀴 발언에서 의견이 모인 점과 갈린 점을 정리하십시오. 그다음 목표에 답할 만큼 논의가 됐는지 판단하십시오 — 됐거나 더 돌아도 새로 나올 것이 없으면 결론으로, 아니면 다음 바퀴의 쟁점과 방식을 정하십시오.`,
+    `지금까지 ${round}바퀴를 돌았고 최대 ${auto.maxRounds}바퀴입니다.`,
+    decisionFormat(seats, false),
+  ].join("\n");
+}
+
 function instruction(part: MeetingPart, round: number, rounds: number, hasEarlierSpeech: boolean): string {
-  if (part === "facilitate") {
+  if (part === "facilitate" || part === "open") {
     return `당신은 이 회의의 간사입니다. ${round}바퀴 발언에서 의견이 모인 점과 갈린 점을 정리하고, 다음 바퀴에서 다룰 쟁점을 한두 개 제시하십시오. 당신의 의견은 넣지 마십시오.`;
   }
   if (part === "conclude") {
@@ -338,7 +542,7 @@ function instruction(part: MeetingPart, round: number, rounds: number, hasEarlie
 }
 
 export function buildMeetingPrompt(input: {
-  plan: Pick<StoredMeeting, "topic" | "seats" | "facilitator" | "rounds" | "open">;
+  plan: Pick<StoredMeeting, "topic" | "seats" | "facilitator" | "rounds" | "open"> & Pick<Partial<StoredMeeting>, "auto">;
   seat: MeetingSeat;
   step: MeetingStep;
   /** 주제 뒤의 발언록(사용자 발언 포함), 시간 순. */
@@ -359,10 +563,17 @@ export function buildMeetingPrompt(input: {
   const isFacilitator = step.seatId === FACILITATOR_SEAT_ID;
   const limit = step.part === "conclude" ? MEETING_PROMPT_LIMITS.concludeChars : MEETING_PROMPT_LIMITS.speechChars;
   const hasEarlierSpeech = input.transcript.some((e) => e.kind === "speech");
+  // 자동 회의가 도는 동안에만 규칙·상한을 요청문에 넣는다. 끝난 뒤(사용자 글로 한 바퀴 더)에는 목표만 남긴다.
+  const auto = plan.auto ?? null;
+  const running = auto?.on ? auto : null;
+  const cap = running ? Math.min(plan.rounds, running.maxRounds) : plan.rounds;
+  const progress = plan.open
+    ? `진행: ${step.round}번째 차례 (정해 둔 바퀴 수 없음 — 사용자가 글을 보낼 때마다 한 번씩 답합니다)`
+    : `${facilitator}\n진행: 전체 ${cap}바퀴 중 ${step.round}바퀴째${running ? " (자동 진행 — 간사가 바퀴마다 계속할지 정합니다. 더 일찍 끝날 수 있습니다)" : ""}`;
   const blocks = [
     "[회의]\n여러 참석자가 한 주제를 놓고 차례로 발언하는 회의입니다. 아래 발언록은 다른 참석자들이 실제로 한 말입니다.",
-    `주제: ${plan.topic}${input.topicExtra ? `\n${input.topicExtra}` : ""}`,
-    `참석자:\n${plan.seats.map(seatLine).join("\n")}\n${plan.open ? `진행: ${step.round}번째 차례 (정해 둔 바퀴 수 없음 — 사용자가 글을 보낼 때마다 한 번씩 답합니다)` : `${facilitator}\n진행: 전체 ${plan.rounds}바퀴 중 ${step.round}바퀴째`}`,
+    [`주제: ${plan.topic}${input.topicExtra ? `\n${input.topicExtra}` : ""}`, auto ? `목표: ${auto.goal}` : null, running?.rules ? `회의 규칙:\n${running.rules}` : null].filter(Boolean).join("\n"),
+    `참석자:\n${plan.seats.map(seatLine).join("\n")}\n${progress}`,
   ];
   if (fitted.text) blocks.push(`[지금까지의 발언]\n${fitted.text}`);
   if (input.materials) blocks.push(input.materials);
@@ -370,7 +581,11 @@ export function buildMeetingPrompt(input: {
     [
       "[당신의 차례]",
       isFacilitator ? `당신은 간사 "${seat.name}"입니다.` : `당신은 참석자 "${seat.name}"입니다.${seat.role ? ` 맡은 역할: ${seat.role}` : ""}`,
-      instruction(step.part, step.round, plan.open ? Number.POSITIVE_INFINITY : plan.rounds, hasEarlierSpeech),
+      running && isFacilitator && (step.part === "open" || step.part === "facilitate")
+        ? autoInstruction(step.part, step.round, running, plan.seats)
+        : instruction(step.part, step.round, plan.open ? Number.POSITIVE_INFINITY : cap, hasEarlierSpeech),
+      auto && step.part === "conclude" ? "첫 줄에 목표에 답하는 결론을 한 문장으로 쓰십시오." : null,
+      running && step.part === "speak" && running.next?.issue ? `이번 바퀴의 쟁점: ${running.next.issue}` : null,
       step.part === "speak" && step.parallel ? "다른 참석자도 지금 같은 글에 동시에 답하고 있습니다. 서로의 이번 답은 보지 못합니다." : null,
       "(사용자)로 표시된 글은 회의를 연 사람의 지시입니다. 그대로 따르십시오.",
       `발언 내용만 ${limit}자 안팎으로 쓰십시오. 인사, 자기소개, "발언하겠습니다" 같은 말은 쓰지 않습니다.`,

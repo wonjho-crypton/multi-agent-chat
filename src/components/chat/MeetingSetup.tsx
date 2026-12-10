@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, ListOrdered, Loader2, Minus, Plus, Users, Workflow, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Bot, ChevronDown, ListOrdered, Loader2, Minus, Plus, Users, Workflow, X } from "lucide-react";
 import {
   CHAT_LIMITS,
   MEETING_LIMITS,
@@ -81,7 +81,7 @@ const PILL_CLASS =
 const STEP_CLASS =
   "inline-flex min-h-11 min-w-11 items-center justify-center transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:min-h-8 sm:min-w-8";
 
-/** − 값 + 로 고르는 작은 숫자 칸. 바퀴를 정해 둔 옛 회의의 "더 돌릴 바퀴"가 쓴다(준비 화면과 열린 회의에는 없다). */
+/** − 값 + 로 고르는 작은 숫자 칸. 바퀴를 정해 둔 옛 회의의 "더 돌릴 바퀴"와 자동 회의 준비의 "최대 바퀴"가 쓴다. */
 export function RoundStepper({
   value,
   min,
@@ -270,9 +270,12 @@ function loadSetup(
   };
 }
 
-const MODE_OPTIONS: readonly { mode: MeetingMode; label: string }[] = [
-  { mode: "meeting", label: "회의" },
-  { mode: "pipeline", label: "단계 진행" },
+/** 방식 고르기의 칸. "자동 회의"는 회의(mode: "meeting")에 간사 모델과 자동 진행을 더한 것이다. */
+type ModeChoice = "meeting" | "auto" | "pipeline";
+const MODE_OPTIONS: readonly { choice: ModeChoice; label: string }[] = [
+  { choice: "meeting", label: "회의" },
+  { choice: "auto", label: "자동 회의" },
+  { choice: "pipeline", label: "단계 진행" },
 ];
 
 // 단계 줄. 폭은 화면이 아니라 이 목록의 실제 폭으로 본다(768px 화면도 옆 목록이 열려 있으면 좁다):
@@ -286,6 +289,8 @@ const NOTE_COLOR = { error: "var(--chat-warn)", info: "var(--chat-text-secondary
  * 회의 준비. 맨 위에서 방식(회의 / 단계 진행)을 고른다.
  * 회의: 참석자(같은 대상을 여러 자리에 둘 수 있다)만 정하고 방을 연다. 바퀴 수·간사는 없다 —
  *   rounds·facilitator 를 보내지 않으면 서버가 열린 회의(meeting.open)로 만든다.
+ * 자동 회의: 회의에 간사 모델·목표(필수)·규칙(선택)·최대 바퀴(1~12, 기본 5)를 더한다 — 방에 들어가 주제를 보내면
+ *   간사가 열고, 바퀴마다 계속할지 정하고, 결론을 쓴다(facilitator: 모델 자리 + auto 를 보낸다). 목표·규칙은 기억하지 않는다(회의마다 다르다).
  * 단계 진행: 단계(순서대로 한 번 돈다)와 단계마다 맡을 일을 정하고 방을 연다. 글로 적어 단계 줄로 나눌 수 있다.
  * 주제(과제)는 여기서 받지 않는다 — 방에 들어가 채팅하듯 첫 글로 보낸다.
  * 대상 목록이 온 뒤에만 그린다(첫 값을 그 목록으로 정한다).
@@ -324,6 +329,18 @@ export function MeetingSetup({
   // 시작을 눌렀는데 맡을 일이 빈 단계가 있었다 — 그때부터 빈 칸 아래에 알린다.
   const [roleCheck, setRoleCheck] = useState(false);
   const roleRefs = useRef(new Map<string, HTMLInputElement>());
+  // 자동 회의: 간사 모델 · 목표 · 규칙 · 최대 바퀴. 간사의 처음 값은 쓸 수 있는 첫 대상(보통 대화에서 기억한 모델·강도).
+  const [auto, setAuto] = useState(false);
+  const [facilitator, setFacilitator] = useState<SeatModel>(() => {
+    const first = targets.find((target) => target.available) ?? targets[0];
+    return { target: first.id, ...sanitizePreference(first, prefs[first.id]) };
+  });
+  const [goal, setGoal] = useState("");
+  const [rules, setRules] = useState("");
+  const [maxRounds, setMaxRounds] = useState<number>(MEETING_LIMITS.autoDefaultRounds);
+  // 시작을 눌렀는데 목표가 비어 있었다 — 그때부터 칸 아래에 알린다.
+  const [goalCheck, setGoalCheck] = useState(false);
+  const goalRef = useRef<HTMLInputElement>(null);
 
   // 손댄 설정만 기억한다 — 열어 보기만 한 기본값을 저장하면, 다음부터 보통 대화에서 고른 모델이 참석자로 들어오지 않는다.
   // part: 손댄 쪽(회의 설정 / 단계 목록). 방식만 바꾼 것이면 비운다.
@@ -348,7 +365,16 @@ export function MeetingSetup({
   const stepsFull = steps.length >= MEETING_LIMITS.maxSeats;
   const stepsReady = steps.length >= MEETING_LIMITS.minSeats && steps.length <= MEETING_LIMITS.maxSeats && steps.every((step) => infoOf(step.target)?.available);
   // 단계 진행은 맡을 일이 비어 있어도 버튼을 잠그지 않는다 — 누르면 빈 칸으로 데려간다.
-  const canStart = (pipeline ? stepsReady : seatsReady) && !starting;
+  const autoOn = auto && !pipeline;
+  const goalMissing = goalCheck && !goal.trim();
+  // 자동 회의는 목표가 비어 있어도 버튼을 잠그지 않는다 — 누르면 목표 칸으로 데려간다. 간사 모델은 쓸 수 있어야 한다.
+  const canStart = (pipeline ? stepsReady : seatsReady && (!autoOn || infoOf(facilitator.target)?.available === true)) && !starting;
+  const choice: ModeChoice = pipeline ? "pipeline" : autoOn ? "auto" : "meeting";
+  const choose = (next: ModeChoice) => {
+    const nextMode: MeetingMode = next === "pipeline" ? "pipeline" : "meeting";
+    setAuto(next === "auto");
+    setSetup((current) => (current.mode === nextMode ? current : { ...current, mode: nextMode }));
+  };
   const unavailable = targets.filter((target) => !target.available);
 
   const patchSeat = (key: string, patch: Partial<MeetingSeatInput>) =>
@@ -411,26 +437,42 @@ export function MeetingSetup({
       onStart({ mode: "pipeline", seats: steps.map((step) => toMeetingSeatInput(infoOf(step.target), step)) }, lead || undefined);
       return;
     }
+    if (autoOn && !goal.trim()) {
+      setGoalCheck(true);
+      goalRef.current?.focus();
+      return;
+    }
     // 고치지 않고 시작해도 "마지막으로 쓴 설정"이다.
     setMeeting((current) => current);
+    const seatInputs = seats.map((seat) => toMeetingSeatInput(infoOf(seat.target), seat));
+    if (autoOn) {
+      // 자동 회의: 간사는 모델 자리, 바퀴 수는 최대 바퀴(서버가 auto.maxRounds 로 정한다).
+      const rulesText = rules.trim();
+      onStart({
+        seats: seatInputs,
+        facilitator: { type: "seat", seat: toMeetingSeatInput(infoOf(facilitator.target), facilitator) },
+        auto: { goal: goal.trim(), ...(rulesText ? { rules: rulesText } : {}), maxRounds },
+      });
+      return;
+    }
     // rounds·facilitator 키를 넣지 않는다 — 둘 다 없어야 열린 회의가 된다.
-    onStart({ seats: seats.map((seat) => toMeetingSeatInput(infoOf(seat.target), seat)) });
+    onStart({ seats: seatInputs });
   };
 
   return (
-    <section className="mx-auto flex w-full min-w-0 max-w-[720px] flex-col gap-4" aria-label={pipeline ? "단계 진행 준비" : "회의 준비"} style={{ color: "var(--chat-text)" }}>
+    <section className="mx-auto flex w-full min-w-0 max-w-[720px] flex-col gap-4" aria-label={pipeline ? "단계 진행 준비" : autoOn ? "자동 회의 준비" : "회의 준비"} style={{ color: "var(--chat-text)" }}>
       <div className="flex min-w-0 flex-col gap-2">
         <h2 className={LABEL_CLASS} style={{ color: "var(--chat-text-secondary)" }}>방식</h2>
         <div role="radiogroup" aria-label="방식" className="flex min-w-0 flex-wrap items-center gap-1">
           {MODE_OPTIONS.map((option) => {
-            const on = mode === option.mode;
+            const on = choice === option.choice;
             return (
               <button
-                key={option.mode}
+                key={option.choice}
                 type="button"
                 role="radio"
                 aria-checked={on}
-                onClick={() => setSetup((current) => (current.mode === option.mode ? current : { ...current, mode: option.mode }))}
+                onClick={() => choose(option.choice)}
                 className={PILL_CLASS}
                 style={{
                   borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)",
@@ -629,6 +671,57 @@ export function MeetingSetup({
         </>
       )}
 
+      {autoOn && (
+        <div className="flex min-w-0 flex-col gap-2" role="group" aria-label="자동 진행">
+          {/* 최대 바퀴는 제목 줄 오른쪽에 둔다 — 숫자 칸 하나를 위한 줄을 만들지 않는다(375px 에서도 한 줄). */}
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className={`${LABEL_CLASS} flex min-w-0 flex-1 items-center gap-1`} style={{ color: "var(--chat-text-secondary)" }}>
+              <Bot size={12} aria-hidden="true" />
+              자동 진행
+            </h2>
+            <span className={`${LABEL_CLASS} shrink-0`} style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">최대 바퀴</span>
+            <RoundStepper value={maxRounds} min={1} max={MEETING_LIMITS.autoMaxRounds} onChange={setMaxRounds} label="최대 바퀴" />
+          </div>
+          <input
+            ref={goalRef}
+            value={goal}
+            onChange={(event) => setGoal(event.target.value)}
+            maxLength={MEETING_LIMITS.maxGoalChars}
+            placeholder="목표 — 예: 출시 여부와 시기를 정한다"
+            aria-label="목표"
+            aria-required="true"
+            aria-invalid={goalMissing || undefined}
+            aria-describedby={goalMissing ? "mmc-auto-goal-error" : undefined}
+            className={FIELD_CLASS}
+            style={{ color: "var(--chat-text)", ...(goalMissing ? { borderColor: NOTE_COLOR.error } : {}) }}
+          />
+          {goalMissing && <p id="mmc-auto-goal-error" className="text-[11px] leading-4" style={{ color: NOTE_COLOR.error }}>목표를 적어 주세요</p>}
+          <textarea
+            value={rules}
+            rows={2}
+            onChange={(event) => setRules(event.target.value)}
+            maxLength={MEETING_LIMITS.maxRulesChars}
+            placeholder="규칙(선택) — 예: 숫자로 말한다. 반대 의견을 하나 이상 낸다"
+            aria-label="규칙"
+            className={STEP_TEXT_CLASS}
+            style={{ color: "var(--chat-text)", caretColor: "var(--chat-accent)" }}
+          />
+          {/* relative: 간사 모델 목록이 이 줄 폭 안에 놓인다. */}
+          <div className="relative flex min-w-0 items-center gap-2">
+            <span className={`${LABEL_CLASS} shrink-0`} style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">간사</span>
+            <SeatModelPicker
+              targets={targets}
+              value={facilitator}
+              onChange={setFacilitator}
+              prefs={prefs}
+              onOpenModels={onOpenModels}
+              label="간사"
+              className="flex-1 sm:max-w-48 sm:flex-none sm:basis-48"
+            />
+          </div>
+        </div>
+      )}
+
       {!pipeline && (
       <div className="flex min-w-0 flex-col gap-2">
         <h2 className={`${LABEL_CLASS} flex items-center gap-1`} style={{ color: "var(--chat-text-secondary)" }}>
@@ -729,7 +822,7 @@ export function MeetingSetup({
           className="inline-flex min-h-11 items-center gap-1 rounded-md px-4 text-xs font-semibold transition-[filter,opacity] duration-150 hover:brightness-110 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:min-h-9"
           style={{ background: "var(--chat-accent)", color: "var(--chat-bg)" }}
         >
-          {starting ? <Loader2 size={14} aria-hidden="true" className="motion-safe:animate-spin" /> : pipeline ? <Workflow size={14} aria-hidden="true" /> : <Users size={14} aria-hidden="true" />}
+          {starting ? <Loader2 size={14} aria-hidden="true" className="motion-safe:animate-spin" /> : pipeline ? <Workflow size={14} aria-hidden="true" /> : autoOn ? <Bot size={14} aria-hidden="true" /> : <Users size={14} aria-hidden="true" />}
           {starting ? "여는 중" : "회의실 열기"}
         </button>
       </div>

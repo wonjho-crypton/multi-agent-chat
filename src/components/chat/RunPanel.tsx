@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Check, Copy, Link2, Sparkles } from "lucide-react";
 import { renderMarkdown } from "./Markdown";
 import { StopGlyph } from "./ComposerParts";
-import { usageCostLabel } from "@/lib/chat/clientState";
+import { facilitatorDecisionView, usageCostLabel } from "@/lib/chat/clientState";
 import { isServiceId, type ChatRun, type ChatTargetInfo } from "@/lib/chat/types";
 import {
   AGENT_STATE_COLOR,
@@ -57,7 +57,10 @@ export function RunPanel({
   const synthesis = run.kind === "synthesis";
   const conclusion = meta?.part === "conclude";
   const stepLabel = step ? `${step}단계` : null;
-  const partLabel = conclusion ? "결론" : meta?.part === "facilitate" ? "간사 · 정리" : stepLabel;
+  const partLabel = conclusion ? "결론" : meta?.part === "open" ? "간사 · 여는 말" : meta?.part === "facilitate" ? "간사 · 정리" : stepLabel;
+  // 자동 회의의 간사 발언(meta.auto)은 기계가 읽는 결정 덩어리를 빼고 보이며, 끝나면 본문 아래에 "다음: 동시에 · 쟁점 …" 한 줄을 붙인다.
+  const decision = facilitatorDecisionView(run);
+  const bodyText = decision ? decision.text : run.text;
   const noun = stepLabel ? "결과" : meta ? "발언" : "답";
   const accented = synthesis || conclusion;
   const stateLabel = meta && state === "writing" ? (stepLabel ? "작성 중" : "발언 중") : AGENT_STATE_LABEL[state];
@@ -92,7 +95,7 @@ export function RunPanel({
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(run.text);
+      await navigator.clipboard.writeText(bodyText);
       setCopied(true);
     } catch { /* 복사 권한 없음 */ }
   };
@@ -140,7 +143,7 @@ export function RunPanel({
             <span className="min-w-0 break-words text-[10px] [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-secondary)" }}>{extraStatusText(run)}</span>
           )}
         </div>
-        {(tokenText || carry.mode !== "none" || run.text || running) && (
+        {(tokenText || carry.mode !== "none" || bodyText || running) && (
           <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-x-1.5">
             {tokenText && (
               <span className="break-words text-[10px] tabular-nums" style={{ color: "var(--chat-text-muted)" }} title={tokenTitle}>{tokenText}</span>
@@ -151,7 +154,7 @@ export function RunPanel({
                 앞 대화 {carry.turns}건
               </span>
             )}
-            {run.text && !running && (
+            {bodyText && !running && (
               <button type="button" onClick={() => void copy()} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={copied ? "복사됨" : `${name} ${noun} 복사`} title={copied ? "복사됨" : `${noun} 복사`}>
                 {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
               </button>
@@ -183,11 +186,14 @@ export function RunPanel({
           앞부분만 전한 자료: {run.delivery.truncated.join(", ")}
         </p>
       ) : null}
-      {run.text ? (
-        <div className={BODY_CLASS} style={{ color: "var(--chat-text)" }}>{renderMarkdown(run.text)}</div>
+      {bodyText ? (
+        <div className={BODY_CLASS} style={{ color: "var(--chat-text)" }}>{renderMarkdown(bodyText)}</div>
       ) : running ? (
         <p className="text-sm leading-5" style={{ color: "var(--chat-text-muted)" }}>{stepLabel ? "작업 중…" : meta ? "발언 작성 중…" : "응답 작성 중…"}</p>
       ) : null}
+      {decision?.next && (
+        <p data-decision className="mt-1 break-words text-[11px] font-semibold leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-secondary)" }}>{decision.next}</p>
+      )}
       {run.steps.length > 0 && (
         <details className="mt-1 min-w-0 text-[11px]" style={{ color: "var(--chat-text-secondary)" }}>
           <summary className="inline-flex min-h-11 cursor-pointer items-center rounded transition-colors duration-150 hover:text-[var(--chat-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] sm:min-h-6">

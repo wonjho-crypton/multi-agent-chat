@@ -301,7 +301,10 @@ export function rowToTurn(row: Row): ChatTurn {
 export function rowToConversation(row: Row, joined: Participants = { ids: [], labels: {} }): ChatConversationSummary {
   const kind: ChatConversationKind = row.kind === "meeting" ? "meeting" : "chat";
   // 회의는 발언과 발언 사이에 실행 중인 것이 없는 순간이 있다 — 진행 상태면 계속 "진행 중"으로 본다.
-  const meetingRunning = kind === "meeting" && parseJson<StoredMeeting | null>(row.plan_json, null)?.state === "running";
+  const meeting = kind === "meeting" ? parseJson<StoredMeeting | null>(row.plan_json, null) : null;
+  const meetingRunning = meeting?.state === "running";
+  // 자동 회의가 결론을 내고 끝난 상태(목록에서 알아보게).
+  const concluded = meeting?.state === "done" && meeting.auto !== undefined && !meeting.auto.on;
   return {
     id: String(row.id),
     kind,
@@ -312,6 +315,7 @@ export function rowToConversation(row: Row, joined: Participants = { ids: [], la
     running: Number(row.running ?? 0) > 0 || meetingRunning,
     participants: joined.ids,
     ...(Object.keys(joined.labels).length ? { participantLabels: joined.labels } : {}),
+    ...(concluded ? { concluded: true } : {}),
   };
 }
 

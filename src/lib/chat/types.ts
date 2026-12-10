@@ -276,6 +276,8 @@ export interface ChatConversationSummary {
   participants: ChatTargetId[];
   /** participants 가운데 서비스의 이름(그때 기록에 남긴 글). 서비스를 지운 뒤에도 이 이름으로 보인다. */
   participantLabels?: Record<string, string>;
+  /** 자동 회의가 결론을 내고 끝났다(목록에서 알아보게). 그 뒤 글을 보내 다시 도는 동안에는 running 이 함께 온다. */
+  concluded?: boolean;
 }
 
 export interface ChatTurn {
@@ -326,11 +328,35 @@ export interface MeetingSeatInput {
 export type MeetingFacilitator = { type: "none" } | { type: "user" } | { type: "seat"; seat: MeetingSeat };
 export type MeetingFacilitatorInput = { type: "none" } | { type: "user" } | { type: "seat"; seat: MeetingSeatInput };
 
-/** speak: 참석자 발언 / facilitate: 간사의 바퀴 정리 / conclude: 결론. */
-export type MeetingPart = "speak" | "facilitate" | "conclude";
+/** speak: 참석자 발언 / facilitate: 간사의 바퀴 정리 / conclude: 결론 / open: 자동 회의에서 간사가 회의를 여는 말(쟁점과 첫 바퀴의 방식). */
+export type MeetingPart = "speak" | "facilitate" | "conclude" | "open";
 
 /** 한 차례(바퀴)의 발언 방식. sequential: 앉은 순서대로 앞 발언을 읽고 말한다 / parallel: 켜진 자리가 한꺼번에 답한다(서로의 이번 답은 못 본다). */
 export type MeetingSpeak = "parallel" | "sequential";
+
+/** 자동 회의: 모델 간사가 목표와 규칙에 따라 바퀴마다 다음을 정하고(계속·결론) 끝까지 이끈다. */
+export interface MeetingAuto {
+  /** 이 회의가 내야 할 결론(한두 줄). */
+  goal: string;
+  /** 회의 규칙(자유 글). */
+  rules?: string;
+  /** 참석자 바퀴의 상한(1 ~ MEETING_LIMITS.autoMaxRounds). 닿으면 간사가 결론을 쓴다. 서버가 지킨다. */
+  maxRounds: number;
+  /** 자동 진행 중인지. 결론이 나면 false — 그 뒤에 보낸 글은 한 바퀴 돌고 간사가 결론을 다시 쓴다. */
+  on: boolean;
+  /** 결론이 났을 때: 참석자가 돈 바퀴 수. */
+  ended?: { rounds: number };
+  /** 간사가 정한 이번(다음) 바퀴. speakers 는 자리 id(말할 순서), 없으면 켜진 자리 전부. */
+  next?: { mode: MeetingSpeak; speakers?: string[]; issue?: string };
+}
+
+/** 회의를 만들 때의 자동 회의 설정. 간사가 모델 자리(facilitator.type "seat")일 때만 받는다. */
+export interface MeetingAutoInput {
+  goal: string;
+  rules?: string;
+  /** 없으면 MEETING_LIMITS.autoDefaultRounds. */
+  maxRounds?: number;
+}
 
 /**
  * running: 진행 중(발언 중이거나 다음 발언을 곧 시작) / waiting: 사용자(간사)를 기다림 /
@@ -375,6 +401,8 @@ export interface ChatMeeting {
   speaking?: string[];
   spoken?: string[];
   failed?: string[];
+  /** 자동 회의일 때만. */
+  auto?: MeetingAuto;
   /** stopped·error 의 사유 등 화면에 그대로 보여 줄 한 줄. */
   note?: string;
 }
@@ -390,6 +418,8 @@ export interface ChatRunMeta {
   parallel?: boolean;
   /** 동시 차례에서 이 발언이 놓이는 자리 순서(0부터). 발언록은 끝난 순서가 아니라 이 순서로 적는다. */
   slot?: number;
+  /** 자동 회의에서 간사가 답 끝에 결정 덩어리를 붙이는 발언(열기·정리). 화면은 덩어리 대신 한 줄("다음: …")을 보인다. */
+  auto?: boolean;
 }
 
 export const MEETING_LIMITS = {
@@ -398,6 +428,11 @@ export const MEETING_LIMITS = {
   maxRounds: 10,
   maxNameChars: 20,
   maxRoleChars: 300,
+  /** 자동 회의: 참석자 바퀴 상한의 범위와 기본값, 목표·규칙 글자 수. */
+  autoMaxRounds: 12,
+  autoDefaultRounds: 5,
+  maxGoalChars: 300,
+  maxRulesChars: 2000,
 } as const;
 
 export interface CreateMeetingRequest {
@@ -413,6 +448,11 @@ export interface CreateMeetingRequest {
   facilitator?: MeetingFacilitatorInput;
   /** 1 ~ MEETING_LIMITS.maxRounds. facilitator 와 함께 비우면 열린 회의(ChatMeeting.open)다. */
   rounds?: number;
+  /**
+   * 자동 회의. facilitator 가 모델 자리일 때만 된다(아니면 400). rounds 는 무시한다 — auto.maxRounds 가 상한이다.
+   * 주제(첫 글)를 받으면 간사가 먼저 열고, 바퀴마다 간사가 다음(계속·결론)을 정해 결론까지 혼자 돈다.
+   */
+  auto?: MeetingAutoInput;
   /** 처음 차례의 발언 방식. 없으면 sequential. pipeline 은 무시한다. */
   speak?: MeetingSpeak;
   clientRequestId: string;
@@ -448,7 +488,7 @@ export interface CreateMeetingResponse {
  *   실패해 멈춘(error) 자리를 바꾸고 resume 하면 그 차례를 새 설정으로 다시 한다. 지난 발언의 도구·모델 표시는 그대로다.
  *   대상이 바뀌면 자동으로 붙은 자리 이름("Codex", "Codex 2")만 새 대상 이름으로 바뀐다(겹치면 번호). 직접 적은 이름·역할은 그대로다.
  * speak: 발언 방식을 바꾼다(parallel 동시에 / sequential 차례로). 어느 상태에서나 되고, 다음에 시작하는 차례부터 적용한다 — 지금 도는 차례는 그대로 끝난다.
- *   단계 진행(pipeline)은 400. remark 에 speak 를 함께 실으면 그 글로 시작하는 차례가 그 방식으로 돈다(보낼 때 화면에 보이던 방식).
+ *   단계 진행(pipeline)은 400. 자동 회의가 도는 중에는 간사가 바퀴마다 방식을 정하므로 409(more 도 409). remark 에 speak 를 함께 실으면 그 글로 시작하는 차례가 그 방식으로 돈다(보낼 때 화면에 보이던 방식).
  * 동시 차례: 시작할 때 켜진 자리가 한꺼번에 답한다(그때 쉬던 자리는 그 차례를 건너뛴다). stop 은 도는 답을 모두 멈춘다.
  *   일부 자리만 실패하면 나머지는 끝까지 가고 차례가 끝난 뒤 error 로 멈춘다 — resume 은 실패하거나 멈춘 자리만 다시 돌린다.
  */

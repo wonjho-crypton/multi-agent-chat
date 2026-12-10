@@ -31,7 +31,24 @@ import {
   type Row,
   type RunRow,
 } from "./db.ts";
-import { afterStep, buildMeetingPrompt, buildPipelinePrompt, orderParallel, passedSeatIds, publicMeeting, seatOf, settleSteps, type MeetingStep, type StoredMeeting, type TranscriptEntry } from "./meetingPlan.ts";
+import {
+  FACILITATOR_SEAT_ID,
+  afterAutoConclude,
+  afterFacilitatorStep,
+  afterStep,
+  buildMeetingPrompt,
+  buildPipelinePrompt,
+  decisionLine,
+  orderParallel,
+  parseFacilitatorDecision,
+  passedSeatIds,
+  publicMeeting,
+  seatOf,
+  settleSteps,
+  type MeetingStep,
+  type StoredMeeting,
+  type TranscriptEntry,
+} from "./meetingPlan.ts";
 import { agyModels, claudeModels, codexModels, runAgyModelsCommand, type ModelList } from "./models.ts";
 import {
   catchUp,
@@ -631,7 +648,13 @@ async function launch(runId: string): Promise<void> {
           if (r.id === runId || r.status !== "done" || !r.meta || !r.text.trim()) continue;
           // 동시 차례: 같은 차례의 다른 답은 보지 못한다(실패 뒤 다시 도는 자리도 같다).
           if (mine.parallel && r.meta.parallel && r.meta.part === "speak" && r.meta.round === mine.round) continue;
-          transcript.push({ kind: "speech", name: r.meta.seatName, round: r.meta.round, part: r.meta.part, text: r.text, seatId: r.meta.seatId });
+          // 자동 회의의 간사 발언: 결정 덩어리 대신 읽을 수 있는 한 줄을 적는다.
+          let text = r.text;
+          if (r.meta.auto) {
+            const parsed = parseFacilitatorDecision(r.text);
+            text = [parsed.body, `(${decisionLine(parsed.decision)})`].filter(Boolean).join("\n");
+          }
+          transcript.push({ kind: "speech", name: r.meta.seatName, round: r.meta.round, part: r.meta.part, text, seatId: r.meta.seatId });
         }
       }
       const built = (meeting.plan.mode === "pipeline" ? buildPipelinePrompt : buildMeetingPrompt)({
@@ -734,10 +757,31 @@ export function writeMeeting(db: ReturnType<typeof chatDb>, conversationId: stri
   return eventId;
 }
 
+/** 끝난 실행에 진행 기록 한 줄을 더하고 화면에 알린다(트랜잭션 안). 간사의 결정을 읽지 못했을 때처럼, 그 발언을 어떻게 처리했는지 남긴다. */
+function recordOnRun(db: ReturnType<typeof chatDb>, run: RunRow, text: string): void {
+  const steps = [...run.steps, { at: nowIso(), text }].slice(-CHAT_LIMITS.maxSteps);
+  patchRun(db, run.id, { steps });
+  appendEvent(db, run.conversationId, run.id, { type: "run.finished", run: publicRun(getRun(db, run.id)!) });
+}
+
 /**
- * 끝난 발언 하나를 계획에 반영한다. 진행 타이머와 "멈춤"이 같은 길로 쓴다.
+ * 끝난(done, 답 있음) 발언 하나를 계획에 반영한다(트랜잭션 안). 진행 타이머와 "멈춤"이 같은 길로 쓴다.
+ * 자동 회의의 간사 발언은 결정을 읽어 다음을 정하고, 그 밖의 발언은 차례를 넘긴다.
  */
-export function applyFinishedStep(plan: StoredMeeting, step: MeetingStep): StoredMeeting {
+export function applyFinishedStep(db: ReturnType<typeof chatDb>, conversationId: string, plan: StoredMeeting, step: MeetingStep, run: RunRow): StoredMeeting {
+  // 그 발언을 쓰는 동안 새 글이 왔는지는 발언이 붙은 질문으로 안다(시작할 때의 마지막 질문).
+  const turns = listTurns(db, conversationId);
+  const fresh = turns[turns.length - 1]?.id === run.turnId;
+  if (plan.auto?.on && step.seatId === FACILITATOR_SEAT_ID && (step.part === "open" || step.part === "facilitate")) {
+    const result = afterFacilitatorStep(plan, step, run.text, fresh);
+    if (result.record) recordOnRun(db, run, result.record);
+    return result.plan;
+  }
+  if (plan.auto?.on && step.part === "conclude") {
+    const result = afterAutoConclude(plan, step, fresh);
+    if (result.redo) recordOnRun(db, run, "결론을 쓰는 동안 새 글이 와서 결론을 다시 씁니다.");
+    return result.plan;
+  }
   return afterStep(plan, step);
 }
 
@@ -796,7 +840,7 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
       const last = getRun(db, plan.pending.runId);
       const step = plan.pending.step;
       if (last?.status === "done" && last.text.trim()) {
-        plan = applyFinishedStep(plan, step);
+        plan = applyFinishedStep(db, conversationId, plan, step, last);
         dirty = true;
       } else if (gone(last)) {
         plan = afterStep(plan, step);
@@ -822,7 +866,7 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
           continue;
         }
         const run = getRun(db, pending.runId);
-        if (run?.status === "done" && run.text.trim()) plan = applyFinishedStep(plan, pending.step);
+        if (run?.status === "done" && run.text.trim()) plan = applyFinishedStep(db, conversationId, plan, pending.step, run);
         else if (gone(run)) plan = afterStep(plan, pending.step);
         else failed.push({ seatId: pending.step.seatId, name: run?.meta?.seatName ?? "발언", text: run?.errorText || "답을 받지 못했습니다.", interrupted: run?.status === "interrupted" });
         dirty = true;
@@ -886,6 +930,7 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
         round: step.round,
         part: step.part,
         ...(step.parallel ? { parallel: true, slot: step.slot ?? 0 } : {}),
+        ...(plan.auto?.on && step.seatId === FACILITATOR_SEAT_ID && (step.part === "open" || step.part === "facilitate") ? { auto: true } : {}),
       };
       const run = insertRun(db, {
         conversationId,

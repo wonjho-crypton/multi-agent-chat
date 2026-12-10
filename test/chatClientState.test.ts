@@ -8,8 +8,12 @@ import {
   applyRunAccepted,
   applyMeetingResponse,
   applySendResponse,
+  autoMeetingResult,
   defaultMeetingSetup,
+  facilitatorDecisionView,
   hasRunningRun,
+  isAutoMeeting,
+  isAutoRunning,
   isChatLive,
   latestRunBySeat,
   latestRunByTarget,
@@ -1050,4 +1054,80 @@ test("발언 방식 토글: 먼저 그릴 값과 토글이 보일 값. 자리가
   assert.equal(meetingStripSeatCount(base), 3);
   assert.equal(meetingStripSeatCount({ ...base, facilitator: { type: "user" } }), 4);
   assert.equal(meetingStripSeatCount({ ...base, facilitator: { type: "seat", seat: { id: "f", target: "claude", name: "간사" } } }), 4);
+});
+
+/* ---------- 자동 회의 ---------- */
+
+function autoMeetingOf(patch: Partial<ChatMeeting> = {}): ChatMeeting {
+  return meetingOf({
+    facilitator: { type: "seat", seat: { id: "f", target: "claude", name: "간사" } },
+    rounds: 5,
+    auto: { goal: "출시 여부를 정한다", maxRounds: 5, on: true },
+    next: { round: 1, seatId: "f", part: "open" },
+    ...patch,
+  });
+}
+
+test("자동 회의: 머리줄은 지금 바퀴/최대 바퀴와 하는 일을 적고, 결론이 나면 끝남과 돈 바퀴 수를 적는다", () => {
+  assert.equal(isAutoMeeting(autoMeetingOf()), true);
+  assert.equal(isAutoRunning(autoMeetingOf()), true);
+  assert.equal(isAutoMeeting(meetingOf()), false);
+  assert.equal(isAutoMeeting(null), false);
+  assert.equal(meetingStatusText(autoMeetingOf({ state: "ready", topic: "", round: 0, next: undefined })), "주제를 기다리는 중");
+  assert.equal(meetingStatusText(autoMeetingOf()), "자동 진행 · 1/5 바퀴 · 간사 여는 중");
+  assert.equal(meetingStatusText(autoMeetingOf({ round: 2, next: { round: 2, seatId: "s2", part: "speak" } })), "자동 진행 · 2/5 바퀴 · Codex 2 발언 중");
+  assert.equal(meetingStatusText(autoMeetingOf({ round: 2, next: { round: 2, seatId: "f", part: "facilitate" } })), "자동 진행 · 2/5 바퀴 · 간사 정리 중");
+  assert.equal(meetingStatusText(autoMeetingOf({ round: 3, next: { round: 3, seatId: "f", part: "conclude" } })), "자동 진행 · 3/5 바퀴 · 간사 결론 작성 중");
+  assert.equal(meetingStatusText(autoMeetingOf({ next: { round: 1, seatId: "s1", part: "speak" }, speaking: ["s1", "s2"] })), "자동 진행 · 1/5 바퀴 · 2명 답하는 중 · 0/2");
+  assert.equal(meetingStatusText(autoMeetingOf({ state: "stopped", round: 2 })), "자동 진행 · 2/5 바퀴 · 멈춤");
+  assert.equal(meetingStatusText(autoMeetingOf({ state: "error", round: 2 })), "자동 진행 · 2/5 바퀴 · 오류로 멈춤");
+  const ended = autoMeetingOf({ state: "done", round: 2, rounds: 2, next: undefined, auto: { goal: "출시 여부를 정한다", maxRounds: 5, on: false, ended: { rounds: 2 } } });
+  assert.equal(isAutoRunning(ended), false);
+  assert.equal(meetingStatusText(ended), "자동 회의 끝남 · 2바퀴");
+  // 끝난 뒤 글을 보내 다시 돌면 보통 회의처럼 바퀴로 적는다.
+  assert.equal(meetingStatusText({ ...ended, state: "running", round: 3, rounds: 3, next: { round: 3, seatId: "s1", part: "speak" } }), "3/3바퀴 · Codex 발언 중");
+  assert.equal(meetingStatusText({ ...ended, round: 3, rounds: 3 }), "3/3바퀴 · 끝남");
+});
+
+test("자동 회의: 도는 중에는 발언 방식 토글이 간사가 정한 값을 보이고 잠긴다. 끝나면 풀린다", () => {
+  assert.deepEqual(meetingSpeakToggle(autoMeetingOf()), { mode: "sequential", locked: true });
+  assert.deepEqual(meetingSpeakToggle(autoMeetingOf({ speak: "sequential", auto: { goal: "목표", maxRounds: 5, on: true, next: { mode: "parallel" } } })), { mode: "parallel", locked: true });
+  assert.deepEqual(meetingSpeakToggle(autoMeetingOf({ speak: "parallel", auto: { goal: "목표", maxRounds: 5, on: false, ended: { rounds: 1 } } })), { mode: "parallel", locked: false });
+});
+
+test("자동 회의: 간사 발언은 결정 덩어리를 빼고 보이고, 끝난 뒤에만 다음 한 줄을 붙인다", () => {
+  const text = '쟁점을 정리합니다.\n\n```json\n{"next":"continue","mode":"parallel","speakers":["기획"],"issue":"첫 달 비용"}\n```';
+  const done = run("a", { target: "claude", status: "done", text, meta: seatMeta("f", 1, { part: "open", auto: true }) });
+  assert.deepEqual(facilitatorDecisionView(done), { text: "쟁점을 정리합니다.", next: "다음: 동시에 · 기획 · 쟁점 첫 달 비용" });
+  // 쓰는 중: 닫히지 않은 덩어리는 감추고 한 줄은 아직 없다.
+  assert.deepEqual(facilitatorDecisionView({ ...done, status: "running", text: '쟁점을 정리합니다.\n\n```json\n{"next":"cont' }), { text: "쟁점을 정리합니다.", next: null });
+  // 읽지 못한 결정.
+  assert.match(facilitatorDecisionView({ ...done, text: "글만 씁니다." })?.next ?? "", /^다음: 차례로 · 전원 \(결정을 읽지 못해/);
+  assert.equal(facilitatorDecisionView({ ...done, text: '정리.\n```json\n{"next":"conclude"}\n```' })?.next, "다음: 결론");
+  // 간사의 결정 발언이 아니면 손대지 않는다.
+  assert.equal(facilitatorDecisionView(run("b", { target: "codex", status: "done", text, meta: seatMeta("s1", 1) })), null);
+  assert.equal(facilitatorDecisionView(run("c", { target: "codex", status: "done", text })), null);
+});
+
+test("자동 회의: 결론이 나고 끝난 회의만 결과(가장 최근 결론·목표·바퀴 수)를 낸다", () => {
+  const ended = autoMeetingOf({ state: "done", round: 2, rounds: 2, next: undefined, auto: { goal: "출시 여부를 정한다", maxRounds: 5, on: false, ended: { rounds: 2 } } });
+  const runs = [
+    run("a", { target: "claude", status: "done", startedAt: at(1), meta: seatMeta("f", 1, { part: "open", auto: true }) }),
+    run("b", { target: "codex", status: "done", startedAt: at(2), meta: seatMeta("s1", 1) }),
+    run("c", { target: "claude", status: "done", startedAt: at(3), text: "결론: 출시한다", meta: seatMeta("f", 2, { part: "conclude" }) }),
+  ];
+  const state = stateFromSnapshot(meetingSnapshot(0, runs, ended));
+  const result = autoMeetingResult(state);
+  assert.deepEqual([result?.run.id, result?.goal, result?.rounds], ["c", "출시 여부를 정한다", 2]);
+  // 도는 중·멈춘 회의, 자동 회의가 아닌 회의는 결과가 없다(발언록을 그대로 보인다).
+  assert.equal(autoMeetingResult(stateFromSnapshot(meetingSnapshot(0, runs, autoMeetingOf({ round: 2 })))), null);
+  assert.equal(autoMeetingResult(stateFromSnapshot(meetingSnapshot(0, runs, { ...ended, state: "running", round: 3, rounds: 3 }))), null);
+  assert.equal(autoMeetingResult(stateFromSnapshot(meetingSnapshot(0, runs, meetingOf({ state: "done" })))), null);
+  // 끝난 뒤 한 바퀴 더 돌고 다시 쓴 결론이 결과가 된다.
+  const second: ChatTurn = { ...turn, id: "t2", seq: 2, text: "가격도", targets: [] };
+  const again = stateFromSnapshot({
+    ...meetingSnapshot(0, [...runs, run("d", { target: "codex", status: "done", startedAt: at(4), turnId: "t2", meta: seatMeta("s1", 3) }), run("e", { target: "claude", status: "done", startedAt: at(5), turnId: "t2", meta: seatMeta("f", 3, { part: "conclude" }) })], { ...ended, round: 3, rounds: 3 }),
+    turns: [{ ...turn, text: "주제", targets: [] }, second],
+  });
+  assert.deepEqual([autoMeetingResult(again)?.run.id, autoMeetingResult(again)?.rounds], ["e", 3]);
 });

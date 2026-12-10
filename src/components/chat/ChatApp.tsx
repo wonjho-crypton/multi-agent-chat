@@ -9,6 +9,7 @@ import {
   applyMeetingResponse,
   applyRunAccepted,
   applySendResponse,
+  autoMeetingResult,
   hasRunningRun,
   isChatLive,
   isMeetingReady,
@@ -66,7 +67,7 @@ import { AgentStrip } from "./AgentStrip";
 import { Composer, type ComposerAttachment } from "./Composer";
 import { ConversationList } from "./ConversationList";
 import { MeetingSetup, type MeetingStartRequest } from "./MeetingSetup";
-import { MeetingBar, MeetingCostButton, MeetingSeatStrip, MeetingStatusLine, MeetingTranscript, type MeetingControlRequest } from "./MeetingView";
+import { MeetingBar, MeetingBody, MeetingCostButton, MeetingSeatStrip, MeetingStatusLine, type MeetingControlRequest } from "./MeetingView";
 import { TurnView } from "./TurnView";
 import { ICON_BUTTON, TargetNamesProvider, type TargetNames } from "./agentVisual";
 import { Mascot } from "./Mascot";
@@ -495,11 +496,23 @@ export function ChatApp() {
   const meeting = state.conversation?.id === cid ? state.meeting : null;
   // 왼쪽 위 마스코트: 앱 전체에서 실행 중인 답. 이 대화에서 답이 돌거나 회의가 진행 중이면 자주 묻는다.
   const appStatus = useAppStatus(anyRunning || meeting?.state === "running");
+  // 앱에서 돌던 답이 모두 끝나면 목록을 다시 읽는다 — 다른 대화를 보는 동안 끝난 회의의 진행 표시·결론 표시가 목록에 반영된다.
+  // 끝난 직후와, 끝남 표시가 꺼질 때(잠시 뒤) 한 번씩 읽는다: 마지막 발언이 끝난 순간에는 회의 상태가 아직 "진행 중"으로 적혀 있을 수 있다.
+  const allFinished = appStatus.justFinished;
+  const sawFinish = useRef(false);
+  useEffect(() => {
+    if (!allFinished && !sawFinish.current) return;
+    sawFinish.current = allFinished;
+    const timer = setTimeout(() => void refreshList(), 0);
+    return () => clearTimeout(timer);
+  }, [allFinished, refreshList]);
   const listedKind = useMemo(() => conversations.find((item) => item.id === cid)?.kind, [conversations, cid]);
   const isMeeting = !!cid && (!!meeting || state.conversation?.kind === "meeting" || (!state.conversation && listedKind === "meeting"));
   // 단계 진행인지는 회의 상태가 와야 안다(대화 목록에는 방식이 없다).
   const isPipeline = isMeeting && isPipelineMeeting(meeting);
   const transcript = useMemo(() => (isMeeting ? meetingTranscript(state) : []), [isMeeting, state]);
+  // 끝난 자동 회의는 결론을 먼저 보이고 발언록을 접어 둔다.
+  const autoResult = useMemo(() => (isMeeting ? autoMeetingResult(state) : null), [isMeeting, state]);
   const latestBySeat = useMemo(() => (isMeeting ? latestRunBySeat(state) : {}), [isMeeting, state]);
   const usageBySeat = useMemo(() => (isMeeting ? seatUsageTotals(state) : {}), [isMeeting, state]);
   // 이 회의에 든 토큰·비용·구독 한도. 도구 순서는 자리 순서(간사는 맨 뒤).
@@ -1105,7 +1118,7 @@ export function ChatApp() {
               ) : (
                 <p role="status" className="text-xs" style={{ color: "var(--chat-text-secondary)" }}>{targetsError ?? "모델 목록을 불러오는 중…"}</p>
               ))}
-              {isMeeting && <MeetingTranscript items={transcript} targetInfo={targetInfo} now={now} pipeline={isPipeline} />}
+              {isMeeting && <MeetingBody key={autoResult?.run.id ?? "transcript"} items={transcript} result={autoResult} cost={cost} targetInfo={targetInfo} now={now} pipeline={isPipeline} />}
               {!setupOpen && !isMeeting && state.turns.map((turn) => (
                 <TurnView
                   key={turn.id}

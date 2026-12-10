@@ -7,17 +7,24 @@ import type { ChatMeeting, ChatSnapshot, MeetingState } from "../src/lib/chat/ty
 import { mascotState } from "../src/lib/chat/appStatus.ts";
 import { parsePipelineText } from "../src/lib/chat/pipelineParse.ts";
 import {
+  DECISION_MARK,
+  afterAutoConclude,
+  afterFacilitatorStep,
   afterStep,
   autoSeatName,
   buildMeetingPrompt,
   buildPipelinePrompt,
+  decisionLine,
   fitTranscript,
   isAutoSeatName,
   nameSeats,
   orderParallel,
+  parseFacilitatorDecision,
   passedSeatIds,
   publicMeeting,
   reorderSeats,
+  resolveDecision,
+  roundSeats,
   settle,
   settleSteps,
   type MeetingStep,
@@ -255,6 +262,153 @@ describe("회의실 — 동시에 답하기(차례 계산)", () => {
   });
 });
 
+describe("회의실 — 자동 회의(차례 계산)", () => {
+  it("간사 결정 읽기: 코드 블록·맨 글의 덩어리를 읽고, 형식이 틀리면 읽지 못한 것으로 본다", () => {
+    const fenced = parseFacilitatorDecision('쟁점을 정리합니다.\n\n```json\n{"next":"continue","mode":"parallel","speakers":["기획"," 개발 "],"issue":"첫 달  비용 상한"}\n```');
+    assert.deepEqual(fenced.decision, { next: "continue", mode: "parallel", speakers: ["기획", "개발"], issue: "첫 달 비용 상한" });
+    assert.equal(fenced.body, "쟁점을 정리합니다.");
+    // 코드 블록이 여럿이면 결정으로 읽히는 마지막 것. 예시로 든 다른 블록은 글에 남는다.
+    const two = parseFacilitatorDecision('```\n표 예시\n```\n정리.\n```json\n{"next":"conclude"}\n```');
+    assert.deepEqual(two.decision, { next: "conclude", mode: "sequential", speakers: [], issue: "" });
+    assert.equal(two.body, "```\n표 예시\n```\n정리.");
+    // 코드 블록 없이 글 끝에 붙인 덩어리.
+    const bare = parseFacilitatorDecision('정리합니다. {"next":"continue","mode":"sequential","speakers":[],"issue":"중단 기준"}');
+    assert.equal(bare.decision?.issue, "중단 기준");
+    assert.equal(bare.body, "정리합니다.");
+    // 형식 오류: 깨진 JSON, next 없음·모르는 값, 배열.
+    for (const bad of ['```json\n{"next":"continue",}\n```', '```json\n{"mode":"parallel"}\n```', '```json\n{"next":"later"}\n```', '```json\n["continue"]\n```', "결정 없이 글만 씁니다."]) {
+      assert.equal(parseFacilitatorDecision(bad).decision, null, bad);
+    }
+    // 모르는 mode 는 차례로, speakers 가 배열이 아니면 전원.
+    assert.deepEqual(parseFacilitatorDecision('{"next":"continue","mode":"둘 다","speakers":"기획"}').decision, { next: "continue", mode: "sequential", speakers: [], issue: "" });
+    // 쓰는 중인(닫히지 않은) 코드 블록은 글에서만 뺀다.
+    assert.deepEqual(parseFacilitatorDecision('정리 중입니다.\n```json\n{"next":"cont'), { decision: null, body: "정리 중입니다." });
+    assert.equal(decisionLine(fenced.decision), "다음: 동시에 · 기획, 개발 · 쟁점 첫 달 비용 상한");
+    assert.equal(decisionLine(two.decision), "다음: 결론");
+    assert.match(decisionLine(null), /^다음: 차례로 · 전원 \(결정을 읽지 못해/);
+  });
+
+  it("간사 결정 적용: 없는 자리·쉬는 자리는 빼고, 남는 자리가 없으면 전원. 읽지 못하면 계속·차례로·전원", () => {
+    const seats = [seat("s1", "codex", "기획"), { ...seat("s2", "codex", "개발"), off: true }, seat("s3", "claude", "법무")];
+    const pick = (speakers: string[], next: "continue" | "conclude" = "continue") => resolveDecision(seats, { next, mode: "parallel", speakers, issue: "쟁점" }, "글");
+    assert.deepEqual(pick(["법무", "기획", "법무"]), { next: "continue", mode: "parallel", speakers: ["s3", "s1"], issue: "쟁점", unread: false, ignored: [], forced: false });
+    assert.deepEqual(pick(["개발", "없는 사람", "기획"]).speakers, ["s1"]);
+    assert.deepEqual(pick(["개발", "없는 사람", "기획"]).ignored, ["개발", "없는 사람"]);
+    // 남는 자리가 없으면 켜진 자리 전부(speakers 없음).
+    assert.equal("speakers" in pick(["개발", "없는 사람"]), false);
+    assert.equal("speakers" in pick([]), false);
+    // 읽지 못함: 간사 답 전체가 쟁점 설명이다.
+    assert.deepEqual(resolveDecision(seats, null, "비용부터\n따져 봅시다."), { next: "continue", mode: "sequential", issue: "비용부터 따져 봅시다.", unread: true, ignored: [], forced: false });
+    // 여는 말은 결론을 고를 수 없다.
+    assert.equal(resolveDecision(seats, { next: "conclude", mode: "sequential", speakers: [], issue: "" }, "", true).next, "continue");
+    assert.equal(resolveDecision(seats, { next: "conclude", mode: "sequential", speakers: [], issue: "" }, "", true).forced, true);
+    assert.equal(pick([], "conclude").next, "conclude");
+  });
+
+  const say = (next: string, mode = "sequential", speakers: string[] = [], issue = "쟁점") => `정리.\n\`\`\`json\n${JSON.stringify({ next, mode, speakers, issue })}\n\`\`\``;
+  const fac = { type: "seat" as const, seat: seat("f", "claude", "간사") };
+  /** 간사의 답을 순서대로 주며 끝까지 돌린 발언 순서. */
+  const run = (start: StoredMeeting, replies: string[]) => {
+    let p = start;
+    const log: string[] = [];
+    for (let i = 0; i < 40 && p.state === "running"; i += 1) {
+      const { plan: settled, steps } = settleSteps(p);
+      p = settled;
+      if (!steps.length) break;
+      log.push(steps.map((s) => `${s.round}:${s.seatId}:${s.part}${s.parallel ? ":p" : ""}`).join("+"));
+      for (const step of steps) {
+        if (step.seatId === "f" && step.part !== "conclude") p = afterFacilitatorStep(p, step, replies.shift() ?? "글만").plan;
+        else if (step.part === "conclude") p = afterAutoConclude(p, step).plan;
+        else p = afterStep(p, step);
+      }
+    }
+    return { plan: p, log };
+  };
+
+  it("자동 회의: 간사가 열고 → 바퀴 → 계속 → 결론. 말할 자리와 방식은 간사가 정한 대로, 최대 바퀴에서는 묻지 않고 결론", () => {
+    const auto = { goal: "결정", maxRounds: 3, on: true };
+    const first = run(plan({ facilitator: fac, rounds: 3, auto }), [say("continue", "parallel"), say("continue", "sequential", ["Codex 2"]), say("conclude")]);
+    assert.deepEqual(first.log, ["1:f:open", "1:s1:speak:p+1:s2:speak:p", "1:f:facilitate", "2:s2:speak", "2:f:facilitate", "2:f:conclude"]);
+    assert.equal(first.plan.state, "done");
+    assert.deepEqual(first.plan.auto, { goal: "결정", maxRounds: 3, on: false, ended: { rounds: 2 } });
+    // 끝난 뒤에는 실제로 돈 바퀴 수가 계획이 된다 — 글을 보내 한 바퀴 더하면 참석자가 돌고 간사가 결론을 다시 쓴다.
+    assert.equal(first.plan.rounds, 2);
+    assert.deepEqual(first.plan.cursor, { round: 3, index: 0 });
+    assert.deepEqual(walk({ ...first.plan, state: "running", rounds: 3 }), ["3:s1:speak", "3:s2:speak", "3:f:conclude", "done"]);
+    // 간사가 계속만 고르면 최대 바퀴에서 서버가 결론으로 보낸다. 바퀴 수를 누가 늘려 놓아도 상한은 넘지 않는다.
+    const capped = run(plan({ facilitator: fac, rounds: 9, auto: { goal: "결정", maxRounds: 2, on: true } }), [say("continue"), say("continue"), say("continue"), say("continue")]);
+    assert.deepEqual(capped.log, ["1:f:open", "1:s1:speak", "1:s2:speak", "1:f:facilitate", "2:s1:speak", "2:s2:speak", "2:f:conclude"]);
+    assert.deepEqual(capped.plan.auto?.ended, { rounds: 2 });
+    // 간사가 고른 자리는 동시 차례에서도 그 자리만 돈다.
+    const picked = run(plan({ facilitator: fac, rounds: 2, auto: { goal: "결정", maxRounds: 2, on: true }, seats: [seat("s1", "codex", "가"), seat("s2", "codex", "나"), seat("s3", "codex", "다")] }), [say("continue", "parallel", ["다", "가"]), say("conclude")]);
+    assert.deepEqual(picked.log, ["1:f:open", "1:s3:speak:p+1:s1:speak:p", "1:f:facilitate", "1:f:conclude"]);
+    assert.deepEqual(picked.plan.auto?.ended, { rounds: 1 });
+  });
+
+  it("자동 회의: 읽지 못한 결정·여는 말의 결론·뺀 이름은 기록하고 이어 간다. 결정을 쓰는 동안 새 글이 왔으면 다시 정한다", () => {
+    const base = plan({ facilitator: fac, rounds: 3, auto: { goal: "결정", maxRounds: 3, on: true } });
+    const open: MeetingStep = { seatId: "f", part: "open", round: 1 };
+    const unread = afterFacilitatorStep(base, open, "비용부터 봅시다.");
+    assert.deepEqual(unread.plan.auto?.next, { mode: "sequential", issue: "비용부터 봅시다." });
+    assert.match(unread.record ?? "", /결정을 읽지 못해 차례로, 켜진 자리 전부로 이어 갑니다/);
+    assert.deepEqual(unread.plan.cursor, { round: 1, index: 0 });
+    const forced = afterFacilitatorStep(base, open, say("conclude"));
+    assert.equal(forced.plan.conclude, undefined);
+    assert.match(forced.record ?? "", /여는 말에서는 결론을 낼 수 없어/);
+    assert.match(afterFacilitatorStep(base, open, '```json\n{"next":"continue","speakers":["없는 자리","Codex"]}\n```').record ?? "", /없거나 쉬는 자리는 뺐습니다: 없는 자리/);
+    // 정리에서 계속: 다음 바퀴로 넘어간다. 결론: 바퀴는 그대로 두고 간사에게 결론을 맡긴다.
+    const mid: StoredMeeting = { ...base, cursor: { round: 1, index: 2 }, passed: ["s1", "s2"], auto: { ...base.auto!, next: { mode: "sequential" } } };
+    const facilitate: MeetingStep = { seatId: "f", part: "facilitate", round: 1 };
+    const more = afterFacilitatorStep(mid, facilitate, say("continue", "parallel", [], "남은 쟁점"));
+    assert.deepEqual([more.plan.cursor, more.plan.auto?.next], [{ round: 2, index: 0 }, { mode: "parallel", issue: "남은 쟁점" }]);
+    const end = afterFacilitatorStep(mid, facilitate, say("conclude"));
+    assert.deepEqual([end.plan.conclude, end.plan.cursor.round, end.redo], ["f", 1, false]);
+    // 결론을 고르는 동안 새 글이 왔다: 결론으로 가지 않고 같은 정리를 다시 맡긴다.
+    const stale = afterFacilitatorStep(mid, facilitate, say("conclude"), false);
+    assert.deepEqual([stale.plan.conclude, stale.redo, stale.plan.cursor], [undefined, true, { round: 1, index: 2 }]);
+    assert.match(stale.record ?? "", /새 글이 와서 다시 정합니다/);
+    assert.deepEqual(settleSteps(stale.plan).steps, [facilitate]);
+    // 결론을 쓰는 동안 새 글이 왔다: 결론을 다시 쓴다.
+    const conclude: MeetingStep = { seatId: "f", part: "conclude", round: 1 };
+    const again = afterAutoConclude({ ...end.plan, roundPlan: { round: 1, mode: "sequential", order: ["s1", "s2"] } }, conclude, false);
+    assert.deepEqual([again.redo, again.plan.conclude, again.plan.state, again.plan.auto?.on], [true, "f", "running", true]);
+    // 간사가 고른 자리가 그 사이 모두 쉬게 됐으면 켜진 자리 전부가 말한다. 고른 자리의 차례가 이미 지나간 뒤라면 더 부르지 않는다.
+    const picked: StoredMeeting = { ...base, cursor: { round: 2, index: 0 }, auto: { ...base.auto!, next: { mode: "sequential", speakers: ["s2"] } } };
+    assert.deepEqual(roundSeats(picked).map((s) => s.id), ["s2"]);
+    const resting = { ...picked, seats: picked.seats.map((s) => (s.id === "s2" ? { ...s, off: true } : s)) };
+    assert.deepEqual(roundSeats(resting).map((s) => s.id), ["s1"]);
+    assert.deepEqual(roundSeats({ ...resting, passed: ["s2"], cursor: { round: 2, index: 1 } }), []);
+  });
+
+  it("자동 회의 요청문: 목표·규칙·결정 형식이 간사에게 가고, 참석자는 이번 바퀴의 쟁점을 받는다. 옛 계획의 요청문은 그대로다", () => {
+    const p = plan({ facilitator: fac, rounds: 4, auto: { goal: "출시 여부를 정한다", rules: "숫자로 말한다", maxRounds: 4, on: true, next: { mode: "parallel", issue: "첫 달 비용" } } });
+    const open = buildMeetingPrompt({ plan: p, seat: fac.seat, step: { seatId: "f", part: "open", round: 1 }, transcript: [] }).prompt;
+    assert.ok(open.includes(DECISION_MARK));
+    assert.match(open, /목표: 출시 여부를 정한다/);
+    assert.match(open, /회의 규칙:\n숫자로 말한다/);
+    assert.match(open, /여는 말에서는 "continue" 만 씁니다/);
+    assert.match(open, /쓸 수 있는 이름: "Codex", "Codex 2"/);
+    assert.match(open, /```json\n\{"next":"continue","mode":"parallel","speakers":\["Codex","Codex 2"\],"issue":"[^"]+"\}\n```/);
+    const decide = buildMeetingPrompt({ plan: p, seat: fac.seat, step: { seatId: "f", part: "facilitate", round: 2 }, transcript: [] }).prompt;
+    assert.match(decide, /지금까지 2바퀴를 돌았고 최대 4바퀴입니다/);
+    assert.match(decide, /"conclude"\(결론으로/);
+    const speak = buildMeetingPrompt({ plan: p, seat: p.seats[0], step: { seatId: "s1", part: "speak", round: 1, parallel: true }, transcript: [] }).prompt;
+    assert.match(speak, /이번 바퀴의 쟁점: 첫 달 비용/);
+    assert.match(speak, /목표: 출시 여부를 정한다/);
+    assert.equal(speak.includes(DECISION_MARK), false);
+    const conclude = buildMeetingPrompt({ plan: p, seat: fac.seat, step: { seatId: "f", part: "conclude", round: 4 }, transcript: [] }).prompt;
+    assert.match(conclude, /첫 줄에 목표에 답하는 결론을 한 문장으로/);
+    assert.equal(conclude.includes(DECISION_MARK), false);
+    // 옛 계획(자동 회의 없음): 간사 요청문에 결정 형식이 없고 목표 줄도 없다. 차례 계산도 그대로다.
+    const old = plan({ facilitator: fac });
+    const legacy = buildMeetingPrompt({ plan: old, seat: fac.seat, step: { seatId: "f", part: "facilitate", round: 1 }, transcript: [] }).prompt;
+    assert.equal(legacy.includes(DECISION_MARK) || legacy.includes("목표:"), false);
+    assert.deepEqual(settleSteps(old).steps, [{ seatId: "s1", part: "speak", round: 1 }]);
+    assert.equal(publicMeeting(old).auto, undefined);
+    assert.deepEqual(publicMeeting(p).auto, p.auto);
+  });
+});
+
 const FIXTURES = path.join(import.meta.dirname, "fixtures/chat");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "chat-meeting-"));
 const fakeDir = path.join(root, "fake");
@@ -264,10 +418,18 @@ const binDir = path.join(root, "bin");
 const FAKE_CLI = `#!/bin/sh
 name=$(basename "$0")
 D="$FAKE_CLI_DIR"
-# 동시에 도는 호출이 서로의 기록에 끼어들지 않게, 한 호출의 기록을 따로 모아 한 번에 붙인다.
-{ printf '%s' "$name"; for a in "$@"; do printf '\\037%s' "$a"; done; printf '\\036'; } > "$D/rec.$$"
-cat "$D/rec.$$" >> "$D/args.log"; rm -f "$D/rec.$$"
+# 동시에 뜨는 호출(동시 차례)이 기록과 순번을 섞지 않게 잠근다.
+# 잠근 동안에는 중단 신호를 받지 않는다 — 잠근 채 죽으면 다음 호출이 영영 기다린다. 풀고 나서, 그 사이 멈춤이 왔으면(부모가 죽었으면) 끝낸다.
+trap '' TERM
+while ! mkdir "$D/lock" 2>/dev/null; do sleep 0.01; done
+{ printf '%s' "$name"; for a in "$@"; do printf '\\037%s' "$a"; done; printf '\\036'; } >> "$D/args.log"
 n=$(cat "$D/count" 2>/dev/null); [ -n "$n" ] || n=0; n=$((n+1)); printf '%s' "$n" > "$D/count"
+# 자동 회의의 간사 결정 요청이면 몇 번째 결정인지 센다(간사는 혼자 돈다).
+k=""
+case "$*" in *"[간사 결정]"*) k=$(cat "$D/dcount" 2>/dev/null); [ -n "$k" ] || k=0; k=$((k+1)); printf '%s' "$k" > "$D/dcount";; esac
+rmdir "$D/lock"
+trap - TERM
+kill -0 "$PPID" 2>/dev/null || exit 143
 last=""; prev=""
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then last="$a"; fi
@@ -280,6 +442,10 @@ case "$mode" in
   slow) sleep 30; exit 0;;
   hold) while [ ! -f "$D/go" ]; do sleep 0.03; done;;
   hold-codex) if [ "$name" = "codex" ]; then while [ ! -f "$D/go" ]; do sleep 0.03; done; fi;;
+  fail-codex) if [ "$name" = "codex" ]; then echo "boom: 한도를 다 썼습니다" >&2; exit 3; fi;;
+  fail-decide) if [ -n "$k" ]; then echo "boom: 간사가 실패했습니다" >&2; exit 3; fi;;
+  hold-decide) if [ -n "$k" ]; then while [ ! -f "$D/go-$k" ]; do sleep 0.03; done; fi;;
+  hold-speak) if [ -n "$k" ]; then while [ ! -f "$D/go-$k" ]; do sleep 0.03; done; else while [ ! -f "$D/go" ]; do sleep 0.03; done; fi;;
   status)
     # 앱 상태 확인용: claude 는 대화를 정리하는 중이라고 알리고, codex 는 글에 "명령"이 있으면 명령을 실행하는 중에, 아니면 아무것도 내지 않고 기다린다.
     p=""; for a in "$@"; do p="$a"; done
@@ -291,6 +457,12 @@ case "$mode" in
     while [ ! -f "$D/go" ]; do sleep 0.03; done
     [ "$name" = "claude" ] && printf '{"type":"system","subtype":"compact_boundary","session_id":"c-%s","compact_metadata":{"trigger":"auto","pre_tokens":1000}}\n' "$n";;
 esac
+# 시험이 준비해 둔 간사 답(결정 덩어리 포함)이 있으면 그것을 낸다.
+if [ -n "$k" ] && [ -f "$D/decide-$k.jsonl" ]; then
+  cat "$D/decide-$k.jsonl"
+  [ -n "$last" ] && cat "$D/decide-$k.txt" > "$last"
+  exit 0
+fi
 if [ "$name" = "codex" ]; then
   printf '{"type":"thread.started","thread_id":"t-%s"}\\n{"type":"turn.started"}\\n{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"발언-%s"}}\\n{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}\\n' "$n" "$n"
   [ -n "$last" ] && printf '발언-%s' "$n" > "$last"
@@ -376,7 +548,7 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     process.env.MMC_RUN_DIR = path.join(root, `logs-${caseNo}`);
     runner.configureChat({ summarizer: null });
     fs.writeFileSync(path.join(fakeDir, "mode"), "normal");
-    for (const f of ["args.log", "count", "go"]) fs.rmSync(path.join(fakeDir, f), { force: true });
+    for (const f of fs.readdirSync(fakeDir)) if (/^(args\.log|count|dcount|lock|go(-\d+)?|decide-\d+\.(jsonl|txt))$/.test(f)) fs.rmSync(path.join(fakeDir, f), { force: true, recursive: true });
   });
 
   after(() => {
@@ -1179,6 +1351,249 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     const pipe = await meetings.createMeeting({ mode: "pipeline", seats: [{ target: "codex", role: "초안" }, { target: "codex", role: "검토" }], speak: "parallel", clientRequestId: rid() });
     assert.equal(pipe.meeting.speak, undefined);
     await assert.rejects(meetings.meetingAction(pipe.conversation.id, { action: "speak", mode: "parallel" }), bad(400, /단계 순서대로만/));
+  });
+
+  /** 실행 중이고 프로세스가 뜬 발언 수가 count 가 될 때까지. */
+  const waitLive = (id: string, count: number) => waitState(id, (_m, s) => s.runs.filter((r) => r.status === "running" && hasPid(r.id)).length === count);
+  /** 자동 회의에서 간사가 낼 답을 순서대로 준비한다(k 번째 결정 요청의 답). */
+  const decide = (k: number, body: string, decision?: Record<string, unknown>) => {
+    const text = decision ? `${body}\n\n\`\`\`json\n${JSON.stringify(decision)}\n\`\`\`` : body;
+    const lines = [{ type: "thread.started", thread_id: `d-${k}` }, { type: "turn.started" }, { type: "item.completed", item: { id: "i", type: "agent_message", text } }, { type: "turn.completed", usage: { input_tokens: 10, output_tokens: 2 } }];
+    fs.writeFileSync(path.join(fakeDir, `decide-${k}.jsonl`), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+    fs.writeFileSync(path.join(fakeDir, `decide-${k}.txt`), text);
+  };
+  /** 가짜 CLI 가 n 번째 호출을 기록할 때까지(프로세스가 뜬 직후에는 아직 적지 않았을 수 있다). */
+  const waitCalls = async (n: number) => {
+    const start = Date.now();
+    while (calls().length < n) {
+      if (Date.now() - start > 10_000) throw new Error(`timeout: 호출 ${calls().length}/${n}`);
+      await sleep(20);
+    }
+  };
+  const decisions = () => Number(fs.existsSync(path.join(fakeDir, "dcount")) ? fs.readFileSync(path.join(fakeDir, "dcount"), "utf8") : 0);
+  const go = (name: string) => fs.writeFileSync(path.join(fakeDir, name), "");
+  const stepTexts = (run: ChatSnapshot["runs"][number]) => run.steps.map((step) => step.text).join(" ");
+
+  it("자동 회의: 간사가 열고, 바퀴마다 다음을 정해 손대지 않아도 결론까지 간다. 끝난 뒤의 글은 한 바퀴 돌고 결론을 다시 쓴다", async () => {
+    decide(1, "쟁점은 비용입니다.", { next: "continue", mode: "parallel", speakers: [], issue: "첫 달 비용" });
+    decide(2, "비용은 모였습니다.", { next: "continue", mode: "sequential", speakers: ["개발", "없는 자리"], issue: "중단 기준" });
+    decide(3, "충분합니다.", { next: "conclude" });
+    const opened = await meetings.createMeeting({
+      seats: [{ target: "codex", name: "기획" }, { target: "codex", name: "개발" }],
+      facilitator: { type: "seat", seat: { target: "codex", name: "간사" } },
+      auto: { goal: "출시 여부를 정한다", rules: "숫자로 말한다" },
+      clientRequestId: rid(),
+    });
+    const id = opened.conversation.id;
+    assert.deepEqual(opened.meeting.auto, { goal: "출시 여부를 정한다", rules: "숫자로 말한다", maxRounds: 5, on: true });
+    assert.equal(opened.meeting.rounds, 5);
+    assert.equal(opened.meeting.open, undefined);
+    assert.equal(opened.meeting.state, "ready");
+    assert.equal(opened.conversation.concluded, undefined);
+    await meetings.meetingAction(id, { action: "remark", text: "신제품 출시", clientRequestId: rid() });
+    // 자동 회의가 도는 중에는 발언 방식을 바꾸지 않는다(간사가 정한다).
+    await assert.rejects(meetings.meetingAction(id, { action: "speak", mode: "parallel" }), bad(409, /간사가 바퀴마다/));
+    const snap = await waitState(id, "done");
+    assert.deepEqual(speakers(snap), [
+      "1:f:open:done", "1:s1:speak:done", "1:s2:speak:done", "1:f:facilitate:done", "2:s2:speak:done", "2:f:facilitate:done", "2:f:conclude:done",
+    ]);
+    assert.deepEqual(snap.runs.map((r) => `${r.meta?.parallel ?? ""}:${r.meta?.auto ?? ""}`), [":true", "true:", "true:", ":true", ":", ":true", ":"]);
+    assert.deepEqual(snap.meeting!.auto, { goal: "출시 여부를 정한다", rules: "숫자로 말한다", maxRounds: 5, on: false, ended: { rounds: 2 } });
+    assert.equal(snap.meeting!.rounds, 2);
+    assert.equal(snap.conversation.concluded, true);
+    assert.equal(service.listConversations().find((c) => c.id === id)?.concluded, true);
+    assert.equal(decisions(), 3);
+    // 없는 자리를 뺀 사실이 그 간사 발언의 기록에 남는다.
+    assert.match(stepTexts(snap.runs[3]), /없거나 쉬는 자리는 뺐습니다: 없는 자리/);
+    const sentPrompts = prompts();
+    assert.ok(sentPrompts[0].includes(DECISION_MARK) && /목표: 출시 여부를 정한다/.test(sentPrompts[0]) && /회의 규칙:\n숫자로 말한다/.test(sentPrompts[0]));
+    // 참석자는 간사의 여는 말을 덩어리 없이(읽을 수 있는 한 줄로) 받고, 이번 바퀴의 쟁점을 받는다.
+    assert.match(sentPrompts[1], /\(여는 말 · 간사 간사\) 쟁점은 비용입니다\.\n\(다음: 동시에 · 전원 · 쟁점 첫 달 비용\)/);
+    assert.doesNotMatch(sentPrompts[1], /```json|"next"/);
+    assert.match(sentPrompts[1], /이번 바퀴의 쟁점: 첫 달 비용/);
+    assert.match(sentPrompts[4], /이번 바퀴의 쟁점: 중단 기준/);
+    assert.match(sentPrompts[6], /첫 줄에 목표에 답하는 결론을 한 문장으로/);
+    // 끝난 뒤에 글을 보내면 참석자가 한 바퀴 돌고(보낼 때 고른 방식) 간사가 결론을 다시 쓴다. 더는 결정을 묻지 않는다.
+    const res = await meetings.meetingAction(id, { action: "remark", text: "가격도 정해 주세요", clientRequestId: rid(), speak: "parallel" });
+    assert.equal(res.meeting.auto?.on, false);
+    const again = await waitState(id, "done");
+    assert.deepEqual(speakers(again).slice(7), ["3:s1:speak:done", "3:s2:speak:done", "3:f:conclude:done"]);
+    assert.deepEqual(again.runs.slice(7).map((r) => r.meta?.parallel), [true, true, undefined]);
+    assert.equal(decisions(), 3);
+    assert.equal(again.conversation.concluded, true);
+  });
+
+  it("자동 회의: 최대 바퀴에 닿으면 간사에게 묻지 않고 결론을 쓴다. 결정을 읽지 못하면 차례로·전원으로 이어 가고 기록을 남긴다. 입력 확인", async () => {
+    decide(1, "결정 없이 글만 씁니다.");
+    decide(2, "더 봅시다.", { next: "continue", mode: "parallel", speakers: [], issue: "남은 쟁점" });
+    const created = await meetings.createMeeting({
+      topic: "신제품 출시",
+      seats: [{ target: "codex", name: "기획" }, { target: "codex", name: "개발" }],
+      facilitator: { type: "seat", seat: { target: "codex", name: "간사" } },
+      auto: { goal: "출시 여부를 정한다", maxRounds: 2 },
+      rounds: 9,
+      speak: "parallel",
+      clientRequestId: rid(),
+    });
+    const id = created.conversation.id;
+    assert.equal(created.meeting.rounds, 2);
+    const snap = await waitState(id, "done");
+    // 여는 말의 결정을 읽지 못했다: 1바퀴는 차례로·전원. 2바퀴는 간사가 정한 대로 동시에. 2바퀴(최대) 뒤에는 결정 없이 결론.
+    assert.deepEqual(speakers(snap), ["1:f:open:done", "1:s1:speak:done", "1:s2:speak:done", "1:f:facilitate:done", "2:s1:speak:done", "2:s2:speak:done", "2:f:conclude:done"]);
+    assert.deepEqual(snap.runs.map((r) => r.meta?.parallel ?? false), [false, false, false, false, true, true, false]);
+    assert.equal(decisions(), 2);
+    assert.match(stepTexts(snap.runs[0]), /결정을 읽지 못해 차례로, 켜진 자리 전부로 이어 갑니다/);
+    assert.equal(snap.meeting!.auto?.ended?.rounds, 2);
+    assert.match(prompts()[1], /이번 바퀴의 쟁점: 결정 없이 글만 씁니다\./);
+    // 입력 확인: 간사가 모델이 아니면, 목표가 없으면, 최대 바퀴가 범위를 벗어나면 받지 않는다.
+    const seats = [{ target: "codex" }, { target: "codex" }];
+    const fac = { type: "seat", seat: { target: "codex" } };
+    await assert.rejects(meetings.createMeeting({ seats, auto: { goal: "목표" }, clientRequestId: rid() }), bad(400, /간사가 모델일 때만/));
+    await assert.rejects(meetings.createMeeting({ seats, facilitator: { type: "user" }, auto: { goal: "목표" }, clientRequestId: rid() }), bad(400, /간사가 모델일 때만/));
+    await assert.rejects(meetings.createMeeting({ seats, facilitator: fac, auto: { goal: "  " }, clientRequestId: rid() }), bad(400, /목표를 적어/));
+    await assert.rejects(meetings.createMeeting({ seats, facilitator: fac, auto: { goal: "가".repeat(301) }, clientRequestId: rid() }), bad(400, /300자까지/));
+    await assert.rejects(meetings.createMeeting({ seats, facilitator: fac, auto: { goal: "목표", rules: "가".repeat(2001) }, clientRequestId: rid() }), bad(400, /2000자까지/));
+    await assert.rejects(meetings.createMeeting({ seats, facilitator: fac, auto: { goal: "목표", maxRounds: 13 }, clientRequestId: rid() }), bad(400, /최대 바퀴는 1~12/));
+    await assert.rejects(meetings.createMeeting({ seats, facilitator: fac, auto: { goal: "목표", maxRounds: 0 }, clientRequestId: rid() }), bad(400, /최대 바퀴는 1~12/));
+    await assert.rejects(meetings.createMeeting({ mode: "pipeline", seats: [{ target: "codex", role: "가" }, { target: "codex", role: "나" }], auto: { goal: "목표" }, clientRequestId: rid() }), bad(400, /단계 진행에는/));
+    assert.equal((await meetings.createMeeting({ seats, facilitator: fac, auto: { goal: "목표", maxRounds: 12 }, clientRequestId: rid() })).meeting.rounds, 12);
+  });
+
+  it("자동 회의: 어느 자리든 실패하면 멈춘다. 모델을 바꾸고 이어서 하면 그 지점부터 자동 회의가 이어진다", async () => {
+    setMode("fail");
+    const created = await meetings.createMeeting({
+      topic: "신제품 출시",
+      seats: [{ target: "codex", name: "기획" }, { target: "claude", name: "개발" }],
+      facilitator: { type: "seat", seat: { target: "claude", name: "간사" } },
+      auto: { goal: "출시 여부를 정한다", maxRounds: 2 },
+      clientRequestId: rid(),
+    });
+    const id = created.conversation.id;
+    // 간사 자신이 실패해도 같다: 그 자리에서 멈춘다.
+    let snap = await waitState(id, "error");
+    assert.deepEqual(speakers(snap), ["1:f:open:error"]);
+    assert.match(snap.meeting!.note ?? "", /^간사: boom/);
+    assert.deepEqual(snap.meeting!.next, { round: 1, seatId: "f", part: "open" });
+    assert.equal(snap.meeting!.auto?.on, true);
+    assert.equal(snap.conversation.concluded, undefined);
+    await assert.rejects(meetings.meetingAction(id, { action: "more" }), bad(409, /자동 회의가 도는 중에는 바퀴를 더하지/));
+    // 이어서: 간사(claude)는 되고 참석자 기획(codex)이 실패한다 — 간사가 연 뒤 그 자리에서 멈춘다.
+    setMode("fail-codex");
+    await meetings.meetingAction(id, { action: "resume" });
+    snap = await waitState(id, "error");
+    assert.deepEqual(speakers(snap).slice(1), ["1:f:open:done", "1:s1:speak:error"]);
+    assert.match(snap.meeting!.note ?? "", /^기획: boom/);
+    assert.deepEqual(snap.meeting!.next, { round: 1, seatId: "s1", part: "speak" });
+    assert.equal(snap.meeting!.auto?.on, true);
+    // 실패한 자리의 도구를 바꾸고 이어서: 기획부터 다시 돌고, 간사가 다음을 정해 결론까지 간다(여는 말을 다시 하지 않는다).
+    await meetings.meetingAction(id, { action: "seatModel", seatId: "s1", target: "claude" });
+    setMode("normal");
+    await meetings.meetingAction(id, { action: "resume" });
+    snap = await waitState(id, "done");
+    assert.deepEqual(speakers(snap).slice(3), ["1:s1:speak:done", "1:s2:speak:done", "1:f:facilitate:done", "2:s1:speak:done", "2:s2:speak:done", "2:f:conclude:done"]);
+    assert.equal(snap.runs[3].target, "claude");
+    assert.equal(snap.meeting!.auto?.on, false);
+    assert.equal(snap.conversation.concluded, true);
+  });
+
+  it("자동 회의: 중간에 보낸 글은 발언록에 들어가 간사가 반영한다. 결론을 정하는 동안 온 글이면 간사가 다시 정한다. 멈춤·쉼도 그대로다", async () => {
+    decide(1, "엽니다.", { next: "continue", mode: "sequential", speakers: [], issue: "비용" });
+    decide(2, "충분합니다.", { next: "conclude" });
+    decide(3, "새 조건을 반영해 한 바퀴 더.", { next: "continue", mode: "sequential", speakers: [], issue: "새 조건" });
+    decide(4, "이제 충분합니다.", { next: "conclude" });
+    setMode("hold-decide");
+    const created = await meetings.createMeeting({
+      topic: "신제품 출시",
+      seats: [{ target: "codex", name: "기획" }, { target: "codex", name: "개발" }, { target: "codex", name: "법무" }],
+      facilitator: { type: "seat", seat: { target: "codex", name: "간사" } },
+      auto: { goal: "출시 여부를 정한다", maxRounds: 4 },
+      clientRequestId: rid(),
+    });
+    const id = created.conversation.id;
+    await waitLive(id, 1);
+    // 간사가 여는 동안: 법무를 쉬게 하고 글을 보낸다. 지금 발언은 그대로 가고, 자동 회의는 계속된다.
+    await meetings.meetingAction(id, { action: "seat", seatId: "s3", active: false });
+    let res = await meetings.meetingAction(id, { action: "remark", text: "예산은 1억 이내", clientRequestId: rid() });
+    assert.equal(res.meeting.state, "running");
+    assert.equal(res.meeting.auto?.on, true);
+    go("go-1");
+    // 1바퀴(법무는 쉰다)가 돌고 간사가 2번째 결정(결론)을 쓰는 중에 멈춘다.
+    let snap = await waitState(id, (_m, s) => s.runs.length === 4 && s.runs[3].status === "running" && hasPid(s.runs[3].id));
+    assert.deepEqual(speakers(snap), ["1:f:open:done", "1:s1:speak:done", "1:s2:speak:done", "1:f:facilitate:running"]);
+    await waitCalls(4);
+    assert.match(prompts()[1], /\(사용자\) 예산은 1억 이내/);
+    assert.match(prompts()[3], /\(사용자\) 예산은 1억 이내/);
+    // 결론을 정하는 동안 글이 온다: 그 결정(결론)은 쓰지 않고, 글을 본 간사가 다시 정한다.
+    res = await meetings.meetingAction(id, { action: "remark", text: "해외 출시도 같이 봐 주세요", clientRequestId: rid() });
+    // 이제부터 뜨는 참석자 발언은 붙잡아 둔다(go 파일이 생길 때까지) — 2바퀴 첫 발언이 말하는 도중에 멈추기 위해서다.
+    setMode("hold-speak");
+    go("go-2");
+    go("go-3");
+    snap = await waitState(id, (_m, s) => s.runs.length === 6 && s.runs[5].status === "running" && hasPid(s.runs[5].id));
+    await waitCalls(6);
+    assert.deepEqual(speakers(snap), ["1:f:open:done", "1:s1:speak:done", "1:s2:speak:done", "1:f:facilitate:done", "1:f:facilitate:done", "2:s1:speak:running"]);
+    assert.match(stepTexts(snap.runs[3]), /새 글이 와서 다시 정합니다/);
+    assert.match(prompts()[4], /\(사용자\) 해외 출시도 같이 봐 주세요/);
+    // 멈춘 회의는 자동 회의인 채로 남고, 이어서 하면 계속된다.
+    const stopped = await meetings.meetingAction(id, { action: "stop" });
+    assert.equal(stopped.meeting.state, "stopped");
+    assert.equal(stopped.meeting.auto?.on, true);
+    assert.deepEqual(speakers(await service.getSnapshot(id)).slice(5), ["2:s1:speak:interrupted"]);
+    go("go");
+    go("go-4");
+    await meetings.meetingAction(id, { action: "resume" });
+    snap = await waitState(id, "done");
+    // 끊긴 발언 하나만 다시 돈다.
+    assert.deepEqual(speakers(snap).slice(5), ["2:s1:speak:interrupted", "2:s1:speak:done", "2:s2:speak:done", "2:f:facilitate:done", "2:f:conclude:done"]);
+    assert.equal(decisions(), 4);
+    assert.deepEqual(snap.meeting!.auto?.ended, { rounds: 2 });
+  });
+
+  it("경합·방어(자동 회의): 간사의 결정이 끝난 직후·반영 전에 멈춰도 이어서가 간사에게 다시 묻지 않는다. 끝난 발언을 잊은 계획도 그 자리를 다시 돌리지 않는다", async () => {
+    decide(1, "엽니다.", { next: "continue", mode: "sequential", speakers: [], issue: "비용" });
+    const autoOf = (topic: string) => ({
+      topic,
+      seats: twoCodex,
+      facilitator: { type: "seat", seat: { target: "codex", name: "간사" } },
+      auto: { goal: "출시 여부를 정한다", maxRounds: 1 },
+      clientRequestId: rid(),
+    });
+    pauseMeetingTick();
+    try {
+      let created = await meetings.createMeeting(autoOf("신제품 출시"));
+      let id = created.conversation.id;
+      let snap = await waitUnreflected(id, 1);
+      assert.equal(storedPlan(id).pending?.runId, snap.runs[0].id);
+      assert.equal(storedPlan(id).auto?.next, undefined);
+      const stopped = await meetings.meetingAction(id, { action: "stop" });
+      assert.equal(stopped.meeting.state, "stopped");
+      assert.equal(storedPlan(id).auto?.next?.issue, "비용");
+      resumeMeetingTick();
+      await meetings.meetingAction(id, { action: "resume" });
+      snap = await waitState(id, "done");
+      assert.deepEqual(speakers(snap), ["1:f:open:done", "1:s1:speak:done", "1:s2:speak:done", "1:f:conclude:done"]);
+      assert.equal(decisions(), 1);
+      assert.equal(calls().length, 4);
+
+      // 방어: 간사가 연 뒤 s1 이 끝났는데 계획은 모른다.
+      pauseMeetingTick();
+      const before = calls().length;
+      fs.rmSync(path.join(fakeDir, "dcount"), { force: true });
+      created = await meetings.createMeeting(autoOf("자동"));
+      id = created.conversation.id;
+      await waitUnreflected(id, 1);
+      service.advanceMeeting(id); // 여는 말을 반영하고 s1 을 시작한다
+      await waitUnreflected(id, 2);
+      forgetAndStop(id);
+      assert.deepEqual(storedPlan(id).passed ?? [], []);
+      resumeMeetingTick();
+      await meetings.meetingAction(id, { action: "resume" });
+      snap = await waitState(id, "done");
+      assert.deepEqual(speakers(snap), ["1:f:open:done", "1:s1:speak:done", "1:s2:speak:done", "1:f:conclude:done"]);
+      assert.equal(calls().length - before, 4);
+    } finally {
+      resumeMeetingTick();
+    }
   });
 
   it("대화 지우기: 그 대화의 행·올린 파일·출력 파일·작업 폴더를 지우고, 다른 대화와 함께 쓰는 파일은 남긴다. 진행 중이면 거절한다", async () => {

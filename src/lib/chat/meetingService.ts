@@ -29,6 +29,7 @@ import {
   type ChatTurn,
   type CreateMeetingResponse,
   type MeetingActionResponse,
+  type MeetingAuto,
   type MeetingFacilitator,
   type MeetingSeat,
   type MeetingSpeak,
@@ -65,6 +66,30 @@ function parseSpeak(value: unknown): MeetingSpeak | undefined {
   if (value === undefined || value === null) return undefined;
   if (value !== "parallel" && value !== "sequential") throw new ChatError(400, "발언 방식을 다시 골라 주세요.");
   return value;
+}
+
+/** 여러 줄 글(목표·규칙). 줄바꿈은 두고 앞뒤 공백만 뗀다. */
+function cleanText(value: unknown, max: number, what: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw new ChatError(400, `${what} 형식이 올바르지 않습니다.`);
+  const text = value.replace(/\r\n?/g, "\n").trim();
+  if (text.length > max) throw new ChatError(400, `${what}은(는) ${max}자까지 쓸 수 있습니다.`);
+  return text || undefined;
+}
+
+/** 자동 회의 설정. 목표는 있어야 하고, 최대 바퀴는 1 ~ MEETING_LIMITS.autoMaxRounds(없으면 기본값). */
+function parseAuto(value: unknown): MeetingAuto | null {
+  if (value === undefined || value === null) return null;
+  const raw = asObject(value);
+  if (!raw) throw new ChatError(400, "자동 회의 형식이 올바르지 않습니다.");
+  const goal = cleanText(raw.goal, MEETING_LIMITS.maxGoalChars, "목표");
+  if (!goal) throw new ChatError(400, "자동 회의의 목표를 적어 주세요.");
+  const rules = cleanText(raw.rules, MEETING_LIMITS.maxRulesChars, "규칙");
+  const maxRounds = raw.maxRounds === undefined || raw.maxRounds === null ? MEETING_LIMITS.autoDefaultRounds : raw.maxRounds;
+  if (typeof maxRounds !== "number" || !Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MEETING_LIMITS.autoMaxRounds) {
+    throw new ChatError(400, `최대 바퀴는 1~${MEETING_LIMITS.autoMaxRounds} 사이여야 합니다.`);
+  }
+  return { goal, ...(rules ? { rules } : {}), maxRounds, on: true };
 }
 
 /** 자리 하나를 확인하고, 실제로 실행할 모델·강도를 채운다(모델을 꼭 골라야 하는 도구는 기본 모델을 적어 둔다 — 회의 도중 기본값이 바뀌어도 같은 모델로 돈다). */
@@ -123,8 +148,12 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
   const pipeline = raw.mode === "pipeline";
   // 바퀴 수와 간사를 모두 비우면 열린 회의다 — 채팅처럼 사용자 글마다 한 번씩 돈다.
   const open = !pipeline && (raw.rounds === undefined || raw.rounds === null) && (raw.facilitator === undefined || raw.facilitator === null);
+  const auto = parseAuto(raw.auto);
+  if (auto && pipeline) throw new ChatError(400, "단계 진행에는 자동 회의가 없습니다.");
+  if (auto && asObject(raw.facilitator)?.type !== "seat") throw new ChatError(400, "자동 회의는 간사가 모델일 때만 열 수 있습니다.");
   const speak = parseSpeak(raw.speak);
-  const rounds = pipeline || open ? 1 : parseRounds(raw.rounds ?? 1);
+  // 자동 회의는 바퀴 수를 따로 받지 않는다 — 최대 바퀴가 곧 상한이다.
+  const rounds = auto ? auto.maxRounds : pipeline || open ? 1 : parseRounds(raw.rounds ?? 1);
   if (!Array.isArray(raw.seats) || raw.seats.length < MEETING_LIMITS.minSeats || raw.seats.length > MEETING_LIMITS.maxSeats) {
     throw new ChatError(400, `참석자는 ${MEETING_LIMITS.minSeats}~${MEETING_LIMITS.maxSeats}명이어야 합니다.`);
   }
@@ -151,7 +180,7 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
   } else throw new ChatError(400, "간사 형식이 올바르지 않습니다.");
 
   const conversationId = randomUUID();
-  const base = { ...(pipeline ? { mode: "pipeline" as const, workDir: path.join(pipelineWorkRoot(), conversationId.slice(0, 8)) } : {}), ...(open ? { open: true } : {}), seats, facilitator, rounds, cursor: { round: 1, index: 0 }, ...(speak === "parallel" && !pipeline ? { speak } : {}) };
+  const base = { ...(pipeline ? { mode: "pipeline" as const, workDir: path.join(pipelineWorkRoot(), conversationId.slice(0, 8)) } : {}), ...(open ? { open: true } : {}), seats, facilitator, rounds, cursor: { round: 1, index: 0 }, ...(speak === "parallel" && !pipeline ? { speak } : {}), ...(auto ? { auto } : {}) };
   const makeWorkDir = (dir: string | undefined) => {
     // 단계들이 함께 쓰는 작업 폴더. 만들지 못해도 진행은 한다 — 폴더가 필요한 단계가 스스로 만들거나 실패를 적는다.
     if (!dir) return;
@@ -240,7 +269,7 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
       const live: typeof flying = [];
       for (const pending of flying) {
         const run = getRun(db, pending.runId);
-        if (run?.status === "done" && run.text.trim()) kept = applyFinishedStep(kept, pending.step);
+        if (run?.status === "done" && run.text.trim()) kept = applyFinishedStep(db, conversationId, kept, pending.step, run);
         else live.push(pending);
       }
       // 반영한 발언으로 회의가 끝났으면(결론) 멈출 것이 없다.
@@ -262,7 +291,7 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
         for (const pending of running.flying) {
           const run = getRun(db, pending.runId);
           if (pending.step.round !== kept.cursor.round || run?.status !== "done" || !run.text.trim()) continue;
-          kept = applyFinishedStep(kept, pending.step);
+          kept = applyFinishedStep(db, conversationId, kept, pending.step, run);
         }
         // 방어: 그래도 계획이 모르는 끝난 발언이 있으면 지나간 자리로 적는다.
         kept = withFinishedSpeeches(db, conversationId, kept);
@@ -285,6 +314,7 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     if (!mode) throw new ChatError(400, "발언 방식을 다시 골라 주세요.");
     tx((db) => {
       const plan = getMeetingPlan(db, conversationId)!;
+      if (plan.auto?.on) throw new ChatError(409, "자동 회의가 도는 중에는 간사가 바퀴마다 방식을 정합니다.");
       writeMeeting(db, conversationId, withSpeak(plan, mode));
     });
     notifyConversation(conversationId);
@@ -369,7 +399,7 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     if (!text && !attachments.length) throw new ChatError(400, "보낼 내용을 입력해 주세요.");
     if (text.length > CHAT_LIMITS.maxTextChars) throw new ChatError(400, `한 번에 ${CHAT_LIMITS.maxTextChars.toLocaleString()}자까지 보낼 수 있습니다.`);
     const extra = raw.rounds === undefined || raw.rounds === null ? 1 : parseRounds(raw.rounds, "더할 바퀴 수");
-    // 글과 함께 온 발언 방식: 이 글로 시작하는 차례가 그 방식으로 돈다(보낼 때 화면에 보이던 방식). 단계 진행에는 쓰지 않는다.
+    // 글과 함께 온 발언 방식: 이 글로 시작하는 차례가 그 방식으로 돈다(보낼 때 화면에 보이던 방식). 단계 진행과 자동 회의가 도는 중에는 쓰지 않는다.
     const speak = parseSpeak(raw.speak);
     const turn = tx((db) => {
       const again = db.prepare(`SELECT * FROM chat_turns WHERE client_request_id = ?`).get(clientRequestId) as Row | undefined;
@@ -379,7 +409,7 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
         return found;
       }
       const stored = getMeetingPlan(db, conversationId)!;
-      const plan = speak && stored.mode !== "pipeline" ? withSpeak(stored, speak) : stored;
+      const plan = speak && stored.mode !== "pipeline" && !stored.auto?.on ? withSpeak(stored, speak) : stored;
       if (plan.state === "ready") {
         // 방에서 보낸 첫 글이 주제(과제)다. 정해 둔 바퀴 수 그대로 시작한다.
         if (!text) throw new ChatError(400, plan.mode === "pipeline" ? "과제를 입력해 주세요." : "주제를 입력해 주세요.");
@@ -396,7 +426,8 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
         return created;
       }
       // 열린 회의·단계 진행은 글을 보낼 때마다 한 번씩 더 돈다 — 합계 한도가 없다.
-      const capped = !plan.open && plan.mode !== "pipeline";
+      // 자동 회의도 한도가 없다 — 끝난 뒤의 글은 한 바퀴 돌고 간사가 결론을 다시 쓴다.
+      const capped = !plan.open && plan.mode !== "pipeline" && !plan.auto;
       if (capped && plan.state === "done" && plan.rounds + extra > MEETING_LIMITS.maxRounds) {
         throw new ChatError(400, `바퀴 수는 모두 합쳐 ${MEETING_LIMITS.maxRounds}까지입니다.`);
       }
@@ -431,8 +462,10 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
       if (plan.state !== "waiting") throw wrongState("내 차례에서만");
     } else if (action === "more") {
       if (plan.state === "running") throw wrongState("진행 중에는 안 됨");
+      // 자동 회의가 도는 중에는 간사가 바퀴를 정한다. 상한(최대 바퀴)을 넘겨 늘리지 않는다.
+      if (plan.auto?.on) throw new ChatError(409, "자동 회의가 도는 중에는 바퀴를 더하지 않습니다. 이어서를 누르면 간사가 이어 갑니다.");
       const extra = raw.rounds === undefined || raw.rounds === null ? 1 : parseRounds(raw.rounds, "더할 바퀴 수");
-      const capped = !plan.open && plan.mode !== "pipeline";
+      const capped = !plan.open && plan.mode !== "pipeline" && !plan.auto;
       if (capped && plan.rounds + extra > MEETING_LIMITS.maxRounds) throw new ChatError(400, `바퀴 수는 모두 합쳐 ${MEETING_LIMITS.maxRounds}까지입니다.`);
       next.rounds = plan.rounds + extra;
     } else if (action === "conclude") {

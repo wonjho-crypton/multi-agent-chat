@@ -2,7 +2,7 @@
  * 화면 상태. 스냅샷과 순번 기록(ChatEvent)을 합치는 순수 함수만 둔다.
  * 같은 기록이 두 번 와도, 순서가 섞여 와도 결과가 같다(id 가 lastEventId 보다 큰 것만 id 순으로 반영).
  */
-import { orderParallel } from "./meetingPlan.ts";
+import { decisionLine, orderParallel, parseFacilitatorDecision } from "./meetingPlan.ts";
 import { parsePipelineText } from "./pipelineParse.ts";
 import { CHAT_LIMITS, MEETING_LIMITS, isServiceId, isTargetId } from "./types.ts";
 import type {
@@ -273,10 +273,24 @@ export function withMeetingSpeak(meeting: ChatMeeting, mode: MeetingSpeak): Chat
   return mode === "parallel" ? { ...rest, speak: "parallel" } : rest;
 }
 
-/** 자리 줄의 발언 방식 토글이 보일 값. 단계 진행에는 토글이 없다(null). */
+/**
+ * 자리 줄의 발언 방식 토글이 보일 값. 자동 회의가 도는 중에는 간사가 바퀴마다 정하므로 간사가 정한 값을 보이고 잠근다.
+ * 단계 진행에는 토글이 없다(null).
+ */
 export function meetingSpeakToggle(meeting: ChatMeeting): { mode: MeetingSpeak; locked: boolean } | null {
   if (isPipelineMeeting(meeting)) return null;
+  if (isAutoRunning(meeting)) return { mode: meeting.auto?.next?.mode ?? "sequential", locked: true };
   return { mode: meeting.speak ?? "sequential", locked: false };
+}
+
+/** 자동 회의로 연 회의인지(진행 중이든 끝났든). */
+export function isAutoMeeting(meeting: ChatMeeting | null | undefined): boolean {
+  return !!meeting?.auto && meeting.mode !== "pipeline";
+}
+
+/** 자동 진행이 아직 켜져 있는지(간사가 다음을 정하는 중). 결론이 나면 꺼진다. */
+export function isAutoRunning(meeting: ChatMeeting | null | undefined): boolean {
+  return isAutoMeeting(meeting) && meeting!.auto!.on;
 }
 
 /** 좁은 화면에서 발언 방식 토글을 자리 줄 끝이 아니라 "참석자 순서·모델" 패널에 두는 자리 수(간사 자리 포함). 자리 줄이 넓어지지 않게 한다. */
@@ -299,7 +313,7 @@ export function meetingFacilitatorLabel(meeting: ChatMeeting): string | null {
   return null;
 }
 
-const MEETING_PART_DOING = { speak: "발언 중", facilitate: "정리 중", conclude: "결론 작성 중" } as const;
+const MEETING_PART_DOING = { speak: "발언 중", facilitate: "정리 중", conclude: "결론 작성 중", open: "여는 중" } as const;
 
 /** 방은 열렸고 첫 글(주제·과제)을 아직 받지 않았는지. 이때는 발언이 없고 아래 입력창만 둔다. */
 export function isMeetingReady(meeting: ChatMeeting | null | undefined): boolean {
@@ -357,12 +371,41 @@ function parallelStatusText(meeting: ChatMeeting, doing: string): string | null 
 }
 
 /**
+ * 자동 회의가 도는 중의 머리줄: "자동 진행 · 2/5 바퀴 · 간사 정리 중"(지금 바퀴/최대 바퀴 · 지금 하는 일).
+ * 동시 차례면 "자동 진행 · 1/5 바퀴 · 3명 답하는 중 · 1/3". 멈췄으면 "… · 멈춤", "… · 오류로 멈춤".
+ */
+function autoMeetingStatusText(meeting: ChatMeeting, maxRounds: number): string {
+  const round = Math.max(1, meeting.state === "running" ? meeting.next?.round ?? meeting.round : meeting.round);
+  const head = `자동 진행 · ${Math.min(round, maxRounds)}/${maxRounds} 바퀴`;
+  switch (meeting.state) {
+    case "running": {
+      const together = parallelStatusText(meeting, "답하는 중");
+      if (together) return `${head} · ${together}`;
+      const next = meeting.next;
+      const name = next ? meetingSeat(meeting, next.seatId)?.name : undefined;
+      return next && name ? `${head} · ${name} ${MEETING_PART_DOING[next.part]}` : head;
+    }
+    case "stopped":
+      return `${head} · 멈춤`;
+    case "error":
+      return `${head} · 오류로 멈춤`;
+    default:
+      return head;
+  }
+}
+
+/**
  * 머리줄 한 줄 상태. 열린 회의: "Codex 답하는 중 · 2/3", 동시 차례면 "3명 답하는 중 · 1/3", "내 차례".
+ * 자동 회의: "자동 진행 · 2/5 바퀴 · 간사 정리 중", 결론이 나면 "자동 회의 끝남 · 2바퀴".
  * 바퀴를 정해 둔 옛 회의: "2/3바퀴 · Codex 발언 중", "2/3바퀴 · 내 차례". 주제를 받기 전에는 바퀴를 쓰지 않는다.
  */
 export function meetingStatusText(meeting: ChatMeeting): string {
   if (meeting.state === "ready") return "주제를 기다리는 중";
   if (isOpenMeeting(meeting)) return openMeetingStatusText(meeting);
+  const auto = isAutoMeeting(meeting) ? meeting.auto : undefined;
+  if (auto?.on) return autoMeetingStatusText(meeting, auto.maxRounds);
+  // 결론이 난 뒤 이어 가지 않은 동안만. 이어 가면 보통 회의처럼 바퀴로 적는다.
+  if (auto?.ended && meeting.state === "done" && meeting.round <= auto.ended.rounds) return `자동 회의 끝남 · ${auto.ended.rounds}바퀴`;
   const round = meeting.state === "running" ? meeting.next?.round ?? meeting.round : meeting.round;
   const progress = `${Math.max(1, round)}/${Math.max(meeting.rounds, round, 1)}바퀴`;
   switch (meeting.state) {
@@ -681,6 +724,40 @@ export function meetingTranscript(state: ChatClientState): MeetingTranscriptItem
   });
   // 발언이 하나뿐인 묶음은 보통 발언으로 낸다(나란히 놓을 것이 없다).
   return items.map((item) => (item.type === "parallel" && item.runs.length === 1 ? { type: "run", key: `run:${item.runs[0].id}`, run: item.runs[0] } : item));
+}
+
+/**
+ * 자동 회의에서 간사가 낸 발언(여는 말·정리)을 화면에 보일 모양으로: 기계가 읽는 결정 덩어리를 뺀 글과 "다음: 동시에 · 쟁점 …" 한 줄.
+ * 한 줄은 발언이 끝난 뒤에만 붙인다(쓰는 중에는 아직 정하지 않았다). 간사의 결정 발언이 아니면 null.
+ */
+export function facilitatorDecisionView(run: Pick<ChatRun, "text" | "status" | "meta">): { text: string; next: string | null } | null {
+  if (!run.meta?.auto) return null;
+  const { decision, body } = parseFacilitatorDecision(run.text);
+  return { text: body, next: run.status === "done" ? decisionLine(decision) : null };
+}
+
+export interface AutoMeetingResult {
+  /** 결론 발언. */
+  run: ChatRun;
+  goal: string;
+  /** 결론까지 돈 바퀴 수. */
+  rounds: number;
+}
+
+/**
+ * 끝난 자동 회의의 결과: 가장 최근의 결론 발언과 목표·걸린 바퀴 수. 화면은 이것을 발언록 앞에 먼저 보이고 발언록을 접어 둔다.
+ * 자동 회의가 아직 돌거나, 끝난 뒤 보낸 글로 다시 도는 중이면 null(발언록을 그대로 보인다).
+ */
+export function autoMeetingResult(state: ChatClientState): AutoMeetingResult | null {
+  const meeting = state.meeting;
+  if (!meeting || !isAutoMeeting(meeting) || meeting.auto!.on || !meeting.auto!.ended || meeting.state !== "done") return null;
+  let run: ChatRun | null = null;
+  for (const turn of state.turns) {
+    for (const candidate of runsOfTurn(state, turn.id)) {
+      if (candidate.meta?.part === "conclude" && candidate.status === "done") run = candidate;
+    }
+  }
+  return run ? { run, goal: meeting.auto!.goal, rounds: Math.max(meeting.auto!.ended.rounds, meeting.round) } : null;
 }
 
 /* ---------- 단계 진행 ---------- */
