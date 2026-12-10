@@ -153,7 +153,8 @@ interface Seen {
 
 const KEY = "sk-test-do-not-log-12345";
 const PIECES = ["가짜 ", "서버의 ", "답", "입니다."];
-let mode: "normal" | "slow" | "error" | "drop" | "nousage" | "empty" = "normal";
+/** think: 생각 조각을 먼저 흘린 뒤 답을 천천히 준다. thinkbare: 같은데 usage 에 생각 토큰 수가 없다. */
+let mode: "normal" | "slow" | "error" | "drop" | "nousage" | "empty" | "think" | "thinkbare" = "normal";
 let seen: Seen[] = [];
 
 function startFakeServer(): Promise<http.Server> {
@@ -186,8 +187,17 @@ function startFakeServer(): Promise<http.Server> {
       const model = entry.body?.model === "fake-small" ? "fake-small-q4" : entry.body?.model;
       const pieces = mode === "empty" ? [] : PIECES;
       let i = 0;
+      const thinks = mode === "think" || mode === "thinkbare";
+      let thought = thinks ? 0 : 3;
       const step = () => {
         if (res.destroyed) return;
+        if (thought < 3) {
+          // 생각 조각 셋(0.6초) — 이 구간은 답 글의 속도에 들어가면 안 된다.
+          send({ id: "c1", model, choices: [{ index: 0, delta: { reasoning_content: "생각 " } }] });
+          thought += 1;
+          setTimeout(step, 200);
+          return;
+        }
         if (mode === "drop" && i === 2) {
           res.destroy();
           return;
@@ -195,11 +205,13 @@ function startFakeServer(): Promise<http.Server> {
         if (i < pieces.length) {
           send({ id: "c1", model, choices: [{ index: 0, delta: { content: pieces[i] } }] });
           i += 1;
-          setTimeout(step, mode === "slow" ? 400 : 15);
+          setTimeout(step, mode === "slow" || thinks ? 400 : 15);
           return;
         }
         send({ id: "c1", model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
-        if (mode !== "nousage") send({ id: "c1", model, choices: [], usage: { prompt_tokens: 1000, completion_tokens: 200, completion_tokens_details: { reasoning_tokens: 50 } } });
+        if (mode === "think") send({ id: "c1", model, choices: [], usage: { prompt_tokens: 300, completion_tokens: 14800, completion_tokens_details: { reasoning_tokens: 14400 } } });
+        else if (mode === "thinkbare") send({ id: "c1", model, choices: [], usage: { prompt_tokens: 300, completion_tokens: 14800 } });
+        else if (mode !== "nousage") send({ id: "c1", model, choices: [], usage: { prompt_tokens: 1000, completion_tokens: 200, completion_tokens_details: { reasoning_tokens: 50 } } });
         res.write("data: [DONE]\n\n");
         finished = true;
         res.end();
@@ -453,6 +465,34 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     const last = chats().at(-1)!.body!.messages!;
     assert.deepEqual(last.map((m) => m.role), ["user", "assistant", "user", "assistant", "user"]);
     assert.equal(last[4].content, "넷째 질문\n\n다섯째 질문");
+  });
+
+  it("속도: 생각 토큰을 뺀 출력을 글이 나온 시간으로 나눈다. 생각 토큰 수를 모르면 속도를 내지 않는다", async () => {
+    mode = "think";
+    const conv = service.createConversation();
+    await service.sendTurn(conv.id, { text: "생각하고 답해", targets: [{ id: "local" }], clientRequestId: rid() });
+    const run = (await waitRunsDone(conv.id)).runs[0];
+    assert.equal(run.status, "done");
+    assert.equal(run.text, PIECES.join(""));
+    assert.equal(run.usage?.outputTokens, 14800);
+    assert.equal(run.usage?.thinkingTokens, 14400);
+    assert.equal(run.usage?.thinkingUncounted, undefined);
+    const secs = (Date.parse(run.finishedAt!) - Date.parse(run.usage!.firstOutputAt!)) / 1000;
+    assert.ok(secs >= 1 && secs < 3, `글이 나온 구간 ${secs}`);
+    // 글의 토큰(14800 − 14400 = 400) ÷ 글이 나온 시간. 전체 출력(14800)을 같은 시간으로 나눈 값이 아니다.
+    assert.ok(Math.abs(run.usage!.tokensPerSec! - 400 / secs) < 0.11, `속도 ${run.usage!.tokensPerSec}`);
+    assert.ok(run.usage!.tokensPerSec! < 14800 / secs / 10);
+
+    mode = "thinkbare";
+    const bare = service.createConversation();
+    await service.sendTurn(bare.id, { text: "생각하고 답해", targets: [{ id: "local" }], clientRequestId: rid() });
+    const noCount = (await waitRunsDone(bare.id)).runs[0];
+    assert.equal(noCount.status, "done");
+    assert.equal(noCount.usage?.outputTokens, 14800);
+    assert.equal(noCount.usage?.thinkingTokens, undefined);
+    assert.equal(noCount.usage?.thinkingUncounted, true);
+    assert.equal(noCount.usage?.tokensPerSec, undefined, "글의 토큰 수를 모르면 속도를 비운다");
+    mode = "normal";
   });
 
   it("멈춤: 요청을 끊고 받은 데까지 남긴다", async () => {

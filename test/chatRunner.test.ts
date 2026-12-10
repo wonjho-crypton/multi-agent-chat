@@ -557,6 +557,15 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     // 덩어리로 오는 대상(codex·agy)은 속도를 내지 않는다.
     assert.equal(runner.withSpeed({ outputTokens: 30, firstOutputAt: "2026-12-09T00:00:00.000Z" }, "2026-12-09T00:00:03.000Z", false)?.tokensPerSec, undefined);
     assert.equal(runner.withSpeed({ outputTokens: 30, firstOutputAt: "2026-12-09T00:00:00.000Z" }, "2026-12-09T00:00:00.800Z")?.tokensPerSec, undefined);
+    // 생각 토큰은 출력 토큰의 내역이고 첫 글은 생각 뒤에 나온다 — 글의 토큰만 글이 나온 시간으로 나눈다.
+    // (실제로 본 값: 출력 14813·생각 14386, 글이 나온 구간 2.752초. 전에는 14813 ÷ 2.752 = 5382.6 으로 나왔다.)
+    const thought = { outputTokens: 14813, thinkingTokens: 14386, firstOutputAt: "2026-12-10T10:57:39.707Z" };
+    assert.equal(runner.withSpeed(thought, "2026-12-10T10:57:42.459Z")?.tokensPerSec, 155.2);
+    assert.equal(runner.withSpeed({ outputTokens: 60, thinkingTokens: 30, firstOutputAt: "2026-12-09T00:00:00.000Z" }, "2026-12-09T00:00:03.000Z")?.tokensPerSec, 10);
+    // 생각 조각은 왔는데 생각 토큰 수를 모르거나, 생각 토큰이 출력 이상이면 글의 토큰 수를 알 수 없다 — 비운다.
+    assert.equal(runner.withSpeed({ outputTokens: 30, thinkingUncounted: true, firstOutputAt: "2026-12-09T00:00:00.000Z" }, "2026-12-09T00:00:03.000Z")?.tokensPerSec, undefined);
+    assert.equal(runner.withSpeed({ outputTokens: 30, thinkingTokens: 30, firstOutputAt: "2026-12-09T00:00:00.000Z" }, "2026-12-09T00:00:03.000Z")?.tokensPerSec, undefined);
+    assert.equal(runner.withSpeed({ outputTokens: 30, thinkingTokens: 45, firstOutputAt: "2026-12-09T00:00:00.000Z" }, "2026-12-09T00:00:03.000Z")?.tokensPerSec, undefined);
   });
 
   it("agy 사용량은 이 실행의 단계 합(result 의 대화 누적 값을 쓰지 않는다)", async () => {

@@ -608,9 +608,14 @@ export interface ChatRunUsage {
   limits?: ChatUsageLimit[];
   /** 도구가 알려 준 구독 요금제 이름(예: Codex "prolite"). */
   plan?: string;
-  /** 첫 출력이 나온 시각. */
+  /** 보이는 답 글이 처음 나온 시각(생각이 끝난 뒤다). */
   firstOutputAt?: string;
-  /** 출력 토큰 ÷ (끝난 시각 − 첫 출력 시각). 둘 중 하나라도 모르면 비운다. */
+  /** true 면 서비스가 생각 조각을 흘려 줬지만 생각 토큰 수는 알려 주지 않았다 — 답 글의 토큰 수를 알 수 없어 속도를 셈하지 않는다. */
+  thinkingUncounted?: boolean;
+  /**
+   * 답 글의 속도: (출력 토큰 − 생각 토큰) ÷ (끝난 시각 − 첫 글이 나온 시각). 분자와 분모 모두 보이는 글이 나온 구간이다.
+   * 하나라도 모르면 비운다.
+   */
   tokensPerSec?: number;
 }
 

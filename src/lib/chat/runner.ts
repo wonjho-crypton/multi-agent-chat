@@ -418,7 +418,11 @@ function applyRecords(db: DatabaseSync, run: RunRow, records: StreamRecord[], pa
 }
 
 /**
- * 출력 토큰 ÷ (끝난 시각 − 첫 출력 시각). 하나라도 모르거나 구간이 1초 미만이면 비운다(0 으로 쓰지 않는다).
+ * 답 글의 속도: (출력 토큰 − 생각 토큰) ÷ (끝난 시각 − 첫 글이 나온 시각).
+ * 출력 토큰에는 생각 토큰이 들어 있고(내역으로 온다) 첫 글은 생각이 끝난 뒤에 나온다. 그래서 전체 출력을 글이 나온 시간으로
+ * 나누면 구간이 맞지 않는다(생각 14k·글 0.4k 토큰인 답이 5382.6 tok/s 로 나온 적이 있다). 글이 나온 구간끼리 나눈다.
+ * 비우는 경우(0 으로 쓰지 않는다): 값을 하나라도 모를 때, 구간이 1초 미만일 때, 생각 조각은 왔는데 생각 토큰 수를 모를 때
+ * (thinkingUncounted — 글의 토큰 수를 알 수 없다), 생각 토큰이 출력 토큰 이상일 때.
  * streaming=false(codex·agy)면 항상 비운다 — 답이 덩어리로 한꺼번에 와서 구간이 생성 시간을 뜻하지 않는다
  * (agy 224토큰이 419 tok/s 로 계산된 적이 있다).
  */
@@ -429,8 +433,9 @@ export function withSpeed(usage: ChatRunUsage | null | undefined, finishedAt: st
   const first = usage.firstOutputAt ? Date.parse(usage.firstOutputAt) : NaN;
   const end = Date.parse(finishedAt);
   const seconds = (end - first) / 1000;
-  if (streaming && usage.outputTokens !== undefined && usage.outputTokens > 0 && Number.isFinite(seconds) && seconds >= 1) {
-    out.tokensPerSec = Math.round((usage.outputTokens / seconds) * 10) / 10;
+  const textTokens = usage.outputTokens === undefined || usage.thinkingUncounted ? NaN : usage.outputTokens - (usage.thinkingTokens ?? 0);
+  if (streaming && textTokens > 0 && Number.isFinite(seconds) && seconds >= 1) {
+    out.tokensPerSec = Math.round((textTokens / seconds) * 10) / 10;
   }
   return Object.keys(out).length ? out : null;
 }
@@ -578,6 +583,7 @@ export function startLocalRun(input: { runId: string; conversationId: string; co
   const live = () => !handle.abort.signal.aborted && runtime.local.get(runId) === handle;
   let timer: NodeJS.Timeout | null = null;
   let firstOutputAt: string | null = null;
+  let sawThinking = false;
   let statusNote: string | null = null;
   let shownNote: string | null = null;
 
@@ -634,6 +640,7 @@ export function startLocalRun(input: { runId: string; conversationId: string; co
             schedule();
           },
           onThinking: () => {
+            sawThinking = true;
             if (statusNote) return;
             statusNote = "생각 중";
             schedule();
@@ -644,6 +651,8 @@ export function startLocalRun(input: { runId: string; conversationId: string; co
         // 답이 없으면 지어내지 않고 오류로 둔다.
         if (!cur.text.trim()) return { status: "error", errorText: `${label}: 답변을 내지 않았습니다.` };
         const usage: ChatRunUsage = { ...(result.usage ?? {}), ...(firstOutputAt ? { firstOutputAt } : {}) };
+        // 생각 조각은 왔는데 생각 토큰 수가 없으면 출력 토큰 가운데 답 글의 몫을 알 수 없다 — 속도를 셈하지 않게 표시한다.
+        if (sawThinking && usage.outputTokens !== undefined && usage.thinkingTokens === undefined) usage.thinkingUncounted = true;
         return { status: "done", errorText: null, usage: Object.keys(usage).length ? usage : null, ...(result.model ? { servedModel: result.model } : {}) };
       });
     } catch (error) {
