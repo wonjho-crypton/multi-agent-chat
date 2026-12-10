@@ -14,7 +14,7 @@ import { contextSourceText, contextText } from "@/lib/chat/modelMeta";
 import { TargetLogo, modelLabel, pickDetail, useTargetNames } from "./agentVisual";
 import { t } from "@/lib/chat/i18n";
 
-const POPOVER_MAX_PX = 240;
+export const POPOVER_MAX_PX = 240;
 
 export const SOFT_ACCENT_BORDER = "color-mix(in srgb, var(--chat-accent) 32%, var(--chat-border))";
 

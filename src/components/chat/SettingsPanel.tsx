@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Check, ChevronDown, Eye, EyeOff, Languages, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Check, ChevronDown, Eye, EyeOff, KeyRound, Languages, Pencil, PlugZap, Plus, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
 import { LANGS, LANG_NAMES, isLang, t, type Lang } from "@/lib/chat/i18n";
 import {
   MODEL_SEARCH_OVER,
@@ -9,6 +9,7 @@ import {
   SERVICE_PRESET_GROUPS,
   SERVICE_PRESETS,
   matchesModelQuery,
+  type ChatLoginView,
   type ChatServiceCheckResult,
   type ChatServiceSettingsPatch,
   type ChatServiceSettingsView,
@@ -16,29 +17,40 @@ import {
   type ChatSettingsPatch,
   type ChatSettingsView,
   type ChatTargetId,
+  type ChatTargetInfo,
+  type ChatToolId,
+  type ChatToolLoginView,
   type ChatToolSettingsPatch,
   type ChatToolSettingsView,
 } from "@/lib/chat/types";
+import type { TargetPreference } from "@/lib/chat/clientState";
 import { contextSourceText, contextText, effortRangeText, parseContextInput } from "@/lib/chat/modelMeta";
-import { ICON_BUTTON, TargetLogo } from "./agentVisual";
+import { ICON_BUTTON, TargetLogo, pickDetail } from "./agentVisual";
+import { ModelPopover, POPOVER_MAX_PX } from "./TargetPicker";
 
 const API = "/api/chat/settings";
+const LOGIN_API = "/api/chat/login";
+/** 로그인을 기다리는 동안 상태를 다시 묻는 간격. */
+const LOGIN_POLL_MS = 1500;
+/** 로그인 상태를 읽지 못했을 때 다시 읽는 간격. */
+const LOGIN_RETRY_MS = 4000;
 
 const FOCUS = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)]";
-const BUTTON = `inline-flex min-h-11 shrink-0 items-center justify-center gap-1 rounded-md border px-3 text-[12px] font-semibold transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 disabled:opacity-40 ${FOCUS}`;
+const BUTTON = `inline-flex min-h-11 shrink-0 items-center justify-center gap-1 rounded-md border px-3 text-[12px] font-semibold transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 disabled:opacity-40 sm:min-h-8 ${FOCUS}`;
 // 입력 글자는 16px — 작은 화면에서 눌렀을 때 화면이 확대되지 않게.
 const FIELD = `min-h-11 w-full min-w-0 rounded-md border bg-transparent px-2 text-[16px] transition-colors duration-150 hover:border-[var(--chat-text-muted)] disabled:opacity-40 ${FOCUS}`;
 const LABEL = "text-[11px] font-semibold";
 const BORDER = { borderColor: "var(--chat-border)" } as const;
 const MUTED = { color: "var(--chat-text-muted)" } as const;
 const SECONDARY = { color: "var(--chat-text-secondary)" } as const;
+const WARN = { color: "var(--chat-warn)" } as const;
 
 async function readError(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { error?: unknown };
     if (typeof body.error === "string" && body.error) return body.error;
   } catch { /* 본문 없음 */ }
-  return `요청에 실패했습니다 (${response.status})`;
+  return t("settings.requestFailed", { status: response.status });
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -47,6 +59,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+const JSON_POST = { method: "POST", headers: { "Content-Type": "application/json" } } as const;
+
 interface SaveResult {
   settings: ChatSettingsView;
   createdServiceId?: string;
@@ -54,11 +68,6 @@ interface SaveResult {
 
 /** 저장하고 새 설정을 돌려준다. 실패하면 null(이유는 화면 위쪽에 나온다). */
 type SaveSettings = (patch: ChatSettingsPatch) => Promise<SaveResult | null>;
-
-function statusOf(item: { available: boolean; reason?: string; enabled: boolean }): string {
-  if (!item.available) return item.reason ?? "쓸 수 없음";
-  return item.enabled ? "사용 중" : "꺼 둠";
-}
 
 /** 서비스 id 를 입력칸 id 로 쓸 수 있게 바꾼다("svc:1ab" → "svc-1ab"). */
 function domId(id: string): string {
@@ -72,6 +81,7 @@ function Switch({ on, label, disabled, onChange }: { on: boolean; label: string;
       role="switch"
       aria-checked={on}
       aria-label={label}
+      title={label}
       disabled={disabled}
       onClick={() => onChange(!on)}
       className={`group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md transition-opacity duration-150 active:opacity-70 disabled:opacity-40 ${FOCUS}`}
@@ -101,7 +111,7 @@ function ModelMetaLine({ model }: { model: ChatSettingsModel }) {
     <span className="block text-[11px] leading-4" style={SECONDARY} data-role="model-meta">
       {context && <span title={model.context ? contextSourceText(model.context) : undefined} data-context-source={model.context?.source}>{context}</span>}
       {context && efforts && " · "}
-      {efforts && <span title="받는 생각 수준">{efforts}</span>}
+      {efforts && <span title={t("settings.models.efforts")}>{efforts}</span>}
     </span>
   );
 }
@@ -110,7 +120,7 @@ function ModelMetaLine({ model }: { model: ChatSettingsModel }) {
 function ContextEditor({ model, busy, onSave, onClose }: { model: ChatSettingsModel; busy: boolean; onSave: (value: number | null) => Promise<unknown>; onClose: () => void }) {
   const [text, setText] = useState(model.context?.source === "manual" ? String(model.context.tokens) : "");
   const [bad, setBad] = useState(false);
-  const name = `${model.label} context length`;
+  const name = t("settings.context.name", { name: model.label });
   const errorId = `ctx-error-${domId(model.id)}`;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -127,7 +137,7 @@ function ContextEditor({ model, busy, onSave, onClose }: { model: ChatSettingsMo
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         {/* 칸 위의 한 줄: 평소에는 칸의 이름, 잘못 적었으면 그 자리에 이유(칸 아래에 줄을 더하지 않는다 — 버튼이 칸과 나란히 남는다). */}
         {bad ? (
-          <span id={errorId} className="text-[11px]" style={{ color: "var(--chat-warn)" }}>토큰 수를 숫자로 적어 주십시오 (200000, 200K, 1M).</span>
+          <span id={errorId} className="text-[11px]" style={WARN}>{t("settings.context.bad")}</span>
         ) : (
           <span className="truncate text-[11px]" style={SECONDARY} aria-hidden="true">{name}</span>
         )}
@@ -137,7 +147,7 @@ function ContextEditor({ model, busy, onSave, onClose }: { model: ChatSettingsMo
           style={bad ? { borderColor: "var(--chat-warn)" } : BORDER}
           value={text}
           onChange={(event) => { setText(event.target.value); setBad(false); }}
-          placeholder="토큰 수 (예: 200K, 1M)"
+          placeholder={t("settings.context.placeholder")}
           inputMode="text"
           autoCapitalize="none"
           autoCorrect="off"
@@ -148,10 +158,10 @@ function ContextEditor({ model, busy, onSave, onClose }: { model: ChatSettingsMo
           aria-describedby={bad ? errorId : undefined}
         />
       </div>
-      <button type="submit" className={`${ICON_BUTTON} self-end`} style={SECONDARY} disabled={busy} aria-label={`${model.label} context length 저장`} title="저장">
+      <button type="submit" className={`${ICON_BUTTON} self-end`} style={SECONDARY} disabled={busy} aria-label={t("settings.context.saveOf", { name: model.label })} title={t("common.save")}>
         <Check size={14} aria-hidden="true" />
       </button>
-      <button type="button" className={`${ICON_BUTTON} self-end`} style={SECONDARY} aria-label="취소" title="취소" onClick={onClose}>
+      <button type="button" className={`${ICON_BUTTON} self-end`} style={SECONDARY} aria-label={t("common.cancel")} title={t("common.cancel")} onClick={onClose}>
         <X size={14} aria-hidden="true" />
       </button>
     </form>
@@ -159,7 +169,7 @@ function ContextEditor({ model, busy, onSave, onClose }: { model: ChatSettingsMo
 }
 
 /**
- * 고르는 곳에 보일 모델 목록: 숨기기·직접 넣은 모델 지우기·모델 ID 추가. 도구와 서비스가 함께 쓴다.
+ * 고르는 곳에 보일 모델 목록: 숨기기·직접 넣은 모델 지우기·모델 ID 추가·context length 직접 입력. 도구와 서비스가 함께 쓴다.
  * pick 은 서비스만: on 이면 서버가 알려 준 모델은 고른 것만 보인다(모델이 아주 많은 서비스).
  */
 function ModelList({
@@ -210,14 +220,14 @@ function ModelList({
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <span className={LABEL}>고르는 곳에 보일 모델</span>
-      {models.length === 0 && <p className="break-words text-[11px]" style={MUTED}>{modelsNote ?? "읽은 모델이 없습니다. 모델 ID 를 직접 넣을 수 있습니다."}</p>}
+    <div className="flex min-w-0 flex-col gap-1" data-role="model-list">
+      <span className={LABEL}>{t("settings.models.heading")}</span>
+      {models.length === 0 && <p className="break-words text-[11px]" style={MUTED}>{modelsNote ?? t("settings.models.none")}</p>}
       {models.length > 0 && modelsNote && <p className="break-words text-[11px]" style={MUTED}>{modelsNote}</p>}
       {searchable && (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <label className="relative flex min-w-0 flex-1 basis-40 items-center" htmlFor={`${fieldId}-search`}>
-            <span className="sr-only">{owner} 모델 찾기</span>
+            <span className="sr-only">{t("picker.searchOf", { name: owner })}</span>
             <Search size={14} aria-hidden="true" className="pointer-events-none absolute left-2" style={MUTED} />
             <input
               id={`${fieldId}-search`}
@@ -226,23 +236,27 @@ function ModelList({
               style={BORDER}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="모델 찾기"
+              placeholder={t("picker.search")}
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
               maxLength={200}
             />
           </label>
-          <span className="shrink-0 text-[11px]" style={SECONDARY} data-role="model-count">보임 {models.length - hidden.length} / 전체 {models.length}</span>
+          <span className="shrink-0 text-[11px]" style={SECONDARY} data-role="model-count">{t("settings.models.count", { shown: models.length - hidden.length, total: models.length })}</span>
           {pick && listed.length > 0 && (
             <>
-              <button type="button" className={BUTTON} style={BORDER} disabled={busy || (pick.on && shown.every((id) => id === fixedId))} onClick={() => void onSave({ modelMode: "picked", shownModels: [] })}>모두 숨기기</button>
-              <button type="button" className={BUTTON} style={BORDER} disabled={busy || (!pick.on && hidden.length === 0)} onClick={() => void onSave({ modelMode: "all", hiddenModels: [] })}>모두 보이기</button>
+              <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={busy || (pick.on && shown.every((id) => id === fixedId))} aria-label={t("settings.models.hideAll")} title={t("settings.models.hideAll")} onClick={() => void onSave({ modelMode: "picked", shownModels: [] })}>
+                <EyeOff size={14} aria-hidden="true" />
+              </button>
+              <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={busy || (!pick.on && hidden.length === 0)} aria-label={t("settings.models.showAll")} title={t("settings.models.showAll")} onClick={() => void onSave({ modelMode: "all", hiddenModels: [] })}>
+                <Eye size={14} aria-hidden="true" />
+              </button>
             </>
           )}
         </div>
       )}
-      {searchable && matched.length === 0 && <p className="text-[11px]" style={MUTED}>맞는 모델이 없습니다.</p>}
+      {searchable && matched.length === 0 && <p className="text-[11px]" style={MUTED}>{t("picker.noMatch")}</p>}
       <ul className="flex max-h-80 min-w-0 flex-col overflow-y-auto">
         {matched.map((model) => {
           const isDefault = model.id === fixedId;
@@ -262,15 +276,15 @@ function ModelList({
                 </span>
                 <ModelMetaLine model={model} />
               </span>
-              {model.source === "added" && <span className="shrink-0 text-[11px]" style={MUTED}>직접 넣음</span>}
-              {isDefault && <span className="shrink-0 text-[11px]" style={SECONDARY}>기본</span>}
+              {model.source === "added" && <span className="shrink-0 text-[11px]" style={MUTED}>{t("settings.models.added")}</span>}
+              {isDefault && <span className="shrink-0 text-[11px]" style={SECONDARY}>{t("model.default")}</span>}
               <button
                 type="button"
                 className={ICON_BUTTON}
                 style={SECONDARY}
                 disabled={busy}
-                aria-label={`${model.label} context length 직접 입력`}
-                title="context length 직접 입력"
+                aria-label={t("settings.context.editOf", { name: model.label })}
+                title={t("settings.context.edit")}
                 onClick={() => setEditingContext(model.id)}
               >
                 <Pencil size={14} aria-hidden="true" />
@@ -281,8 +295,8 @@ function ModelList({
                   className={ICON_BUTTON}
                   style={SECONDARY}
                   disabled={busy || isDefault}
-                  aria-label={`${model.id} 삭제`}
-                  title={isDefault ? "기본 모델은 지울 수 없습니다" : "삭제"}
+                  aria-label={t("settings.models.deleteOf", { name: model.id })}
+                  title={isDefault ? t("settings.models.defaultNoDelete") : t("common.delete")}
                   onClick={() => void onSave({ addedModels: added.filter((id) => id !== model.id) })}
                 >
                   <Trash2 size={14} aria-hidden="true" />
@@ -294,8 +308,8 @@ function ModelList({
                   style={SECONDARY}
                   disabled={busy || isDefault}
                   aria-pressed={!model.hidden}
-                  aria-label={`${model.label} 보이기`}
-                  title={isDefault ? "기본 모델은 숨길 수 없습니다" : model.hidden ? "숨김 — 눌러서 보이기" : "보임 — 눌러서 숨기기"}
+                  aria-label={t("settings.models.showOf", { name: model.label })}
+                  title={isDefault ? t("settings.models.defaultNoHide") : model.hidden ? t("settings.models.hiddenPress") : t("settings.models.shownPress")}
                   onClick={() => void onSave(setHidden(model.id, !model.hidden))}
                 >
                   {model.hidden ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
@@ -305,95 +319,252 @@ function ModelList({
           );
         })}
       </ul>
-      <form className="flex min-w-0 items-end gap-2 pt-1" onSubmit={(event) => void addModel(event)}>
+      <form className="flex min-w-0 items-center gap-1 pt-1" onSubmit={(event) => void addModel(event)}>
         <label className="flex min-w-0 flex-1 flex-col gap-1" htmlFor={fieldId}>
-          <span className="sr-only">{owner} 모델 ID 추가</span>
+          <span className="sr-only">{t("settings.models.addOf", { name: owner })}</span>
           <input
             id={fieldId}
             className={FIELD}
             style={BORDER}
             value={newModel}
             onChange={(event) => setNewModel(event.target.value)}
-            placeholder="모델 ID"
+            placeholder={t("settings.models.idPlaceholder")}
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
             maxLength={200}
           />
         </label>
-        <button type="submit" className={BUTTON} style={BORDER} disabled={busy || !newModel.trim()}>
+        <button type="submit" className={ICON_BUTTON} style={SECONDARY} disabled={busy || !newModel.trim()} aria-label={t("settings.models.add")} title={t("settings.models.add")}>
           <Plus size={14} aria-hidden="true" />
-          추가
         </button>
       </form>
     </div>
   );
 }
 
-/** 기본 모델 고르기의 한 줄: 모델 이름 뒤에 context length(알 때만). */
-function optionText(model: ChatSettingsModel): string {
-  const context = contextText(model.context);
-  return context ? `${model.label} · ${context}` : model.label;
+/** 모델 칩에 넣을 모델 목록(숨긴 것은 빼고, 저장한 기본 모델은 숨겼어도 넣는다). */
+function pickableModels(models: ChatSettingsModel[], keep: string | undefined, withEfforts: boolean) {
+  return models
+    .filter((model) => !model.hidden || model.id === keep)
+    .map((model) => ({
+      id: model.id,
+      label: model.label,
+      ...(withEfforts && model.efforts?.length ? { efforts: model.efforts } : {}),
+      ...(withEfforts && model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+      ...(model.context ? { context: model.context } : {}),
+    }));
 }
 
-function ToolCard({ tool, busy, onSave }: { tool: ChatToolSettingsView; busy: boolean; onSave: SaveSettings }) {
-  const saveTool = (patch: ChatToolSettingsPatch) => onSave({ tools: { [tool.id]: patch } });
-  const visible = tool.models.filter((model) => !model.hidden);
-  const baseModel = visible.find((model) => model.id === (tool.defaultModel ?? tool.toolDefaultModel));
-  const efforts = baseModel ? baseModel.efforts ?? [] : [...new Set(visible.flatMap((model) => model.efforts ?? []))];
-  const effortOptions = tool.defaultEffort && !efforts.includes(tool.defaultEffort) ? [...efforts, tool.defaultEffort] : efforts;
-  const fieldId = (name: string) => `settings-${tool.id}-${name}`;
-  // 도구가 정하는 기본 모델: 이름을 알면 이름, context length 를 알면 그 값.
-  const toolDefaultLabel = tool.models.find((model) => model.id === tool.toolDefaultModel)?.label ?? tool.toolDefaultModel;
-  const toolDefaultMeta = [toolDefaultLabel, contextText(tool.toolDefaultContext)].filter(Boolean).join(" · ");
+/**
+ * 도구·서비스 한 줄: 로고 · 이름과 상태 · (로그인) · 모델 칩 · 사용 스위치 · 펼침.
+ * 모델 목록은 칩을 누르면 나오고, 나머지 설정은 펼침 안에 있다. 좁은 화면에서는 로그인·칩이 둘째 줄로 내려간다.
+ */
+function Row({
+  rowKey,
+  target,
+  pref,
+  chipText,
+  dim,
+  status,
+  action,
+  note,
+  enabled,
+  busy,
+  startOpen = false,
+  onPick,
+  onSwitch,
+  children,
+}: {
+  rowKey: string;
+  /** 칩으로 고를 수 있는 모델 목록을 담은 대상. */
+  target: ChatTargetInfo;
+  pref: TargetPreference;
+  chipText: string;
+  dim: boolean;
+  status: ReactNode;
+  action?: ReactNode;
+  /** 줄 아래에 붙는 글(로그인 주소, 실패 이유). */
+  note?: ReactNode;
+  enabled: boolean;
+  busy: boolean;
+  startOpen?: boolean;
+  onPick: (pref: TargetPreference) => void;
+  onSwitch: (next: boolean) => void;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(startOpen);
+  const [picking, setPicking] = useState(false);
+  const [left, setLeft] = useState(0);
+  const headRef = useRef<HTMLDivElement>(null);
+  const chipRef = useRef<HTMLButtonElement>(null);
+  const name = target.label;
+  const bodyId = `settings-${domId(rowKey)}-body`;
+
+  useLayoutEffect(() => {
+    if (!picking) return;
+    const head = headRef.current;
+    const chip = chipRef.current;
+    if (!head || !chip) return;
+    const width = Math.min(POPOVER_MAX_PX, head.clientWidth);
+    setLeft(Math.max(0, Math.min(chip.offsetLeft, head.clientWidth - width)));
+  }, [picking]);
+
+  useEffect(() => {
+    if (!picking) return;
+    // 목록이 화면 아래로 넘어가면 보이는 데까지 올린다.
+    headRef.current?.querySelector('[role="dialog"]')?.scrollIntoView({ block: "nearest" });
+    const onPointer = (event: PointerEvent) => {
+      if (headRef.current && !headRef.current.contains(event.target as Node)) setPicking(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    return () => document.removeEventListener("pointerdown", onPointer);
+  }, [picking]);
 
   return (
-    <section className="flex min-w-0 flex-col gap-3 rounded-lg border p-3 sm:p-4" style={{ ...BORDER, background: "var(--chat-surface)" }} aria-label={`${tool.label} 설정`} data-tool={tool.id}>
-      <div className="flex min-w-0 items-center gap-2">
-        <TargetLogo target={tool.id} size={20} className={tool.enabled && tool.available ? "" : "opacity-60 grayscale"} />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <h4 className="min-w-0 truncate text-sm font-semibold">{tool.label}</h4>
-          <p className="min-w-0 break-words text-[11px]" style={tool.available ? SECONDARY : { color: "var(--chat-warn)" }} data-role="tool-status">{statusOf(tool)}</p>
+    <section className="flex min-w-0 flex-col rounded-lg border" style={{ ...BORDER, background: "var(--chat-surface)" }} aria-label={t("settings.of", { name })} data-row={rowKey}>
+      <div ref={headRef} className="relative flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 sm:px-4">
+        <TargetLogo target={target.id} name={name} size={20} className={dim ? "opacity-60 grayscale" : ""} />
+        <div className="flex min-w-0 flex-1 basis-24 flex-col">
+          <h4 className="min-w-0 truncate text-sm font-semibold">{name}</h4>
+          {status}
         </div>
-        <span className={LABEL} style={SECONDARY} aria-hidden="true">사용</span>
-        <Switch on={tool.enabled} label={`${tool.label} 사용`} disabled={busy} onChange={(next) => void saveTool({ enabled: next })} />
-      </div>
-
-      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-        <label className="flex min-w-0 flex-col gap-1" htmlFor={fieldId("model")}>
-          <span className={LABEL}>기본 모델</span>
-          <select
-            id={fieldId("model")}
-            className={FIELD}
-            style={BORDER}
-            value={tool.defaultModel ?? ""}
+        <div className="order-last flex min-w-0 basis-full items-center gap-2 pl-7 sm:order-none sm:basis-auto sm:pl-0">
+          {action}
+          <button
+            ref={chipRef}
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded={picking}
+            aria-label={`${t("settings.modelOf", { name })} (${chipText})`}
+            title={chipText}
             disabled={busy}
-            onChange={(event) => void saveTool({ defaultModel: event.target.value || null })}
+            onClick={() => setPicking((current) => !current)}
+            className={`inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 rounded-full border px-3 text-[12px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 disabled:opacity-40 sm:min-h-8 sm:max-w-64 ${FOCUS}`}
+            style={{ ...BORDER, color: "var(--chat-text)" }}
+            data-role="model-chip"
           >
-            <option value="">{toolDefaultMeta ? `도구가 정함 · ${toolDefaultMeta}` : "정하지 않음 (도구가 정함)"}</option>
-            {visible.map((model) => <option key={model.id} value={model.id}>{optionText(model)}</option>)}
-          </select>
-        </label>
-        {effortOptions.length > 0 && (
-          <label className="flex min-w-0 flex-col gap-1" htmlFor={fieldId("effort")}>
-            <span className={LABEL}>기본 생각 수준</span>
-            <select
-              id={fieldId("effort")}
-              className={FIELD}
-              style={BORDER}
-              value={tool.defaultEffort ?? ""}
-              disabled={busy}
-              onChange={(event) => void saveTool({ defaultEffort: event.target.value || null })}
-            >
-              <option value="">정하지 않음 (도구가 정함)</option>
-              {effortOptions.map((effort) => <option key={effort} value={effort}>{efforts.includes(effort) ? effort : `${effort} (기본 모델에서는 쓰지 않음)`}</option>)}
-            </select>
-          </label>
+            <span className="min-w-0 truncate">{chipText}</span>
+            <ChevronDown size={12} aria-hidden="true" className={`shrink-0 transition-transform duration-150 ${picking ? "rotate-180" : ""}`} style={MUTED} />
+          </button>
+        </div>
+        <Switch on={enabled} label={t("settings.useOf", { name })} disabled={busy} onChange={onSwitch} />
+        <button
+          type="button"
+          className={ICON_BUTTON}
+          style={SECONDARY}
+          aria-expanded={open}
+          aria-controls={bodyId}
+          aria-label={open ? t("settings.collapseOf", { name }) : t("settings.expandOf", { name })}
+          title={open ? t("common.collapse") : t("common.expand")}
+          onClick={() => setOpen((current) => !current)}
+          data-role="expand"
+        >
+          <ChevronDown size={16} aria-hidden="true" className={`transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
+        </button>
+        {picking && (
+          <ModelPopover
+            target={target}
+            pref={pref}
+            onChange={(next) => { setPicking(false); onPick(next); }}
+            onClose={() => setPicking(false)}
+            left={left}
+            placement="below"
+          />
         )}
       </div>
-
-      <ModelList owner={tool.label} fieldId={fieldId("add")} models={tool.models} defaultModel={tool.defaultModel} modelsNote={tool.modelsNote} busy={busy} onSave={saveTool} />
+      {note}
+      {open && (
+        <div id={bodyId} className="flex min-w-0 flex-col gap-3 border-t p-3 sm:p-4" style={BORDER}>
+          {children}
+        </div>
+      )}
     </section>
+  );
+}
+
+/** 펼침 안의 한 줄: 새 대화에서 이 도구·서비스를 처음부터 골라 둘지. */
+function FirstPick({ name, on, disabled, onChange }: { name: string; on: boolean; disabled: boolean; onChange: (next: boolean) => void }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <span className={`${LABEL} min-w-0 flex-1`}>{t("settings.firstPick")}</span>
+      <Switch on={on} label={t("settings.firstPickOf", { name })} disabled={disabled} onChange={onChange} />
+    </div>
+  );
+}
+
+/** 로그인 상태와, 그 상태에서 할 수 있는 일(로그인·취소). */
+interface LoginControl {
+  view: ChatLoginView | null;
+  busy: boolean;
+  act: (tool: ChatToolId, action: "start" | "cancel") => void;
+}
+
+function loginStatus(tool: ChatToolSettingsView, info: ChatToolLoginView | undefined, canLogin: boolean): { text: string; state: string; style: { color: string } } {
+  if (!info) return tool.available ? { text: t("login.checking"), state: "checking", style: MUTED } : { text: tool.reason ?? t("login.state.missing"), state: "missing", style: WARN };
+  if (info.waiting) return { text: t("login.waiting"), state: "waiting", style: SECONDARY };
+  if (info.state === "in") return { text: t("login.state.in"), state: "in", style: SECONDARY };
+  if (info.state === "missing") return { text: t("login.state.missing"), state: "missing", style: WARN };
+  if (info.state === "unknown") return { text: t("login.state.unknown"), state: "unknown", style: MUTED };
+  // 다른 이름으로 연 화면에서는 버튼 대신 어디서 로그인하는지 적는다.
+  return { text: canLogin ? t("login.state.out") : `${t("login.state.out")} · ${t("login.onThisComputer")}`, state: "out", style: WARN };
+}
+
+function ToolRow({ tool, busy, firstPick, login, onSave, onFirstPick }: { tool: ChatToolSettingsView; busy: boolean; firstPick: boolean; login: LoginControl; onSave: SaveSettings; onFirstPick: (next: boolean) => void }) {
+  const saveTool = (patch: ChatToolSettingsPatch) => onSave({ tools: { [tool.id]: patch } });
+  const info = login.view?.tools.find((item) => item.id === tool.id);
+  const canLogin = login.view?.canLogin ?? false;
+  const status = loginStatus(tool, info, canLogin);
+  const target: ChatTargetInfo = {
+    id: tool.id,
+    label: tool.label,
+    available: true,
+    models: pickableModels(tool.models, tool.defaultModel, true),
+    ...(tool.toolDefaultModel ? { defaultModel: tool.toolDefaultModel } : {}),
+    ...(tool.toolDefaultContext ? { defaultContext: tool.toolDefaultContext } : {}),
+    ...(tool.modelsNote ? { modelsNote: tool.modelsNote } : {}),
+  };
+  const pref: TargetPreference = { ...(tool.defaultModel ? { model: tool.defaultModel } : {}), ...(tool.defaultEffort ? { effort: tool.defaultEffort } : {}) };
+
+  const action = info?.waiting ? (
+    <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={login.busy} aria-label={t("login.cancelOf", { name: tool.label })} title={t("login.cancel")} onClick={() => login.act(tool.id, "cancel")} data-role="login-cancel">
+      <X size={14} aria-hidden="true" />
+    </button>
+  ) : info?.state === "out" && canLogin ? (
+    <button type="button" className={BUTTON} style={{ borderColor: "var(--chat-accent)", color: "var(--chat-accent)" }} disabled={login.busy} aria-label={t("login.buttonOf", { name: tool.label })} onClick={() => login.act(tool.id, "start")} data-role="login">
+      {t("login.button")}
+    </button>
+  ) : null;
+
+  const note = info?.waiting?.url || info?.error ? (
+    <div className="flex min-w-0 flex-col gap-1 pb-2 pl-10 pr-3 sm:pl-11 sm:pr-4">
+      {info.waiting?.url && (
+        <a href={info.waiting.url} target="_blank" rel="noreferrer noopener" className={`min-w-0 break-all text-[11px] underline underline-offset-2 transition-opacity duration-150 hover:opacity-80 active:opacity-70 ${FOCUS}`} style={{ color: "var(--chat-accent)" }} aria-label={`${t("login.openUrl")}: ${info.waiting.url}`} data-role="login-url">
+          {info.waiting.url}
+        </a>
+      )}
+      {info.error && <p role="alert" className="min-w-0 break-words text-[11px]" style={WARN} data-role="login-error">{info.error}</p>}
+    </div>
+  ) : null;
+
+  return (
+    <Row
+      rowKey={tool.id}
+      target={target}
+      pref={pref}
+      chipText={pickDetail(target, pref).text}
+      dim={!(tool.enabled && tool.available)}
+      status={<p className="min-w-0 break-words text-[11px]" style={status.style} role={status.state === "waiting" ? "status" : undefined} data-role="login-state" data-state={status.state}>{status.text}</p>}
+      action={action}
+      note={note}
+      enabled={tool.enabled}
+      busy={busy}
+      onPick={(next) => void saveTool({ defaultModel: next.model ?? null, defaultEffort: next.effort ?? null })}
+      onSwitch={(next) => void saveTool({ enabled: next })}
+    >
+      <FirstPick name={tool.label} on={firstPick} disabled={busy || !tool.enabled} onChange={onFirstPick} />
+      <ModelList owner={tool.label} fieldId={`settings-${tool.id}-add`} models={tool.models} defaultModel={tool.defaultModel} modelsNote={tool.modelsNote} busy={busy} onSave={saveTool} />
+    </Row>
   );
 }
 
@@ -409,22 +580,17 @@ function priceText(value: number | undefined): string {
   return value === undefined ? "" : String(value);
 }
 
-/** 서비스 하나. 머리줄(배지·이름·상태·사용)은 늘 보이고, 누르면 주소·키·단가·모델이 펼쳐진다. */
-function ServiceCard({
-  service,
-  busy,
-  startOpen,
-  onSave,
-  onReload,
-}: {
-  service: ChatServiceSettingsView;
-  busy: boolean;
-  startOpen: boolean;
-  onSave: SaveSettings;
-  /** 설정을 다시 읽는다(연결 확인으로 읽은 모델이 목록에 나오게). */
-  onReload: () => Promise<void>;
-}) {
-  const [open, setOpen] = useState(startOpen);
+/** 서버 주소에서 화면에 보일 부분(호스트). 읽지 못하면 그대로. */
+function hostOf(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).host || baseUrl;
+  } catch {
+    return baseUrl;
+  }
+}
+
+/** 서비스의 서버 주소·키·단가. 마지막 줄에는 결과 글과 아이콘 버튼(저장·연결 확인·키 지우기·삭제)이 함께 있다. */
+function ServiceForm({ service, busy, onSave, onReload }: { service: ChatServiceSettingsView; busy: boolean; onSave: SaveSettings; onReload: () => Promise<void> }) {
   const [name, setName] = useState(service.name);
   const [url, setUrl] = useState(service.baseUrl);
   const [key, setKey] = useState("");
@@ -440,7 +606,6 @@ function ServiceCard({
   const savedIn = priceText(service.priceInputPerM);
   const savedOut = priceText(service.priceOutputPerM);
   const dirty = name.trim() !== service.name || url.trim() !== service.baseUrl || key !== "" || priceIn.trim() !== savedIn || priceOut.trim() !== savedOut;
-  const visible = service.models.filter((model) => !model.hidden);
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -448,11 +613,11 @@ function ServiceCard({
     const nextIn = parsePrice(priceIn);
     const nextOut = parsePrice(priceOut);
     if (nextIn === "bad" || nextOut === "bad") {
-      setFormError("단가는 0 이상의 숫자로 적어 주십시오.");
+      setFormError(t("settings.service.priceBad"));
       return;
     }
     if ((nextIn === null) !== (nextOut === null)) {
-      setFormError("단가는 입력과 출력을 함께 넣거나 함께 비워 주십시오.");
+      setFormError(t("settings.service.pricePair"));
       return;
     }
     setFormError(null);
@@ -479,158 +644,190 @@ function ServiceCard({
     setChecking(true);
     setResult(null);
     try {
-      const data = await request<{ result: ChatServiceCheckResult }>(`${API}/check`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: service.id }) });
+      const data = await request<{ result: ChatServiceCheckResult }>(`${API}/check`, { ...JSON_POST, body: JSON.stringify({ id: service.id }) });
       setResult(data.result);
-      // 읽은 모델이 목록과 기본 모델 고르기에 나오게 다시 읽는다.
+      // 읽은 모델이 목록과 모델 칩에 나오게 다시 읽는다.
       if (data.result.ok || data.result.noModelList) await onReload();
     } catch (error) {
-      setResult({ ok: false, error: error instanceof Error ? error.message : "확인하지 못했습니다" });
+      setResult({ ok: false, error: error instanceof Error ? error.message : t("settings.service.checkFailed") });
     } finally {
       setChecking(false);
     }
   };
 
-  const keyState = service.apiKeySaved ? "저장됨" : service.apiKeyFromEnv ? "환경변수의 키를 씀" : "없음";
+  const keyState = service.apiKeySaved ? t("settings.service.keySaved") : service.apiKeyFromEnv ? t("settings.service.keyEnv") : t("settings.service.keyNone");
+  const resultText = result
+    ? result.ok
+      ? `${t("settings.service.connected", { count: result.modelCount })}${result.models.length ? `: ${result.models.slice(0, 5).join(", ")}${result.modelCount > 5 ? " …" : ""}` : ""}`
+      : result.noModelList
+        ? result.error
+        : t("settings.service.connectFailed", { reason: result.error })
+    : null;
+
   return (
-    <section className="flex min-w-0 flex-col rounded-lg border" style={{ ...BORDER, background: "var(--chat-surface)" }} aria-label={`${service.name} 설정`} data-service={service.id}>
-      <div className="flex min-w-0 items-center gap-2 p-3 sm:px-4">
-        <TargetLogo target={service.id} name={service.name} size={20} className={service.enabled && service.available ? "" : "opacity-60 grayscale"} />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <h4 className="min-w-0 truncate text-sm font-semibold">{service.name}</h4>
-          <p className="min-w-0 truncate text-[11px]" style={service.available ? SECONDARY : { color: "var(--chat-warn)" }} title={statusOf(service)} data-role="service-status">{statusOf(service)}</p>
-        </div>
-        <span className={`${LABEL} hidden sm:inline`} style={SECONDARY} aria-hidden="true">사용</span>
-        <Switch on={service.enabled} label={`${service.name} 사용`} disabled={busy} onChange={(next) => void saveService({ enabled: next })} />
-        <button
-          type="button"
-          className={ICON_BUTTON}
-          style={SECONDARY}
-          aria-expanded={open}
-          aria-controls={fieldId("body")}
-          aria-label={`${service.name} 설정 ${open ? "접기" : "펼치기"}`}
-          title={open ? "접기" : "펼치기"}
-          onClick={() => setOpen((current) => !current)}
-        >
-          <ChevronDown size={16} aria-hidden="true" className={`transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
-        </button>
-      </div>
-
-      {open && (
-        <div id={fieldId("body")} className="flex min-w-0 flex-col gap-3 border-t p-3 sm:p-4" style={BORDER}>
-          <form className="flex min-w-0 flex-col gap-3" onSubmit={(event) => void save(event)} aria-label={`${service.name} 서버`}>
-            <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="flex min-w-0 flex-col gap-1" htmlFor={fieldId("name")}>
-                <span className={LABEL}>이름</span>
-                <input id={fieldId("name")} className={FIELD} style={BORDER} value={name} onChange={(event) => setName(event.target.value)} maxLength={SERVICE_LIMITS.nameChars} required autoComplete="off" />
-              </label>
-              <label className="flex min-w-0 flex-col gap-1" htmlFor={fieldId("url")}>
-                <span className={LABEL}>서버 주소</span>
-                <input
-                  id={fieldId("url")}
-                  type="url"
-                  inputMode="url"
-                  className={FIELD}
-                  style={BORDER}
-                  value={url}
-                  onChange={(event) => setUrl(event.target.value)}
-                  disabled={fromEnv}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  maxLength={500}
-                  required
-                />
-              </label>
-            </div>
-            {fromEnv && <p className="text-[11px]" style={MUTED}>주소는 환경변수 MMC_OPENAI_BASE_URL 의 값입니다. 여기서는 바꾸거나 지울 수 없습니다.</p>}
-            <label className="flex min-w-0 flex-col gap-1" htmlFor={fieldId("key")}>
-              <span className={LABEL}>API 키 <span className="font-normal" style={SECONDARY} data-role="key-state">({keyState})</span></span>
-              <input
-                id={fieldId("key")}
-                type="password"
-                className={FIELD}
-                style={BORDER}
-                value={key}
-                onChange={(event) => setKey(event.target.value)}
-                placeholder={service.apiKeySaved ? "바꾸려면 새 키를 넣습니다" : "서버가 요구할 때만"}
-                autoComplete="off"
-                maxLength={500}
-              />
-              <span className="text-[11px]" style={MUTED}>저장한 키는 다시 보여 주지 않습니다. 서버 주소를 바꾸면 저장한 키는 지워집니다.</span>
-            </label>
-            <div className="grid min-w-0 grid-cols-2 gap-3">
-              <label className="flex min-w-0 flex-col gap-1" htmlFor={fieldId("price-in")}>
-                <span className={LABEL}>입력 단가 <span className="font-normal" style={SECONDARY}>($/100만 토큰)</span></span>
-                <input id={fieldId("price-in")} inputMode="decimal" className={FIELD} style={BORDER} value={priceIn} onChange={(event) => setPriceIn(event.target.value)} placeholder="비움" autoComplete="off" maxLength={12} />
-              </label>
-              <label className="flex min-w-0 flex-col gap-1" htmlFor={fieldId("price-out")}>
-                <span className={LABEL}>출력 단가 <span className="font-normal" style={SECONDARY}>($/100만 토큰)</span></span>
-                <input id={fieldId("price-out")} inputMode="decimal" className={FIELD} style={BORDER} value={priceOut} onChange={(event) => setPriceOut(event.target.value)} placeholder="비움" autoComplete="off" maxLength={12} />
-              </label>
-            </div>
-            <p className="text-[11px]" style={MUTED}>단가를 비우면 금액 없이 토큰만 보입니다. 넣으면 금액이 &quot;추정&quot;으로 보입니다.</p>
-            {formError && <p role="alert" className="break-words text-[12px]" style={{ color: "var(--chat-warn)" }}>{formError}</p>}
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <button type="submit" className={BUTTON} style={{ ...BORDER, ...(dirty ? { color: "var(--chat-accent)" } : {}) }} disabled={busy || !dirty || !name.trim()}>저장</button>
-              <button type="button" className={BUTTON} style={BORDER} disabled={busy || checking || dirty} onClick={() => void check()} title={dirty ? "먼저 저장합니다" : undefined}>
-                {checking ? "확인 중…" : "연결 확인"}
-              </button>
-              {service.apiKeySaved && (
-                <button type="button" className={BUTTON} style={BORDER} disabled={busy} onClick={() => void saveService({ clearApiKey: true })}>키 지우기</button>
-              )}
-              {!fromEnv && !confirmDelete && (
-                <button type="button" className={`${BUTTON} ml-auto`} style={{ ...BORDER, color: "var(--chat-warn)" }} disabled={busy} onClick={() => setConfirmDelete(true)}>
-                  <Trash2 size={14} aria-hidden="true" />
-                  서비스 삭제
-                </button>
-              )}
-              {!fromEnv && confirmDelete && (
-                <span className="ml-auto flex min-w-0 flex-wrap items-center gap-2" role="group" aria-label={`${service.name} 삭제 확인`}>
-                  <button type="button" className={BUTTON} style={{ borderColor: "var(--chat-warn)", color: "var(--chat-warn)" }} disabled={busy} onClick={() => void saveService(null)}>삭제 확인</button>
-                  <button type="button" className={BUTTON} style={BORDER} disabled={busy} onClick={() => setConfirmDelete(false)}>취소</button>
-                </span>
-              )}
-            </div>
-            {confirmDelete && <p className="text-[11px]" style={MUTED}>지워도 이 서비스가 한 옛 답은 남습니다. 새 글은 보낼 수 없게 됩니다.</p>}
-            {result && (
-              <p role="status" className="min-w-0 break-words text-[12px]" style={{ color: result.ok ? "var(--chat-ok)" : "var(--chat-warn)" }} data-role="check-result">
-                {result.ok
-                  ? `연결됨 — 모델 ${result.modelCount}개${result.models.length ? `: ${result.models.slice(0, 5).join(", ")}${result.modelCount > 5 ? " …" : ""}` : ""}`
-                  : result.noModelList
-                    ? result.error
-                    : `연결하지 못했습니다: ${result.error}`}
-              </p>
-            )}
-          </form>
-
-          <label className="flex min-w-0 flex-col gap-1" htmlFor={fieldId("model")}>
-            <span className={LABEL}>기본 모델</span>
-            <select
-              id={fieldId("model")}
-              className={FIELD}
-              style={BORDER}
-              value={service.defaultModel ?? ""}
-              disabled={busy}
-              onChange={(event) => void saveService({ defaultModel: event.target.value || null })}
-            >
-              <option value="">정하지 않음 (목록의 첫 모델)</option>
-              {visible.map((model) => <option key={model.id} value={model.id}>{optionText(model)}</option>)}
-            </select>
-          </label>
-
-          <ModelList
-            owner={service.name}
-            fieldId={fieldId("add")}
-            models={service.models}
-            defaultModel={service.defaultModel}
-            modelsNote={service.modelsNote ?? (service.available ? undefined : service.reason)}
-            busy={busy}
-            pick={{ on: service.pickModels, ...(service.listDefaultModel ? { listDefault: service.listDefaultModel } : {}) }}
-            onSave={saveService}
+    <form className="flex min-w-0 flex-col gap-3" onSubmit={(event) => void save(event)} aria-label={t("settings.service.serverOf", { name: service.name })}>
+      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className="flex min-w-0 flex-col gap-1" htmlFor={fieldId("name")}>
+          <span className={LABEL}>{t("settings.service.name")}</span>
+          <input id={fieldId("name")} className={FIELD} style={BORDER} value={name} onChange={(event) => setName(event.target.value)} maxLength={SERVICE_LIMITS.nameChars} required autoComplete="off" />
+        </label>
+        <label className="flex min-w-0 flex-col gap-1" htmlFor={fieldId("url")}>
+          <span className={LABEL}>{t("settings.service.url")}</span>
+          <input
+            id={fieldId("url")}
+            type="url"
+            inputMode="url"
+            className={FIELD}
+            style={BORDER}
+            value={url}
+            onChange={(event) => setUrl(event.target.value)}
+            disabled={fromEnv}
+            title={fromEnv ? t("settings.service.envNote") : undefined}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            maxLength={500}
+            required
           />
+        </label>
+      </div>
+      {fromEnv && <p className="text-[11px]" style={MUTED}>{t("settings.service.envNote")}</p>}
+      <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-4">
+        <label className="col-span-2 flex min-w-0 flex-col gap-1" htmlFor={fieldId("key")}>
+          <span className={LABEL}>{t("settings.service.key")} <span className="font-normal" style={SECONDARY} data-role="key-state">({keyState})</span></span>
+          <input
+            id={fieldId("key")}
+            type="password"
+            className={FIELD}
+            style={BORDER}
+            value={key}
+            onChange={(event) => setKey(event.target.value)}
+            placeholder={service.apiKeySaved ? t("settings.service.keyReplace") : t("settings.service.keyOptional")}
+            autoComplete="off"
+            maxLength={500}
+          />
+        </label>
+        <label className="flex min-w-0 flex-col gap-1" htmlFor={fieldId("price-in")}>
+          <span className={`${LABEL} truncate`} title={t("settings.service.priceUnit")}>{t("settings.service.priceIn")} <span className="font-normal" style={SECONDARY}>$/1M</span></span>
+          <input id={fieldId("price-in")} inputMode="decimal" className={FIELD} style={BORDER} value={priceIn} onChange={(event) => setPriceIn(event.target.value)} placeholder={t("settings.service.priceEmpty")} title={t("settings.service.priceUnit")} autoComplete="off" maxLength={12} />
+        </label>
+        <label className="flex min-w-0 flex-col gap-1" htmlFor={fieldId("price-out")}>
+          <span className={`${LABEL} truncate`} title={t("settings.service.priceUnit")}>{t("settings.service.priceOut")} <span className="font-normal" style={SECONDARY}>$/1M</span></span>
+          <input id={fieldId("price-out")} inputMode="decimal" className={FIELD} style={BORDER} value={priceOut} onChange={(event) => setPriceOut(event.target.value)} placeholder={t("settings.service.priceEmpty")} title={t("settings.service.priceUnit")} autoComplete="off" maxLength={12} />
+        </label>
+      </div>
+      {/* 결과 글과 버튼이 한 줄에 있다(버튼만 있는 줄을 따로 두지 않는다). */}
+      <div className="flex min-w-0 items-center gap-1">
+        <div className="min-w-0 flex-1 text-[12px]">
+          {formError ? (
+            <p role="alert" className="break-words" style={WARN}>{formError}</p>
+          ) : confirmDelete ? (
+            <p className="break-words text-[11px]" style={MUTED}>{t("settings.service.deleteNote")}</p>
+          ) : checking ? (
+            <p role="status" style={SECONDARY}>{t("settings.service.checking")}</p>
+          ) : resultText ? (
+            <p role="status" className="break-words" style={{ color: result?.ok ? "var(--chat-ok)" : "var(--chat-warn)" }} data-role="check-result">{resultText}</p>
+          ) : null}
         </div>
-      )}
-    </section>
+        {confirmDelete ? (
+          <span className="flex shrink-0 items-center gap-1" role="group" aria-label={t("settings.service.deleteConfirmOf", { name: service.name })}>
+            <button type="button" className={ICON_BUTTON} style={WARN} disabled={busy} aria-label={t("settings.service.deleteConfirm")} title={t("settings.service.deleteConfirm")} onClick={() => void saveService(null)} data-role="delete-confirm">
+              <Check size={14} aria-hidden="true" />
+            </button>
+            <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={busy} aria-label={t("common.cancel")} title={t("common.cancel")} onClick={() => setConfirmDelete(false)}>
+              <X size={14} aria-hidden="true" />
+            </button>
+          </span>
+        ) : (
+          <>
+            <button type="submit" className={ICON_BUTTON} style={dirty ? { color: "var(--chat-accent)" } : SECONDARY} disabled={busy || !dirty || !name.trim()} aria-label={t("settings.service.saveOf", { name: service.name })} title={t("common.save")} data-role="save">
+              <Save size={14} aria-hidden="true" />
+            </button>
+            <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={busy || checking || dirty} aria-label={t("settings.service.checkOf", { name: service.name })} title={dirty ? t("settings.service.saveFirst") : t("settings.service.check")} onClick={() => void check()} data-role="check">
+              <PlugZap size={14} aria-hidden="true" />
+            </button>
+            {service.apiKeySaved && (
+              <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={busy} aria-label={t("settings.service.clearKeyOf", { name: service.name })} title={t("settings.service.clearKey")} onClick={() => void saveService({ clearApiKey: true })} data-role="clear-key">
+                <KeyRound size={14} aria-hidden="true" />
+              </button>
+            )}
+            {!fromEnv && (
+              <button type="button" className={ICON_BUTTON} style={WARN} disabled={busy} aria-label={t("settings.service.deleteOf", { name: service.name })} title={t("settings.service.delete")} onClick={() => setConfirmDelete(true)} data-role="delete">
+                <Trash2 size={14} aria-hidden="true" />
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function ServiceRow({
+  service,
+  busy,
+  startOpen,
+  firstPick,
+  onSave,
+  onReload,
+  onFirstPick,
+}: {
+  service: ChatServiceSettingsView;
+  busy: boolean;
+  startOpen: boolean;
+  firstPick: boolean;
+  onSave: SaveSettings;
+  /** 설정을 다시 읽는다(연결 확인으로 읽은 모델이 목록에 나오게). */
+  onReload: () => Promise<void>;
+  onFirstPick: (next: boolean) => void;
+}) {
+  const saveService = (patch: ChatServiceSettingsPatch | null) => onSave({ services: { [service.id]: patch } });
+  const models = pickableModels(service.models, service.defaultModel, false);
+  // 정하지 않았으면 목록의 첫 모델이 쓰인다 — 칩에는 그 이름을 그대로 보인다.
+  const modelId = service.defaultModel ?? (models.some((model) => model.id === service.listDefaultModel) ? service.listDefaultModel : models[0]?.id);
+  const note = service.modelsNote ?? (service.available ? undefined : service.reason);
+  const target: ChatTargetInfo = {
+    id: service.id,
+    label: service.name,
+    available: true,
+    requiresModel: true,
+    models,
+    ...(modelId ? { defaultModel: modelId } : {}),
+    ...(note ? { modelsNote: note } : {}),
+  };
+  const pref: TargetPreference = modelId ? { model: modelId } : {};
+
+  return (
+    <Row
+      rowKey={service.id}
+      target={target}
+      pref={pref}
+      chipText={modelId ? pickDetail(target, pref).text : t("settings.noModel")}
+      dim={!(service.enabled && service.available)}
+      status={
+        <p className="min-w-0 truncate text-[11px]" style={service.available ? SECONDARY : WARN} title={service.available ? service.baseUrl : service.reason} data-role="service-status">
+          {service.available ? hostOf(service.baseUrl) : service.reason ?? t("target.unavailable")}
+        </p>
+      }
+      enabled={service.enabled}
+      busy={busy}
+      startOpen={startOpen}
+      onPick={(next) => void saveService({ defaultModel: next.model ?? null })}
+      onSwitch={(next) => void saveService({ enabled: next })}
+    >
+      <FirstPick name={service.name} on={firstPick} disabled={busy || !service.enabled} onChange={onFirstPick} />
+      <ServiceForm service={service} busy={busy} onSave={onSave} onReload={onReload} />
+      <ModelList
+        owner={service.name}
+        fieldId={`settings-${domId(service.id)}-add`}
+        models={service.models}
+        defaultModel={service.defaultModel}
+        modelsNote={note}
+        busy={busy}
+        pick={{ on: service.pickModels, ...(service.listDefaultModel ? { listDefault: service.listDefaultModel } : {}) }}
+        onSave={saveService}
+      />
+    </Row>
   );
 }
 
@@ -660,59 +857,78 @@ function AddService({ busy, onSave, onDone }: { busy: boolean; onSave: SaveSetti
   };
 
   return (
-    <form className="flex min-w-0 flex-col gap-3 rounded-lg border p-3 sm:p-4" style={{ ...BORDER, background: "var(--chat-surface)" }} onSubmit={(event) => void submit(event)} aria-label="서비스 추가">
-      <label className="flex min-w-0 flex-col gap-1" htmlFor="settings-add-preset">
-        <span className={LABEL}>출발점</span>
-        <select id="settings-add-preset" className={FIELD} style={BORDER} value={preset} onChange={(event) => pickPreset(event.target.value)} disabled={busy}>
-          {SERVICE_PRESET_GROUPS.map((group) => (
-            <optgroup key={group.key} label={group.label}>
-              {SERVICE_PRESETS.filter((item) => item.group === group.key).map((item) => <option key={item.key} value={item.key}>{item.name || "주소를 직접 적기"}</option>)}
-            </optgroup>
-          ))}
-        </select>
-      </label>
+    <form className="flex min-w-0 flex-col gap-3 rounded-lg border p-3 sm:p-4" style={{ ...BORDER, background: "var(--chat-surface)" }} onSubmit={(event) => void submit(event)} aria-label={t("settings.service.add")} data-role="add-service">
       <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className="flex min-w-0 flex-col gap-1" htmlFor="settings-add-preset">
+          <span className={LABEL}>{t("settings.service.preset")}</span>
+          <select id="settings-add-preset" className={FIELD} style={BORDER} value={preset} onChange={(event) => pickPreset(event.target.value)} disabled={busy}>
+            {SERVICE_PRESET_GROUPS.map((group) => (
+              <optgroup key={group.key} label={group.label}>
+                {SERVICE_PRESETS.filter((item) => item.group === group.key).map((item) => <option key={item.key} value={item.key}>{item.name || t("settings.service.presetCustom")}</option>)}
+              </optgroup>
+            ))}
+          </select>
+        </label>
         <label className="flex min-w-0 flex-col gap-1" htmlFor="settings-add-name">
-          <span className={LABEL}>이름</span>
+          <span className={LABEL}>{t("settings.service.name")}</span>
           <input ref={nameRef} id="settings-add-name" className={FIELD} style={BORDER} value={name} onChange={(event) => setName(event.target.value)} maxLength={SERVICE_LIMITS.nameChars} required autoComplete="off" />
         </label>
-        <label className="flex min-w-0 flex-col gap-1" htmlFor="settings-add-url">
-          <span className={LABEL}>서버 주소</span>
-          <input
-            id="settings-add-url"
-            type="url"
-            inputMode="url"
-            className={FIELD}
-            style={BORDER}
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            placeholder="http://localhost:11434/v1"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            maxLength={500}
-            required
-          />
-        </label>
       </div>
-      <label className="flex min-w-0 flex-col gap-1" htmlFor="settings-add-key">
-        <span className={LABEL}>API 키 <span className="font-normal" style={SECONDARY}>(선택)</span></span>
-        <input id="settings-add-key" type="password" className={FIELD} style={BORDER} value={key} onChange={(event) => setKey(event.target.value)} placeholder="서버가 요구할 때만" autoComplete="off" maxLength={500} />
+      <label className="flex min-w-0 flex-col gap-1" htmlFor="settings-add-url">
+        <span className={LABEL}>{t("settings.service.url")}</span>
+        <input
+          id="settings-add-url"
+          type="url"
+          inputMode="url"
+          className={FIELD}
+          style={BORDER}
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+          placeholder="http://localhost:11434/v1"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          maxLength={500}
+          required
+        />
       </label>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <button type="submit" className={BUTTON} style={{ ...BORDER, color: "var(--chat-accent)" }} disabled={busy || !name.trim() || !url.trim()}>
-          <Plus size={14} aria-hidden="true" />
-          추가
+      {/* 키 칸과 같은 줄에 추가·취소가 있다. */}
+      <div className="flex min-w-0 items-end gap-1">
+        <label className="flex min-w-0 flex-1 flex-col gap-1" htmlFor="settings-add-key">
+          <span className={LABEL}>{t("settings.service.key")} <span className="font-normal" style={SECONDARY}>({t("settings.service.optional")})</span></span>
+          <input id="settings-add-key" type="password" className={FIELD} style={BORDER} value={key} onChange={(event) => setKey(event.target.value)} placeholder={t("settings.service.keyOptional")} autoComplete="off" maxLength={500} />
+        </label>
+        <button type="submit" className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} disabled={busy || !name.trim() || !url.trim()} aria-label={t("settings.service.add")} title={t("settings.service.add")} data-role="add-confirm">
+          <Check size={16} aria-hidden="true" />
         </button>
-        <button type="button" className={BUTTON} style={BORDER} disabled={busy} onClick={onDone}>취소</button>
+        <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={busy} aria-label={t("common.cancel")} title={t("common.cancel")} onClick={onDone}>
+          <X size={16} aria-hidden="true" />
+        </button>
       </div>
     </form>
   );
 }
 
-/** 설정 화면. 바꾸면 바로 저장하고(글 입력은 저장·추가 버튼), 저장한 값은 다음에 보내는 글부터 쓰인다. */
-export function SettingsPanel({ lang, onLanguage, onClose, onChanged }: { lang: Lang; onLanguage: (lang: Lang) => void; onClose: () => void; onChanged: () => void }) {
+/**
+ * 설정 화면. 구독 도구가 위, API 서비스가 아래. 바꾸면 바로 저장하고(글 입력은 저장·추가 버튼), 저장한 값은 다음에 보내는 글부터 쓰인다.
+ * firstRun 이면 닫기 대신 "시작"이 있다 — 저장된 설정도 대화도 없을 때 앱이 이 화면으로 시작한다.
+ */
+export function SettingsPanel({
+  lang,
+  firstRun = false,
+  onLanguage,
+  onClose,
+  onChanged,
+}: {
+  lang: Lang;
+  firstRun?: boolean;
+  onLanguage: (lang: Lang) => void;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
   const [view, setView] = useState<ChatSettingsView | null>(null);
+  const [login, setLogin] = useState<ChatLoginView | null>(null);
+  const [loginBusy, setLoginBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -727,15 +943,55 @@ export function SettingsPanel({ lang, onLanguage, onClose, onChanged }: { lang: 
       setError(null);
       onLanguage(data.settings.language);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "설정을 불러오지 못했습니다.");
+      setError(err instanceof Error ? err.message : t("settings.loadFailed"));
     }
   }, [onLanguage]);
 
+  const loadLogin = useCallback(async (fresh = false) => {
+    try {
+      const data = await request<{ login: ChatLoginView }>(`${LOGIN_API}${fresh ? "?fresh=1" : ""}`);
+      setLogin(data.login);
+    } catch {
+      /* 다음에 다시 읽는다 — 상태는 "확인 중"으로 남는다 */
+    }
+  }, []);
+
   useEffect(() => {
     closeRef.current?.focus();
-    const timer = setTimeout(() => void load(), 0);
+    // 화면을 열 때는 로그인 상태를 새로 묻는다(조금 전에 읽은 값을 쓰지 않는다).
+    const timer = setTimeout(() => { void load(); void loadLogin(true); }, 0);
     return () => clearTimeout(timer);
-  }, [load]);
+  }, [load, loadLogin]);
+
+  // 로그인 상태를 읽지 못했으면 조금 뒤에 다시 읽는다.
+  useEffect(() => {
+    if (login) return;
+    const timer = setInterval(() => void loadLogin(true), LOGIN_RETRY_MS);
+    return () => clearInterval(timer);
+  }, [login, loadLogin]);
+
+  // 로그인을 기다리는 동안 상태를 다시 묻는다. 끝나면 설정도 다시 읽는다(로그인하면 모델 목록이 달라질 수 있다).
+  const waiting = login?.tools.some((item) => item.waiting) ?? false;
+  const wasWaiting = useRef(false);
+  useEffect(() => {
+    if (waiting) {
+      wasWaiting.current = true;
+      const timer = setInterval(() => void loadLogin(), LOGIN_POLL_MS);
+      return () => clearInterval(timer);
+    }
+    if (!wasWaiting.current) return;
+    wasWaiting.current = false;
+    const timer = setTimeout(() => { void load(); onChanged(); }, 0);
+    return () => clearTimeout(timer);
+  }, [waiting, load, loadLogin, onChanged]);
+
+  const actLogin = useCallback((tool: ChatToolId, action: "start" | "cancel") => {
+    setLoginBusy(true);
+    request<{ login: ChatLoginView }>(LOGIN_API, { ...JSON_POST, body: JSON.stringify({ tool, action }) })
+      .then((data) => { setLogin(data.login); setError(null); })
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : t("login.error.read")))
+      .finally(() => setLoginBusy(false));
+  }, []);
 
   const save = useCallback<SaveSettings>(async (patch) => {
     setBusy(true);
@@ -749,7 +1005,7 @@ export function SettingsPanel({ lang, onLanguage, onClose, onChanged }: { lang: 
       onLanguage(data.settings.language);
       return data;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "저장하지 못했습니다.");
+      setError(err instanceof Error ? err.message : t("settings.saveFailed"));
       return null;
     } finally {
       setBusy(false);
@@ -761,23 +1017,31 @@ export function SettingsPanel({ lang, onLanguage, onClose, onChanged }: { lang: 
     onChanged();
   }, [load, onChanged]);
 
-  const toggleDefault = (id: ChatTargetId) => {
+  const setFirstPick = (id: ChatTargetId, on: boolean) => {
     if (!view) return;
-    const next = view.defaultTargets.includes(id) ? view.defaultTargets.filter((item) => item !== id) : [...view.defaultTargets, id];
-    void save({ defaultTargets: next });
+    const rest = view.defaultTargets.filter((item) => item !== id);
+    void save({ defaultTargets: on ? [...rest, id] : rest });
   };
+
+  // "시작": 지금 보이는 언어를 설정에 적어 저장한다 — 설정 파일이 생기므로 다음부터는 채팅으로 시작한다.
+  const start = async () => {
+    if (await save({ language: view?.language ?? lang })) onClose();
+  };
+
+  const loginControl: LoginControl = { view: login, busy: loginBusy, act: actLogin };
 
   return (
     <div
       className="fixed inset-0 z-50 flex min-w-0 flex-col pt-[env(safe-area-inset-top)]"
       role="dialog"
       aria-modal="true"
-      aria-label="설정"
+      aria-label={t("settings.title")}
       style={{ background: "var(--chat-bg)", color: "var(--chat-text)" }}
-      onKeyDown={(event) => { if (event.key === "Escape") onClose(); }}
+      onKeyDown={(event) => { if (event.key === "Escape" && !firstRun) onClose(); }}
+      data-first-run={firstRun ? "true" : undefined}
     >
       <header className="flex min-h-12 min-w-0 shrink-0 items-center gap-2 border-b px-3 sm:min-h-14 sm:px-4" style={{ ...BORDER, background: "var(--chat-surface)" }}>
-        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">설정</h2>
+        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t("settings.title")}</h2>
         {/* 언어: 머리줄 안의 고르는 칸 하나. 이름은 그 언어로 적는다. */}
         <label className="flex shrink-0 items-center gap-1" style={SECONDARY}>
           <Languages size={16} aria-hidden="true" />
@@ -794,58 +1058,50 @@ export function SettingsPanel({ lang, onLanguage, onClose, onChanged }: { lang: 
             {LANGS.map((code) => <option key={code} value={code}>{LANG_NAMES[code]}</option>)}
           </select>
         </label>
-        <button type="button" className={ICON_BUTTON} style={SECONDARY} onClick={() => void load()} aria-label="설정 다시 읽기" title="다시 읽기">
+        <button type="button" className={ICON_BUTTON} style={SECONDARY} onClick={() => { void load(); void loadLogin(true); }} aria-label={t("settings.reload")} title={t("settings.reloadShort")}>
           <RefreshCw size={16} aria-hidden="true" />
         </button>
-        <button ref={closeRef} type="button" className={ICON_BUTTON} style={SECONDARY} onClick={onClose} aria-label="설정 닫기" title="닫기">
-          <X size={16} aria-hidden="true" />
-        </button>
+        {firstRun ? (
+          <button
+            ref={closeRef}
+            type="button"
+            className={`inline-flex min-h-11 shrink-0 items-center justify-center rounded-md px-4 text-[13px] font-semibold transition-opacity duration-150 hover:opacity-90 active:opacity-70 disabled:opacity-40 sm:min-h-8 ${FOCUS}`}
+            style={{ background: "var(--chat-accent)", color: "var(--chat-bg)" }}
+            disabled={busy || !view}
+            onClick={() => void start()}
+            data-role="start"
+          >
+            {t("settings.start")}
+          </button>
+        ) : (
+          <button ref={closeRef} type="button" className={ICON_BUTTON} style={SECONDARY} onClick={onClose} aria-label={t("settings.close")} title={t("common.close")}>
+            <X size={16} aria-hidden="true" />
+          </button>
+        )}
       </header>
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 pb-[calc(env(safe-area-inset-bottom)+16px)] md:px-5">
-        <div className="mx-auto flex w-full min-w-0 max-w-[720px] flex-col gap-4">
+        <div className="mx-auto flex w-full min-w-0 max-w-[720px] flex-col gap-2">
           {error && <p role="alert" className="min-w-0 break-words rounded-md border px-3 py-2 text-[12px]" style={{ borderColor: "var(--chat-warn)", color: "var(--chat-warn)" }}>{error}</p>}
-          {!view && !error && <p role="status" className="text-xs" style={SECONDARY}>설정을 불러오는 중…</p>}
+          {!view && !error && <p role="status" className="text-xs" style={SECONDARY}>{t("settings.loading")}</p>}
           {view && (
             <>
-              <p className="text-[11px]" style={MUTED}>바꾼 값은 다음에 보내는 글부터 쓰입니다. 답하는 중인 실행은 그대로 끝납니다.</p>
-              <section className="flex min-w-0 flex-col gap-2 rounded-lg border p-3 sm:p-4" style={{ ...BORDER, background: "var(--chat-surface)" }} aria-label="새 대화에서 처음 고를 도구">
-                <h3 className="text-sm font-semibold">새 대화에서 처음 고를 도구</h3>
-                <div className="flex min-w-0 flex-wrap gap-2">
-                  {[...view.tools.map((tool) => ({ id: tool.id as ChatTargetId, label: tool.label, enabled: tool.enabled, service: false })), ...view.services.map((service) => ({ id: service.id as ChatTargetId, label: service.name, enabled: service.enabled, service: true }))].map((item) => {
-                    const on = view.defaultTargets.includes(item.id);
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        aria-pressed={on}
-                        disabled={busy || !item.enabled}
-                        onClick={() => toggleDefault(item.id)}
-                        title={item.enabled ? undefined : item.service ? "꺼 둔 서비스입니다" : "꺼 둔 도구입니다"}
-                        className={`${BUTTON} min-w-0 max-w-full`}
-                        style={on ? { borderColor: "var(--chat-accent)", background: "var(--chat-accent-soft)" } : BORDER}
-                      >
-                        <TargetLogo target={item.id} name={item.label} size={14} className={item.enabled ? "" : "opacity-60 grayscale"} />
-                        <span className="min-w-0 truncate">{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="text-[11px]" style={MUTED}>하나도 고르지 않으면 마지막으로 골랐던 도구가 골라져 있습니다.</p>
+              <section className="flex min-w-0 flex-col gap-2" aria-label={t("settings.group.tools")} data-role="tools">
+                <h3 className="text-xs font-semibold" style={SECONDARY}>{t("settings.group.tools")}</h3>
+                {view.tools.map((tool) => (
+                  <ToolRow key={tool.id} tool={tool} busy={busy} firstPick={view.defaultTargets.includes(tool.id)} login={loginControl} onSave={save} onFirstPick={(next) => setFirstPick(tool.id, next)} />
+                ))}
               </section>
 
-              <h3 className="pt-2 text-xs font-semibold" style={SECONDARY}>도구</h3>
-              {view.tools.map((tool) => <ToolCard key={tool.id} tool={tool} busy={busy} onSave={save} />)}
-
-              <section className="flex min-w-0 flex-col gap-4" aria-label="모델 서비스">
-                <div className="flex min-w-0 items-center gap-2 pt-2">
-                  <h3 className="min-w-0 flex-1 text-xs font-semibold" style={SECONDARY}>모델 서비스</h3>
-                  <button type="button" className={BUTTON} style={BORDER} disabled={busy || adding || view.services.length >= SERVICE_LIMITS.maxServices} onClick={() => setAdding(true)}>
-                    <Plus size={14} aria-hidden="true" />
-                    서비스 추가
+              <section className="flex min-w-0 flex-col gap-2 pt-4" aria-label={t("settings.group.services")} data-role="services">
+                <div className="flex min-w-0 items-center gap-2">
+                  <h3 className="min-w-0 flex-1 text-xs font-semibold" style={SECONDARY}>{t("settings.group.services")}</h3>
+                  <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={busy || adding || view.services.length >= SERVICE_LIMITS.maxServices} aria-label={t("settings.service.add")} title={t("settings.service.add")} onClick={() => setAdding(true)} data-role="add-service-open">
+                    <Plus size={16} aria-hidden="true" />
                   </button>
                 </div>
-                {view.services.length === 0 && !adding && <p className="text-[11px]" style={MUTED}>등록한 서비스가 없습니다. OpenAI 호환 주소를 가진 서버를 추가할 수 있습니다.</p>}
-                {view.services.map((service) => <ServiceCard key={service.id} service={service} busy={busy} startOpen={service.id === openId} onSave={save} onReload={reload} />)}
+                {view.services.map((service) => (
+                  <ServiceRow key={service.id} service={service} busy={busy} startOpen={service.id === openId} firstPick={view.defaultTargets.includes(service.id)} onSave={save} onReload={reload} onFirstPick={(next) => setFirstPick(service.id, next)} />
+                ))}
                 {adding && <AddService busy={busy} onSave={save} onDone={() => setAdding(false)} />}
               </section>
             </>

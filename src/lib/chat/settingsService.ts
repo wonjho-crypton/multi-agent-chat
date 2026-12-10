@@ -31,6 +31,7 @@ function modelRows(info: ChatTargetInfo, saved: ModelVisibility & { modelContext
     id: model.id,
     label: model.label,
     ...(model.efforts?.length ? { efforts: model.efforts } : {}),
+    ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
     source: "tool",
     hidden: isHidden(model.id),
     ...(model.context ? { context: model.context } : {}),
