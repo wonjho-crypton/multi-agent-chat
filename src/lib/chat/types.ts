@@ -2,16 +2,71 @@
  * 서버와 화면이 함께 쓰는 계약. Node 전용 모듈을 import 하지 않는다(브라우저 번들에 들어간다).
  */
 
-export type ChatTargetId = "claude" | "codex" | "agy" | "local";
+/** 명령줄 도구. 이 셋은 고정이다. */
+export type ChatToolId = "claude" | "codex" | "agy";
 
-export const CHAT_TARGET_IDS: readonly ChatTargetId[] = ["claude", "codex", "agy", "local"];
+export const CHAT_TOOL_IDS: readonly ChatToolId[] = ["claude", "codex", "agy"];
 
-export const CHAT_TARGET_LABEL: Record<ChatTargetId, string> = {
+export const CHAT_TOOL_LABEL: Record<ChatToolId, string> = {
   claude: "Claude Code",
   codex: "Codex",
   agy: "Agy",
-  local: "Local",
 };
+
+/**
+ * 모델 서비스(OpenAI 호환 서버) 하나의 id. 설정 화면에서 추가한 서비스는 `svc:<짧은 id>`,
+ * 예전의 한 칸짜리 서버 설정과 환경변수(MMC_OPENAI_BASE_URL)로 정한 서비스는 "local" 을 그대로 쓴다 — 옛 대화 기록의 target 과 맞는다.
+ */
+export type ChatServiceId = "local" | `svc:${string}`;
+
+export const LOCAL_SERVICE_ID = "local";
+
+/** 답할 수 있는 대상: 도구 셋 + 설정에 등록한 서비스들. */
+export type ChatTargetId = ChatToolId | ChatServiceId;
+
+const SERVICE_ID = /^svc:[a-z0-9]{2,24}$/;
+
+export function isToolId(value: unknown): value is ChatToolId {
+  return typeof value === "string" && (CHAT_TOOL_IDS as readonly string[]).includes(value);
+}
+
+/** 서비스 id 의 모양인지. 그 서비스가 지금 설정에 있는지는 보지 않는다. */
+export function isServiceId(value: unknown): value is ChatServiceId {
+  return value === LOCAL_SERVICE_ID || (typeof value === "string" && SERVICE_ID.test(value));
+}
+
+export function isTargetId(value: unknown): value is ChatTargetId {
+  return isToolId(value) || isServiceId(value);
+}
+
+/**
+ * 대상의 화면 이름. 도구는 고정된 이름, 서비스는 names(지금 설정의 이름이나 기록에 남은 이름)에서 찾는다.
+ * 이름을 모르는 서비스(지워진 뒤 이름이 남지 않은 것)는 "Local"(옛 한 칸) 또는 "서비스".
+ */
+export function targetLabel(id: string, names?: Readonly<Record<string, string | undefined>>): string {
+  if (isToolId(id)) return CHAT_TOOL_LABEL[id];
+  return names?.[id] || (id === LOCAL_SERVICE_ID ? "Local" : "서비스");
+}
+
+/** 서비스 배지 색의 가짓수. `svc:` 뒤 첫 글자(숫자)가 색 자리다 — id 만으로 색이 정해져 서비스를 지운 뒤에도 옛 답의 색이 같다. */
+export const SERVICE_COLOR_SLOTS = 6;
+
+export function serviceColorSlot(id: string): number {
+  if (id === LOCAL_SERVICE_ID) return 0;
+  const digit = Number.parseInt(id.slice(4, 5), 36);
+  return Number.isFinite(digit) ? digit % SERVICE_COLOR_SLOTS : 0;
+}
+
+/** 서비스를 추가할 때 고르는 출발점. 주소만 미리 채운다(이름은 고칠 수 있다). 단가는 채우지 않는다. */
+export const SERVICE_PRESETS: readonly { key: string; name: string; baseUrl: string }[] = [
+  { key: "ollama", name: "Ollama", baseUrl: "http://localhost:11434/v1" },
+  { key: "lmstudio", name: "LM Studio", baseUrl: "http://localhost:1234/v1" },
+  { key: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+  { key: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+  { key: "custom", name: "", baseUrl: "" },
+];
+
+export const SERVICE_LIMITS = { maxServices: 20, nameChars: 40, maxPricePerM: 100_000 } as const;
 
 /**
  * 한 번의 전송에서 고른 대상.
@@ -66,10 +121,10 @@ export interface ChatSettingsModel {
 }
 
 export interface ChatToolSettingsView {
-  id: ChatTargetId;
+  id: ChatToolId;
   label: string;
   enabled: boolean;
-  /** 켰을 때 쓸 수 있는지(설치·설정 상태). enabled 와는 따로다. */
+  /** 켰을 때 쓸 수 있는지(설치 상태). enabled 와는 따로다. */
   available: boolean;
   reason?: string;
   modelsNote?: string;
@@ -81,34 +136,71 @@ export interface ChatToolSettingsView {
   defaultEffort?: string;
 }
 
-/** GET/PUT /api/chat/settings 응답. API 키는 값이 아니라 저장 여부만 싣는다. */
+/** 설정 화면에 보이는 서비스 하나. API 키는 값이 아니라 저장 여부만 싣는다. */
+export interface ChatServiceSettingsView {
+  id: ChatServiceId;
+  name: string;
+  enabled: boolean;
+  /** 지금 쓰는 서버 주소. */
+  baseUrl: string;
+  /** env: 주소가 환경변수(MMC_OPENAI_BASE_URL)의 값이다 — 화면에서 주소를 고치거나 서비스를 지울 수 없다. */
+  source: "settings" | "env";
+  apiKeySaved: boolean;
+  apiKeyFromEnv: boolean;
+  /** 켰을 때 쓸 수 있는지(보낼 모델을 정할 수 있는지). */
+  available: boolean;
+  reason?: string;
+  modelsNote?: string;
+  /** source "tool" 은 서버가 알려 준 모델, "added" 는 직접 넣은 모델. */
+  models: ChatSettingsModel[];
+  /** 저장한 기본 모델. 없으면 목록의 첫 모델. */
+  defaultModel?: string;
+  /** 단가(100만 토큰당 달러). 둘 다 있을 때만 금액을 추정한다. */
+  priceInputPerM?: number;
+  priceOutputPerM?: number;
+}
+
+/** GET/PUT /api/chat/settings 응답. */
 export interface ChatSettingsView {
   tools: ChatToolSettingsView[];
-  local: {
-    /** 지금 쓰는 서버 주소. */
-    baseUrl?: string;
-    baseUrlSource: "settings" | "env" | "none";
-    apiKeySaved: boolean;
-    apiKeyFromEnv: boolean;
-  };
+  services: ChatServiceSettingsView[];
   defaultTargets: ChatTargetId[];
+}
+
+export interface ChatToolSettingsPatch {
+  enabled?: boolean;
+  defaultModel?: string | null;
+  defaultEffort?: string | null;
+  addedModels?: string[];
+  hiddenModels?: string[];
+}
+
+export interface ChatServiceSettingsPatch {
+  name?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  enabled?: boolean;
+  defaultModel?: string | null;
+  addedModels?: string[];
+  hiddenModels?: string[];
+  /** 단가는 입력·출력을 함께 넣거나 함께 지운다(null). */
+  priceInputPerM?: number | null;
+  priceOutputPerM?: number | null;
 }
 
 /** PUT /api/chat/settings 요청. 바꿀 항목만 싣는다. null 은 "지움". */
 export interface ChatSettingsPatch {
-  tools?: Partial<Record<ChatTargetId, {
-    enabled?: boolean;
-    defaultModel?: string | null;
-    defaultEffort?: string | null;
-    addedModels?: string[];
-    hiddenModels?: string[];
-  }>>;
-  local?: { baseUrl?: string | null; apiKey?: string; clearApiKey?: boolean };
+  tools?: Partial<Record<ChatToolId, ChatToolSettingsPatch>>;
+  /** 서비스 id → 바꿀 항목. null 이면 그 서비스를 지운다. */
+  services?: Record<string, ChatServiceSettingsPatch | null>;
+  /** 새 서비스. id 는 서버가 붙이고 응답의 createdServiceId 로 알려 준다. */
+  addService?: { name: string; baseUrl: string; apiKey?: string };
   defaultTargets?: ChatTargetId[] | null;
 }
 
-/** POST /api/chat/settings/check 응답. 저장된 Local 설정으로 모델 목록을 읽어 본 결과. */
-export type ChatLocalCheckResult = { ok: true; modelCount: number; models: string[] } | { ok: false; error: string };
+/** POST /api/chat/settings/check 응답. 저장된 서비스 설정으로 모델 목록을 읽어 본 결과. */
+export type ChatServiceCheckResult = { ok: true; modelCount: number; models: string[] } | { ok: false; error: string };
 
 /** 질문에 붙인 사진·파일. 서버가 저장하고, 각 도구에는 저장된 파일 경로로 넘긴다. */
 export interface ChatAttachment {
@@ -136,6 +228,8 @@ export interface ChatConversationSummary {
   running: boolean;
   /** 이 대화에서 답(종합 포함)을 한 대상. 처음 참여한 순서. */
   participants: ChatTargetId[];
+  /** participants 가운데 서비스의 이름(그때 기록에 남긴 글). 서비스를 지운 뒤에도 이 이름으로 보인다. */
+  participantLabels?: Record<string, string>;
 }
 
 export interface ChatTurn {
@@ -156,6 +250,8 @@ export interface MeetingSeat {
   /** 회의 안에서의 자리 id. 참석자는 "s1","s2"…, 모델 간사는 "f". */
   id: string;
   target: ChatTargetId;
+  /** target 이 서비스일 때 그 서비스의 이름(자리를 만들 때의 글). */
+  targetLabel?: string;
   model?: string;
   effort?: string;
   /** 발언록과 화면에 쓰는 이름. 비워 보내면 서버가 채운다("Codex", 같은 대상이 둘이면 "Codex 2"). */
@@ -342,6 +438,8 @@ export interface ChatRunUsage {
   costUsd?: number;
   /** true 면 costUsd 는 도구가 준 값이 아니라 서버가 토큰 수에 공개 단가를 곱해 셈한 값이다(단가를 모르는 모델은 셈하지 않는다). */
   costEstimated?: boolean;
+  /** "service": costUsd 는 설정 화면에 넣은 그 서비스의 단가로 셈한 추정값이다(costEstimated 도 true). */
+  costBasis?: "service";
   /** 입력 토큰 가운데 캐시에서 읽은 몫(도구가 알려 줄 때만). inputTokens 에 이미 들어 있다. */
   cachedInputTokens?: number;
   /** 구독 한도 사용률. 있으면 이 도구는 구독으로 돈 것이다. */
@@ -359,6 +457,8 @@ export interface ChatRun {
   conversationId: string;
   turnId: string;
   target: ChatTargetId;
+  /** target 이 서비스일 때 그 서비스의 이름(보낼 때의 글). 서비스를 지운 뒤에도 이 이름으로 보인다. */
+  targetLabel?: string;
   /** 고른 모델. 비어 있으면 도구 기본값으로 실행한 것. */
   model?: string;
   effort?: string;

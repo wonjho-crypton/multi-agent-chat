@@ -4,7 +4,6 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ListOrdered, Loader2, Minus, Plus, Users, Workflow, X } from "lucide-react";
 import {
   CHAT_LIMITS,
-  CHAT_TARGET_LABEL,
   MEETING_LIMITS,
   type ChatTargetId,
   type ChatTargetInfo,
@@ -24,7 +23,7 @@ import {
   type TargetPreference,
 } from "@/lib/chat/clientState";
 import { ModelPopover, SOFT_ACCENT_BORDER, chipDetail } from "./TargetPicker";
-import { ICON_BUTTON, TARGET_SHORT_LABEL, TargetLogo } from "./agentVisual";
+import { ICON_BUTTON, TargetLogo, useTargetNames } from "./agentVisual";
 
 const STORAGE_KEY = "mmc:meetingSetup";
 
@@ -150,8 +149,10 @@ function SeatModelPicker({
     };
   }, [open]);
 
-  const name = CHAT_TARGET_LABEL[value.target];
-  const info: ChatTargetInfo = targets.find((target) => target.id === value.target) ?? { id: value.target, label: name, available: false };
+  const naming = useTargetNames();
+  const known = targets.find((target) => target.id === value.target);
+  const name = known?.label ?? naming.label(value.target);
+  const info: ChatTargetInfo = known ?? { id: value.target, label: name, available: false };
   const pref = sanitizePreference(info, value);
   const reason = info.available ? null : info.reason ?? "쓸 수 없음";
   const detail = reason ?? chipDetail(info, pref);
@@ -179,8 +180,8 @@ function SeatModelPicker({
         className={`inline-flex min-h-11 min-w-0 items-center gap-1 rounded-md border px-2 text-left text-[11px] font-medium transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8 ${className}`}
         style={{ borderColor: open ? SOFT_ACCENT_BORDER : "var(--chat-border)", color: "var(--chat-text)" }}
       >
-        <TargetLogo target={value.target} size={16} className={reason ? "opacity-60 grayscale" : ""} />
-        <span className="shrink-0 whitespace-nowrap">{TARGET_SHORT_LABEL[value.target]}</span>
+        <TargetLogo target={value.target} name={name} size={16} className={reason ? "opacity-60 grayscale" : ""} />
+        <span className="max-w-[12ch] shrink-0 truncate whitespace-nowrap">{known ? naming.short(value.target) : name}</span>
         <span className="min-w-0 flex-1 truncate text-[10px] font-normal" style={{ color: reason ? "var(--chat-warn)" : "var(--chat-text-secondary)" }}>{detail}</span>
         <ChevronDown size={12} aria-hidden="true" className={`shrink-0 transition-transform duration-150 ${open ? "rotate-180" : ""}`} style={{ color: "var(--chat-text-muted)" }} />
       </button>
@@ -198,7 +199,7 @@ function SeatModelPicker({
               <div role="radiogroup" aria-label="대상" className="flex min-w-0 flex-wrap gap-1">
                 {targets.map((target) => {
                   const on = target.id === info.id;
-                  const targetName = CHAT_TARGET_LABEL[target.id];
+                  const targetName = target.label;
                   return (
                     <button
                       key={target.id}
@@ -212,7 +213,7 @@ function SeatModelPicker({
                       className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-7 sm:min-w-7"
                       style={{ borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)", background: on ? "var(--chat-accent-soft)" : "transparent" }}
                     >
-                      <TargetLogo target={target.id} size={14} />
+                      <TargetLogo target={target.id} name={target.label} size={14} />
                     </button>
                   );
                 })}
@@ -290,6 +291,7 @@ export function MeetingSetup({
   /** 주소(?mode=pipeline)가 정한 방식. 없으면 마지막으로 고른 방식. */
   initialMode?: MeetingMode;
 }) {
+  const naming = useTargetNames();
   const [initial] = useState(() => loadSetup(targets, selected, prefs, initialMode));
   const [setup, setSetupState] = useState<SetupState>(initial.setup);
   const [kept, setKept] = useState(initial.kept);
@@ -579,7 +581,7 @@ export function MeetingSetup({
                 단계
               </span>
               {targets.map((target) => {
-                const targetName = CHAT_TARGET_LABEL[target.id];
+                const targetName = target.label;
                 return (
                   <button
                     key={target.id}
@@ -591,15 +593,15 @@ export function MeetingSetup({
                     className={PILL_CLASS}
                     style={{ borderColor: "var(--chat-border)", color: "var(--chat-text-secondary)" }}
                   >
-                    <TargetLogo target={target.id} size={14} className={target.available ? "" : "opacity-60 grayscale"} />
-                    {TARGET_SHORT_LABEL[target.id]}
+                    <TargetLogo target={target.id} name={target.label} size={14} className={target.available ? "" : "opacity-60 grayscale"} />
+                    <span className="max-w-[14ch] truncate">{naming.short(target.id)}</span>
                   </button>
                 );
               })}
             </div>
             {unavailable.length > 0 && (
               <p className="break-words text-[10px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>
-                {unavailable.map((target) => `${CHAT_TARGET_LABEL[target.id]}: ${target.reason ?? "쓸 수 없음"}`).join(" · ")}
+                {unavailable.map((target) => `${target.label}: ${target.reason ?? "쓸 수 없음"}`).join(" · ")}
               </p>
             )}
           </div>
@@ -670,7 +672,7 @@ export function MeetingSetup({
             참석자
           </span>
           {targets.map((target) => {
-            const targetName = CHAT_TARGET_LABEL[target.id];
+            const targetName = target.label;
             return (
               <button
                 key={target.id}
@@ -682,15 +684,15 @@ export function MeetingSetup({
                 className={PILL_CLASS}
                 style={{ borderColor: "var(--chat-border)", color: "var(--chat-text-secondary)" }}
               >
-                <TargetLogo target={target.id} size={14} className={target.available ? "" : "opacity-60 grayscale"} />
-                {TARGET_SHORT_LABEL[target.id]}
+                <TargetLogo target={target.id} name={target.label} size={14} className={target.available ? "" : "opacity-60 grayscale"} />
+                <span className="max-w-[14ch] truncate">{naming.short(target.id)}</span>
               </button>
             );
           })}
         </div>
         {unavailable.length > 0 && (
           <p className="break-words text-[10px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>
-            {unavailable.map((target) => `${CHAT_TARGET_LABEL[target.id]}: ${target.reason ?? "쓸 수 없음"}`).join(" · ")}
+            {unavailable.map((target) => `${target.label}: ${target.reason ?? "쓸 수 없음"}`).join(" · ")}
           </p>
         )}
       </div>

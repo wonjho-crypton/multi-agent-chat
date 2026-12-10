@@ -22,10 +22,11 @@ import {
   type RunRow,
 } from "./db.ts";
 import { runDir, workRoot } from "./paths.ts";
-import { CHAT_LIMITS, type ChatRunStep, type ChatRunUsage } from "./types.ts";
+import { CHAT_LIMITS, isServiceId, type ChatRunStep, type ChatRunUsage } from "./types.ts";
 import { mergeLimits, readCodexLimits } from "./usageLimits.ts";
-import { withEstimatedCost } from "./pricing.ts";
-import { LocalRequestError, streamChatCompletion, type LocalConfig, type LocalMessage } from "./openaiCompat.ts";
+import { withEstimatedCost, withServiceCost, type ServicePrice } from "./pricing.ts";
+import { LocalRequestError, scrub, streamChatCompletion, type LocalConfig, type LocalMessage } from "./openaiCompat.ts";
+import { findService } from "./settings.ts";
 
 /**
  * 실행기. 서버가 끊겨도 기록이 빠지거나 겹치지 않게 한다.
@@ -433,12 +434,25 @@ export function withSpeed(usage: ChatRunUsage | null | undefined, finishedAt: st
   return Object.keys(out).length ? out : null;
 }
 
+/** 설정에 넣어 둔 서비스 단가. 서비스가 지워졌거나 설정을 읽지 못하면 없음(금액을 셈하지 않는다). */
+function servicePrice(id: string): ServicePrice | null {
+  try {
+    const service = findService(id);
+    return service ? { inputPerM: service.priceInputPerM, outputPerM: service.priceOutputPerM } : null;
+  } catch {
+    return null;
+  }
+}
+
 function finishRun(db: DatabaseSync, runId: string, patch: RunPatch): RunRow {
   const finishedAt = nowIso();
   const cur = getRun(db, runId);
-  const streaming = cur?.target === "claude" || cur?.target === "local";
+  const service = !!cur && isServiceId(cur.target);
+  const streaming = cur?.target === "claude" || service;
   const model = (patch.servedModel !== undefined ? patch.servedModel : cur?.servedModel) ?? cur?.model ?? null;
-  const usage = withEstimatedCost(withSpeed(patch.usage !== undefined ? patch.usage : cur?.usage ?? null, finishedAt, streaming), model);
+  const timed = withSpeed(patch.usage !== undefined ? patch.usage : cur?.usage ?? null, finishedAt, streaming);
+  // 서비스의 금액은 설정에 넣은 그 서비스의 단가로만 셈한다(없으면 토큰만). 도구는 공개 단가표로 환산한다.
+  const usage = service ? withServiceCost(timed, servicePrice(cur.target)) : withEstimatedCost(timed, model);
   patchRun(db, runId, { ...patch, usage, statusText: null, finishedAt });
   const done = getRun(db, runId)!;
   appendEvent(db, done.conversationId, done.id, { type: "run.finished", run: publicRun(done) });
@@ -484,7 +498,7 @@ export function syncCliRun(runId: string): void {
   const first = tx((db) => getRun(db, runId));
   if (!first || first.status !== "running") return;
   const conversationId = first.conversationId;
-  if (first.target === "local") {
+  if (isServiceId(first.target)) {
     syncLocalRun(first);
     return;
   }
@@ -544,18 +558,19 @@ export function syncCliRun(runId: string): void {
   if (changed) notifyConversation(conversationId);
 }
 
-// ── local 도구(OpenAI 호환 서버) ───────────────────────────────────────
+// ── 모델 서비스(OpenAI 호환 서버) ──────────────────────────────────────
 
 const LOCAL_FLUSH_MS = 80;
 export const LOCAL_LOST_NOTE = "서버가 다시 시작되어 답이 끊겼습니다.";
 
 /**
- * local run 을 시작한다. 요청은 이 서버 프로세스 안에서 돌고, 받은 조각을 짧은 간격으로 모아 DB 와 기록에 쓴다.
+ * 서비스로 보내는 run 을 시작한다. label 은 오류 글에 쓰는 서비스 이름이다. 요청은 이 서버 프로세스 안에서 돌고, 받은 조각을 짧은 간격으로 모아 DB 와 기록에 쓴다.
  * 끝나면 완료, 서버가 오류를 주거나 연결이 끊기면 그 이유와 함께 오류로 끝낸다. 받은 데까지의 답은 남긴다.
  * 중단(stopRun)하면 요청을 끊고 아무것도 더 쓰지 않는다 — 마무리는 stopRun 이 한다.
  */
-export function startLocalRun(input: { runId: string; conversationId: string; config: LocalConfig; model: string; messages: LocalMessage[] }): void {
+export function startLocalRun(input: { runId: string; conversationId: string; config: LocalConfig; model: string; messages: LocalMessage[]; label?: string }): void {
   const { runId, conversationId } = input;
+  const label = input.label ?? "Local";
   const runtime = rt();
   const handle: LocalHandle = { abort: new AbortController(), pending: "" };
   runtime.local.set(runId, handle);
@@ -626,13 +641,13 @@ export function startLocalRun(input: { runId: string; conversationId: string; co
       );
       finish((cur) => {
         // 답이 없으면 지어내지 않고 오류로 둔다.
-        if (!cur.text.trim()) return { status: "error", errorText: "Local 이 답변을 내지 않았습니다." };
+        if (!cur.text.trim()) return { status: "error", errorText: `${label}: 답변을 내지 않았습니다.` };
         const usage: ChatRunUsage = { ...(result.usage ?? {}), ...(firstOutputAt ? { firstOutputAt } : {}) };
         return { status: "done", errorText: null, usage: Object.keys(usage).length ? usage : null, ...(result.model ? { servedModel: result.model } : {}) };
       });
     } catch (error) {
       if (handle.abort.signal.aborted) return;
-      const message = error instanceof LocalRequestError ? error.message : `Local 요청에 실패했습니다: ${error instanceof Error ? error.message : String(error)}`;
+      const message = error instanceof LocalRequestError ? error.message : scrub(`${label}: 요청에 실패했습니다: ${error instanceof Error ? error.message : String(error)}`, input.config);
       finish(() => ({ status: "error", errorText: message }));
     } finally {
       if (timer) clearTimeout(timer);
@@ -644,7 +659,7 @@ export function startLocalRun(input: { runId: string; conversationId: string; co
   })();
 }
 
-/** 요청을 들고 있던 서버 프로세스가 사라진 local run 은 받은 데까지 남기고 끊긴 것으로 끝낸다. */
+/** 요청을 들고 있던 서버 프로세스가 사라진 서비스 run 은 받은 데까지 남기고 끊긴 것으로 끝낸다. */
 function syncLocalRun(run: RunRow): void {
   const r = rt();
   if (r.local.has(run.id) || r.preparing.has(run.id)) return;
@@ -741,7 +756,7 @@ export async function stopRun(runId: string, options: { waitExit?: boolean } = {
   if (run.status !== "running") return run;
   stoppingRuns.add(runId);
   setTimeout(() => stoppingRuns.delete(runId), 60_000).unref?.();
-  const local = run.target === "local" ? rt().local.get(runId) : undefined;
+  const local = isServiceId(run.target) ? rt().local.get(runId) : undefined;
   local?.abort.abort();
   if (run.pid) {
     try {

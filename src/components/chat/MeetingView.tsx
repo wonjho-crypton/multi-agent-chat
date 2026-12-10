@@ -4,7 +4,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject }
 import { Check, ChevronRight, Flag, Folder, Loader2, Play, Repeat, SendHorizontal, Square, User, X } from "lucide-react";
 import {
   CHAT_LIMITS,
-  CHAT_TARGET_LABEL,
+  isServiceId,
   type ChatMeeting,
   type ChatRun,
   type ChatTargetId,
@@ -32,7 +32,7 @@ import { RoundStepper } from "./MeetingSetup";
 import { RunPanel } from "./RunPanel";
 import { SOFT_ACCENT_BORDER } from "./TargetPicker";
 import { UserBubble } from "./TurnView";
-import { AGENT_STATE_LABEL, AgentAvatar, ICON_BUTTON, TARGET_SHORT_LABEL, TargetLogo, formatTokens, runAgentState } from "./agentVisual";
+import { AGENT_STATE_LABEL, AgentAvatar, ICON_BUTTON, TargetLogo, formatTokens, runAgentState, useTargetNames } from "./agentVisual";
 
 const LINE_PX = 20;
 const MAX_LINES = 6;
@@ -178,13 +178,14 @@ function limitSentence(tight: MeetingCostTight | undefined, scope: string): stri
  */
 function LimitGauge({ entry, compact }: { entry: GaugeTarget; compact: boolean }) {
   const { tight } = entry;
+  const naming = useTargetNames();
   const low = tight.remainingPct <= LOW_REMAINING_PCT;
   return (
     <span
       className={`shrink-0 items-center gap-1 whitespace-nowrap ${compact ? "inline-flex max-[359px]:hidden" : "hidden sm:inline-flex"}`}
-      title={`${CHAT_TARGET_LABEL[entry.target]} · ${limitSentence(tight, "이 회의에서")}`}
+      title={`${naming.label(entry.target)} · ${limitSentence(tight, "이 회의에서")}`}
     >
-      <span style={{ color: "var(--chat-text-muted)" }}>{TARGET_SHORT_LABEL[entry.target]}</span>
+      <span className="max-w-[12ch] truncate" style={{ color: "var(--chat-text-muted)" }}>{naming.short(entry.target)}</span>
       <span className="hidden h-1 w-9 shrink-0 overflow-hidden rounded-full sm:block" style={{ background: "var(--chat-border)" }}>
         <span
           className="block h-full rounded-full transition-[width,background-color] duration-300"
@@ -240,6 +241,7 @@ function CostFigures({
  * 누르면 도구별 한 줄(남은 한도 · 이 회의에서 줄어든 양 · 이 속도로 몇 번 더)과 세부가 머리 아래에 펼쳐진다 — 펼침은 가까운 position:relative 조상(머리줄) 폭 안에 놓인다.
  */
 export function MeetingCostButton({ cost, pipeline = false }: { cost: MeetingCost; pipeline?: boolean }) {
+  const naming = useTargetNames();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -268,7 +270,7 @@ export function MeetingCostButton({ cost, pipeline = false }: { cost: MeetingCos
   // 접근성 이름은 화면 폭과 무관하게 전체 글: "$0.82 · Claude 5시간 28% 남음 · Codex 주간 33% 남음".
   const summary = [
     headline.text,
-    ...gauges.map((entry) => `${TARGET_SHORT_LABEL[entry.target]} ${limitWindowLabel(entry.tight.window)} ${formatPct(entry.tight.remainingPct)} 남음`),
+    ...gauges.map((entry) => `${naming.short(entry.target)} ${limitWindowLabel(entry.tight.window)} ${formatPct(entry.tight.remainingPct)} 남음`),
   ].filter(Boolean).join(" · ");
   if (!summary) return null;
   const countLabel = pipeline ? "실행" : "발언";
@@ -310,7 +312,7 @@ export function MeetingCostButton({ cost, pipeline = false }: { cost: MeetingCos
                 className="break-words text-[11px] leading-4 tabular-nums [overflow-wrap:anywhere]"
                 style={{ color: entry.tight && entry.tight.remainingPct <= LOW_REMAINING_PCT ? WARN_COLOR : entry.tight ? "var(--chat-text-secondary)" : "var(--chat-text-muted)" }}
               >
-                <strong className="font-semibold" style={{ color: "var(--chat-text)" }}>{CHAT_TARGET_LABEL[entry.target]}</strong>
+                <strong className="font-semibold" style={{ color: "var(--chat-text)" }}>{naming.label(entry.target)}</strong>
                 {" · "}
                 {limitSentence(entry.tight, scope)}
               </li>
@@ -321,7 +323,7 @@ export function MeetingCostButton({ cost, pipeline = false }: { cost: MeetingCos
               <li key={entry.target} className="flex min-w-0 flex-col gap-1">
                 <div className="flex min-w-0 items-center gap-1 text-[11px] leading-4">
                   <TargetLogo target={entry.target} size={14} />
-                  <strong className="min-w-0 truncate font-semibold">{CHAT_TARGET_LABEL[entry.target]}</strong>
+                  <strong className="min-w-0 truncate font-semibold">{naming.label(entry.target)}</strong>
                   {entry.plan && <span className="min-w-0 truncate text-[10px]" style={{ color: "var(--chat-text-muted)" }}>{entry.plan}</span>}
                   <span className="ml-auto shrink-0 whitespace-nowrap pl-1 text-[10px] tabular-nums" style={{ color: "var(--chat-text-secondary)" }}>{countLabel} {entry.runs}</span>
                 </div>
@@ -330,7 +332,7 @@ export function MeetingCostButton({ cost, pipeline = false }: { cost: MeetingCos
                   outputTokens={entry.outputTokens}
                   thinkingTokens={entry.thinkingTokens}
                   usd={formatUsd(entry.costUsd)}
-                  usdLabel={entry.costLabel ?? "환산"}
+                  usdLabel={entry.costLabel ?? (isServiceId(entry.target) ? "추정" : "환산")}
                 />
                 <div className="flex min-w-0 gap-2 text-[10px] leading-4">
                   <span className="shrink-0" style={{ color: "var(--chat-text-muted)" }}>한도</span>
@@ -418,6 +420,7 @@ export function MeetingSeatStrip({
   /** 켜고 끄는 요청이 가는 중인 자리. 응답이 올 때까지 그 버튼만 잠근다. */
   pendingSeats?: ReadonlySet<string>;
 }) {
+  const naming = useTargetNames();
   const facilitatorSeat = meeting.facilitator.type === "seat" ? meeting.facilitator.seat : null;
   const entries = [...meeting.seats.map((seat) => ({ seat, facilitator: false })), ...(facilitatorSeat ? [{ seat: facilitatorSeat, facilitator: true }] : [])];
   const speakingId = meeting.state === "running" ? meeting.next?.seatId : undefined;
@@ -441,7 +444,7 @@ export function MeetingSeatStrip({
         const active = run?.status === "running" || speakingId === seat.id;
         const usage = usageBySeat[seat.id];
         const breakdown = usageBreakdown(usage);
-        const detail = [pipeline ? `${index + 1}단계` : null, seat.name, facilitator ? "간사" : null, CHAT_TARGET_LABEL[seat.target], seat.role, !facilitator && seat.off ? "쉼" : null, AGENT_STATE_LABEL[state], breakdown].filter(Boolean).join(" · ");
+        const detail = [pipeline ? `${index + 1}단계` : null, seat.name, facilitator ? "간사" : null, seat.targetLabel ?? naming.label(seat.target), seat.role, !facilitator && seat.off ? "쉼" : null, AGENT_STATE_LABEL[state], breakdown].filter(Boolean).join(" · ");
         // 참석자 자리만 켜고 끈다. 간사 자리는 버튼이 아니다.
         const toggle = facilitator ? undefined : onToggleSeat;
         const off = !facilitator && seat.off === true;
@@ -453,7 +456,7 @@ export function MeetingSeatStrip({
             {off
               ? <span className="text-[10px] font-semibold leading-none" style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">쉼</span>
               : <SeatTokens usage={usage} />}
-            <AgentAvatar target={seat.target} state={state} size={24} className={`transition-opacity duration-150 ${dim}`} />
+            <AgentAvatar target={seat.target} name={seat.targetLabel} state={state} size={24} className={`transition-opacity duration-150 ${dim}`} />
             <span
               className={`${nameLines} w-full min-w-0 break-words text-center text-[10px] leading-3 transition-opacity duration-150 [overflow-wrap:anywhere] ${dim} ${active ? "font-semibold" : "font-medium"}`}
               style={{ color: active ? "var(--chat-accent)" : "var(--chat-text-secondary)" }}
@@ -623,6 +626,7 @@ export function MeetingBar({
   onDismissError: () => void;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
 }) {
+  const naming = useTargetNames();
   const [extra, setExtra] = useState(1);
   const [concludeOpen, setConcludeOpen] = useState(false);
   const concludeRef = useRef<HTMLDivElement>(null);
@@ -747,10 +751,10 @@ export function MeetingBar({
                         type="button"
                         role="menuitem"
                         onClick={() => { setConcludeOpen(false); onAction({ action: "conclude", seatId: seat.id }); }}
-                        title={[seat.name, CHAT_TARGET_LABEL[seat.target], detail].filter(Boolean).join(" · ")}
+                        title={[seat.name, seat.targetLabel ?? naming.label(seat.target), detail].filter(Boolean).join(" · ")}
                         className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[11px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8"
                       >
-                        <TargetLogo target={seat.target} size={14} />
+                        <TargetLogo target={seat.target} name={seat.targetLabel} size={14} />
                         <span className="min-w-0 truncate font-semibold">{seat.name}</span>
                         {detail && <span className="min-w-0 flex-1 truncate text-[10px]" style={{ color: "var(--chat-text-muted)" }}>{detail}</span>}
                       </button>

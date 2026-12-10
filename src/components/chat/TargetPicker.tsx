@@ -3,12 +3,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import {
-  CHAT_TARGET_LABEL,
   type ChatTargetId,
   type ChatTargetInfo,
 } from "@/lib/chat/types";
 import { sanitizePreference, targetRequiresModel, type TargetPreference } from "@/lib/chat/clientState";
-import { TARGET_SHORT_LABEL, TargetLogo, modelLabel } from "./agentVisual";
+import { TargetLogo, modelLabel, useTargetNames } from "./agentVisual";
 
 const POPOVER_MAX_PX = 240;
 
@@ -67,15 +66,15 @@ export function ModelPopover({
     <div
       ref={ref}
       role="dialog"
-      aria-label={`${CHAT_TARGET_LABEL[target.id]} 모델과 추론 강도`}
+      aria-label={`${target.label} 모델과 추론 강도`}
       className={`absolute z-40 flex max-h-[min(70vh,26rem)] flex-col gap-1.5 overflow-y-auto rounded-lg border p-1.5 shadow-[var(--chat-shadow)] ${placement === "below" ? "top-full mt-1.5" : "bottom-full mb-1.5"}`}
       style={{ left, width: `min(${POPOVER_MAX_PX}px, 100%)`, borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}
     >
       {header ?? (
         <div className="flex min-w-0 items-center gap-1.5 px-1 pt-0.5">
-          <TargetLogo target={target.id} size={12} />
-          <strong className="min-w-0 break-words text-[11px]">{CHAT_TARGET_LABEL[target.id]}</strong>
+          <TargetLogo target={target.id} name={target.label} size={12} />
+          <strong className="min-w-0 break-words text-[11px]">{target.label}</strong>
         </div>
       )}
       <div role="radiogroup" aria-label="모델" className="flex min-w-0 flex-col">
@@ -180,6 +179,7 @@ export function TargetPicker({
     };
   }, [openId]);
 
+  const naming = useTargetNames();
   const unavailable = targets.filter((target) => !target.available);
   const openTarget = targets.find((target) => target.id === openId && target.available);
 
@@ -191,7 +191,7 @@ export function TargetPicker({
           const busy = busyTargets.has(target.id);
           const pref = sanitizePreference(target, prefs[target.id]);
           const detail = target.available ? chipDetail(target, pref) : "";
-          const name = CHAT_TARGET_LABEL[target.id];
+          const name = target.label;
           return (
             <div
               key={target.id}
@@ -214,12 +214,12 @@ export function TargetPicker({
                 style={{ color: on ? "var(--chat-text)" : "var(--chat-text-muted)" }}
               >
                 <span className="relative inline-flex shrink-0">
-                  <TargetLogo target={target.id} size={15} className={on ? "" : "opacity-60 grayscale"} />
+                  <TargetLogo target={target.id} name={target.label} size={15} className={on ? "" : "opacity-60 grayscale"} />
                   {busy && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full border motion-safe:animate-pulse" style={{ background: "var(--chat-accent)", borderColor: "var(--chat-surface)" }} aria-hidden="true" />}
                 </span>
                 {/* 칩 줄의 실제 폭으로 정한다(컨테이너 쿼리): 좁으면 로고만(선택은 테두리·배경·로고 색), 24rem 이상 짧은 이름,
                     42rem 이상 모델·강도(길면 말줄임). 모델·강도는 팝오버에서 늘 보인다. */}
-                <span className="hidden whitespace-nowrap @sm:inline" aria-hidden="true">{TARGET_SHORT_LABEL[target.id]}</span>
+                <span className="hidden max-w-[14ch] truncate whitespace-nowrap @sm:inline" aria-hidden="true">{naming.short(target.id)}</span>
                 {detail && <span className="hidden max-w-24 truncate text-[10px] font-normal @2xl:inline" style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">{detail}</span>}
               </button>
               {target.available && (
@@ -246,7 +246,7 @@ export function TargetPicker({
       </div>
       {unavailable.length > 0 && (
         <p className="mt-1 break-words text-[10px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>
-          {unavailable.map((target) => `${CHAT_TARGET_LABEL[target.id]}: ${target.reason ?? "쓸 수 없음"}`).join(" · ")}
+          {unavailable.map((target) => `${target.label}: ${target.reason ?? "쓸 수 없음"}`).join(" · ")}
         </p>
       )}
       {openTarget && (

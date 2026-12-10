@@ -1,5 +1,5 @@
 import {
-  CHAT_TARGET_LABEL,
+  targetLabel,
   type ChatCarryInfo,
   type ChatMeeting,
   type MeetingFacilitator,
@@ -136,8 +136,13 @@ export const MEETING_PROMPT_LIMITS = {
   concludeChars: 1500,
 } as const;
 
+/** 자리의 대상 이름. 서비스 자리는 자리를 만들 때 적어 둔 서비스 이름. */
+export function seatTargetLabel(seat: Pick<MeetingSeat, "target" | "targetLabel">): string {
+  return seat.targetLabel ?? targetLabel(seat.target);
+}
+
 function seatLine(seat: MeetingSeat): string {
-  const model = CHAT_TARGET_LABEL[seat.target];
+  const model = seatTargetLabel(seat);
   const who = seat.name === model ? seat.name : `${seat.name} (${model})`;
   const line = seat.role ? `- ${who} — 역할: ${seat.role}` : `- ${who}`;
   return seat.off ? `${line} (지금은 쉬는 중 — 이번에는 발언하지 않습니다)` : line;
@@ -206,7 +211,7 @@ export function buildMeetingPrompt(input: {
   const { plan, seat, step } = input;
   const facilitator =
     plan.facilitator.type === "seat"
-      ? `간사: ${plan.facilitator.seat.name} (${CHAT_TARGET_LABEL[plan.facilitator.seat.target]})`
+      ? `간사: ${plan.facilitator.seat.name} (${seatTargetLabel(plan.facilitator.seat)})`
       : plan.facilitator.type === "user"
         ? "간사: 사용자"
         : "간사: 없음";
@@ -284,7 +289,7 @@ export function buildPipelinePrompt(input: {
     results = `(앞의 결과 ${dropped}개는 분량 때문에 뺐습니다.)\n\n${results}`;
     mode = "truncated";
   }
-  const steps = plan.seats.map((s, i) => `${i + 1}. ${s.name}${s.name === CHAT_TARGET_LABEL[s.target] ? "" : ` (${CHAT_TARGET_LABEL[s.target]})`} — ${s.role ?? "맡은 일 없음"}`).join("\n");
+  const steps = plan.seats.map((s, i) => `${i + 1}. ${s.name}${s.name === seatTargetLabel(s) ? "" : ` (${seatTargetLabel(s)})`} — ${s.role ?? "맡은 일 없음"}`).join("\n");
   const blocks = [
     "[단계 작업]\n한 과제를 여러 담당자가 단계별로 이어서 처리합니다. 앞 단계의 결과가 다음 단계의 입력입니다. 아래 결과는 앞 단계 담당자가 실제로 낸 것입니다.",
     `과제: ${plan.topic}${input.topicExtra ? `\n${input.topicExtra}` : ""}`,
@@ -308,8 +313,8 @@ export function buildPipelinePrompt(input: {
 }
 
 /** 자리 이름을 채운다. 비어 있으면 대상 이름, 같은 이름이 겹치면 뒤에 번호. */
-export function nameSeats<T extends { target: MeetingSeat["target"]; name?: string }>(seats: T[]): string[] {
-  const base = seats.map((s) => (s.name && s.name.trim() ? s.name.trim() : CHAT_TARGET_LABEL[s.target]));
+export function nameSeats<T extends { target: MeetingSeat["target"]; name?: string; targetLabel?: string }>(seats: T[]): string[] {
+  const base = seats.map((s) => (s.name && s.name.trim() ? s.name.trim() : seatTargetLabel(s)));
   const total = new Map<string, number>();
   for (const name of base) total.set(name, (total.get(name) ?? 0) + 1);
   const seen = new Map<string, number>();

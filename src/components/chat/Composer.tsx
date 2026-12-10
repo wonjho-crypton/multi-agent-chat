@@ -5,7 +5,6 @@ import { FileText, ImageIcon, Loader2, Paperclip, Plus, SendHorizontal, Square, 
 import {
   CHAT_FILE_EXTENSIONS,
   CHAT_IMAGE_MIMES,
-  CHAT_TARGET_LABEL,
   type ChatAttachment,
   type ChatTargetId,
   type ChatTargetInfo,
@@ -13,7 +12,7 @@ import {
 import type { TargetPreference } from "@/lib/chat/clientState";
 import { pickPastedImage } from "@/lib/chat/clientFiles";
 import { TargetPicker } from "./TargetPicker";
-import { ICON_BUTTON, formatBytes } from "./agentVisual";
+import { ICON_BUTTON, formatBytes, useTargetNames } from "./agentVisual";
 
 const LINE_PX = 20;
 const MAX_LINES = 8;
@@ -122,7 +121,8 @@ export function Composer({
   }, [menuOpen]);
 
   const interrupting = interruptTargets.length > 0;
-  const interruptNames = interruptTargets.map((id) => CHAT_TARGET_LABEL[id]).join(", ");
+  const naming = useTargetNames();
+  const interruptNames = interruptTargets.map((id) => naming.label(id)).join(", ");
   const sendLabel = sending ? "보내는 중" : retrying ? "다시 보내기" : interrupting ? "개입" : "보내기";
   const sendTitle = interrupting ? `진행 중인 ${interruptNames} 답을 멈추고 이 지시를 보냅니다` : retrying ? "같은 요청으로 다시 보내기" : "보내기";
   const notice = errorText ?? targetsError;

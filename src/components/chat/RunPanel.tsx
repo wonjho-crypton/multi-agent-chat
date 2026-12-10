@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Check, Copy, Link2, Sparkles, Square } from "lucide-react";
 import { renderMarkdown } from "./Markdown";
 import { usageCostLabel } from "@/lib/chat/clientState";
-import { CHAT_TARGET_LABEL, type ChatRun, type ChatTargetInfo } from "@/lib/chat/types";
+import { isServiceId, type ChatRun, type ChatTargetInfo } from "@/lib/chat/types";
 import {
   AGENT_STATE_COLOR,
   AGENT_STATE_LABEL,
@@ -15,6 +15,7 @@ import {
   runAgentState,
   extraStatusText,
   runElapsed,
+  useTargetNames,
 } from "./agentVisual";
 
 const CARRY_LABEL = { verbatim: "원문", summarized: "요약", truncated: "일부 생략" } as const;
@@ -48,7 +49,10 @@ export function RunPanel({
   const state = runAgentState(run);
   const running = run.status === "running";
   const meta = run.meta;
-  const name = meta?.seatName || CHAT_TARGET_LABEL[run.target];
+  const naming = useTargetNames();
+  const name = meta?.seatName || naming.label(run.target);
+  // 자리 이름과 서비스 이름은 길 수 있어 좁은 화면에서 줄바꿈된다(도구의 짧은 이름은 줄이지 않는다).
+  const longName = !!meta || isServiceId(run.target);
   const synthesis = run.kind === "synthesis";
   const conclusion = meta?.part === "conclude";
   const stepLabel = step ? `${step}단계` : null;
@@ -76,7 +80,7 @@ export function RunPanel({
     typeof usage?.outputTokens === "number" ? `출력 ${usage.outputTokens.toLocaleString("ko-KR")} 토큰` : null,
     typeof usage?.thinkingTokens === "number" ? `생각 ${usage.thinkingTokens.toLocaleString("ko-KR")} 토큰(출력에 포함)` : null,
     tps ? `출력 속도 ${tps}` : null,
-    // 구독으로 돈 실행(한도 정보가 있거나 서버가 단가로 셈한 값)은 청구액이 아니라 환산이다. 실제 API 청구만 "비용".
+    // 구독으로 돈 실행(한도 정보가 있거나 서버가 단가로 셈한 값)은 청구액이 아니라 환산이다. 실제 API 청구만 "비용". 서비스 단가로 셈한 값은 "추정".
     costLabel && typeof usage?.costUsd === "number" ? `${costLabel} $${usage.costUsd.toFixed(4)}` : null,
   ].filter(Boolean).join(" · ");
 
@@ -104,7 +108,7 @@ export function RunPanel({
       <header className="mb-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs [word-break:keep-all]">
         <div className="flex max-w-full flex-[1_1_auto] flex-wrap items-center gap-x-1.5 gap-y-0.5">
           {/* 자리 이름은 20자까지라 좁은 화면에서 줄어들 수 있어야 한다(보통 답의 짧은 이름은 줄이지 않는다). */}
-          <span className={`inline-flex items-center gap-1.5 ${meta ? "min-w-0 max-w-full" : "shrink-0"}`}>
+          <span className={`inline-flex items-center gap-1.5 ${longName ? "min-w-0 max-w-full" : "shrink-0"}`}>
             <AgentAvatar target={run.target} state={state} size={20} />
             {synthesis && (
               <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[10px] font-semibold leading-4" style={{ background: "var(--chat-accent-soft)", color: "var(--chat-accent)" }}>
@@ -120,7 +124,7 @@ export function RunPanel({
                 {partLabel}
               </span>
             )}
-            <strong className={`text-xs font-semibold tracking-[-0.01em] ${meta ? "min-w-0 break-words [overflow-wrap:anywhere]" : "whitespace-nowrap"}`} style={{ color: "var(--chat-text)" }}>{name}</strong>
+            <strong className={`text-xs font-semibold tracking-[-0.01em] ${longName ? "min-w-0 break-words [overflow-wrap:anywhere]" : "whitespace-nowrap"}`} style={{ color: "var(--chat-text)" }}>{name}</strong>
           </span>
           {meta?.role && (
             <span className="min-w-0 max-w-[min(24ch,100%)] truncate text-[10px]" style={{ color: "var(--chat-text-muted)" }} title={meta.role}>{meta.role}</span>

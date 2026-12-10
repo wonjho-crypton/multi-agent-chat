@@ -4,16 +4,21 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { AddressInfo } from "node:net";
-import type { ChatSnapshot, ChatTargetInfo } from "../src/lib/chat/types.ts";
-import { applySettingsPatch, applyToolSettings, emptySettings, resolveLocalConfig, SettingsError, type Settings } from "../src/lib/chat/settings.ts";
+import { serviceColorSlot, targetLabel, type ChatMeeting, type ChatSnapshot, type ChatTargetInfo, type MeetingState } from "../src/lib/chat/types.ts";
+import { applySettingsPatch, applyToolSettings, emptySettings, parseSettingsFile, resolveServices, serviceConfig, SettingsError, type Settings } from "../src/lib/chat/settings.ts";
+import { estimateServiceCostUsd, withServiceCost } from "../src/lib/chat/pricing.ts";
+import { meetingCost, usageCostLabel } from "../src/lib/chat/clientState.ts";
+import { parsePipelineText } from "../src/lib/chat/pipelineParse.ts";
 
 /**
- * 설정(settings.json). 서버는 node:http 로 띄운 가짜만 부른다.
+ * 설정(settings.json): 도구 셋과 모델 서비스 목록. 서버는 node:http 로 띄운 가짜만 부른다.
  */
 
-const patch = (raw: unknown, base: Settings = emptySettings()) => applySettingsPatch(base, raw);
-const rejects = (raw: unknown, pattern: RegExp) => assert.throws(() => patch(raw), (e: unknown) => e instanceof SettingsError && e.status === 400 && pattern.test(e.message));
+const patch = (raw: unknown, base: Settings = emptySettings(), env: Record<string, string | undefined> = {}) => applySettingsPatch(base, raw, env);
+const rejects = (raw: unknown, pattern: RegExp, base?: Settings) => assert.throws(() => patch(raw, base), (e: unknown) => e instanceof SettingsError && e.status === 400 && pattern.test(e.message));
+const add = (name: string, baseUrl = "http://a.test/v1", base?: Settings, apiKey?: string) => patch({ addService: { name, baseUrl, ...(apiKey ? { apiKey } : {}) } }, base);
 
 describe("설정 — 입력 검증(순수 함수)", () => {
   it("적은 항목만 바꾸고 나머지는 그대로 둔다", () => {
@@ -30,22 +35,74 @@ describe("설정 — 입력 검증(순수 함수)", () => {
     assert.deepEqual(c.defaultTargets, []);
   });
 
+  it("서비스 추가: id 를 붙이고, 이름은 꼭 있어야 하며 도구·다른 서비스와 겹치지 않는다", () => {
+    const one = add("  My   Ollama ", "http://localhost:11434/v1/");
+    assert.equal(one.services.length, 1);
+    assert.match(one.services[0].id, /^svc:[a-z0-9]{2,24}$/);
+    assert.deepEqual({ ...one.services[0], id: "" }, { id: "", name: "My Ollama", baseUrl: "http://localhost:11434/v1", enabled: true, addedModels: [], hiddenModels: [] });
+    const two = add("OpenRouter", "https://openrouter.ai/api/v1", one, "sk-or-1");
+    assert.deepEqual(two.services.map((s) => s.name), ["My Ollama", "OpenRouter"]);
+    assert.equal(two.services[1].apiKey, "sk-or-1");
+    assert.notEqual(two.services[0].id, two.services[1].id);
+    assert.equal(add("줄\n바꿈").services[0].name, "줄 바꿈", "줄바꿈·겹친 공백은 한 칸으로");
+    for (const bad of ["", "   ", "a".repeat(41), 5, null, "벨\u0007"]) rejects({ addService: { name: bad, baseUrl: "http://a.test/v1" } }, /서비스 이름/);
+    rejects({ addService: { name: "my ollama", baseUrl: "http://b.test/v1" } }, /같은 이름/, one);
+    rejects({ addService: { name: "codex", baseUrl: "http://b.test/v1" } }, /같은 이름/);
+    rejects({ addService: { name: "Claude Code", baseUrl: "http://b.test/v1" } }, /같은 이름/);
+    rejects({ addService: { name: "x", baseUrl: "http://b.test/v1", price: 1 } }, /모르는 항목/);
+    let many = emptySettings();
+    for (let i = 0; i < 20; i += 1) many = add(`s${i}`, "http://a.test/v1", many);
+    rejects({ addService: { name: "하나 더", baseUrl: "http://a.test/v1" } }, /20개까지/, many);
+    // 여섯 개까지는 배지 색 자리가 서로 다르다. id 만으로 색이 정해진다.
+    assert.equal(new Set(many.services.slice(0, 6).map((s) => serviceColorSlot(s.id))).size, 6);
+    assert.equal(serviceColorSlot("local"), 0);
+    // 환경변수의 Local 이 첫 색 자리를 쓰고 있으면 새 서비스는 다른 자리부터 받는다.
+    assert.notEqual(serviceColorSlot(applySettingsPatch(emptySettings(), { addService: { name: "x", baseUrl: "http://a.test/v1" } }, { MMC_OPENAI_BASE_URL: "http://env.test/v1" }).services[0].id), 0);
+  });
+
   it("서버 주소는 http/https 만 받는다", () => {
-    assert.equal(patch({ local: { baseUrl: "http://localhost:11434/v1/" } }).local.baseUrl, "http://localhost:11434/v1");
-    assert.equal(patch({ local: { baseUrl: "https://example.test/v1" } }).local.baseUrl, "https://example.test/v1");
-    for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "ftp://host/v1", "localhost:11434", "http://user:pw@host/v1", 123, `http://h/${"a".repeat(600)}`]) {
-      rejects({ local: { baseUrl: bad } }, /http:\/\/ 또는 https:\/\//);
+    assert.equal(add("a", "https://example.test/v1").services[0].baseUrl, "https://example.test/v1");
+    for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "ftp://host/v1", "localhost:11434", "http://user:pw@host/v1", 123, "", null, `http://h/${"a".repeat(600)}`]) {
+      rejects({ addService: { name: "a", baseUrl: bad } }, /http:\/\/ 또는 https:\/\//);
     }
-    assert.equal(patch({ local: { baseUrl: null } }, patch({ local: { baseUrl: "http://h/v1" } })).local.baseUrl, undefined);
+    const one = add("a");
+    const id = one.services[0].id;
+    rejects({ services: { [id]: { baseUrl: "ftp://host/v1" } } }, /http:\/\/ 또는 https:\/\//, one);
+    rejects({ services: { [id]: { baseUrl: null } } }, /http:\/\/ 또는 https:\/\//, one);
+  });
+
+  it("서비스 고치기·지우기: 적은 항목만 바꾸고, 지우면 처음 고를 도구에서도 빠진다", () => {
+    const base = patch({ defaultTargets: ["codex"] }, add("B", "http://b.test/v1", add("A")));
+    const [a, b] = base.services.map((s) => s.id);
+    const withDefault = patch({ defaultTargets: ["codex", a, b] }, base);
+    const renamed = patch({ services: { [a]: { name: "A2", enabled: false, defaultModel: "m1", addedModels: ["m1", "m2"], hiddenModels: ["x"] } } }, withDefault);
+    assert.deepEqual(renamed.services[0], { id: a, name: "A2", baseUrl: "http://a.test/v1", enabled: false, defaultModel: "m1", addedModels: ["m1", "m2"], hiddenModels: ["x"] });
+    assert.deepEqual(renamed.services[1], withDefault.services[1], "다른 서비스는 그대로");
+    assert.equal(patch({ services: { [a]: { name: "a2" } } }, renamed).services[0].name, "a2", "자기 이름의 대소문자는 바꿀 수 있다");
+    rejects({ services: { [a]: { name: "b" } } }, /같은 이름/, renamed);
+    rejects({ services: { [a]: { name: "" } } }, /서비스 이름/, renamed);
+    rejects({ services: { [a]: { id: "svc:zz" } } }, /모르는 항목/, renamed);
+    const removed = patch({ services: { [a]: null } }, renamed);
+    assert.deepEqual(removed.services.map((s) => s.id), [b]);
+    assert.deepEqual(removed.defaultTargets, ["codex", b]);
+    // 없는 서비스, 서비스 id 가 아닌 것
+    assert.throws(() => patch({ services: { "svc:nope1": { enabled: false } } }, removed), (e: unknown) => e instanceof SettingsError && e.status === 404);
+    assert.throws(() => patch({ services: { [a]: null } }, removed), (e: unknown) => e instanceof SettingsError && e.status === 404);
+    assert.throws(() => patch({ services: { local: { enabled: false } } }, removed), (e: unknown) => e instanceof SettingsError && e.status === 404, "환경변수도 저장한 값도 없는 local");
+    rejects({ services: { claude: { enabled: false } } }, /없는 서비스/, removed);
+    rejects({ services: { "../x": null } }, /없는 서비스/, removed);
   });
 
   it("모델 ID 는 길이와 문자를 제한한다", () => {
+    const one = add("a");
+    const id = one.services[0].id;
     for (const ok of ["llama3.1:8b", "org/model-name_v2", "hf.co/user/model:Q4_K_M", "claude-x[1m]", "a@b+c"]) {
-      assert.deepEqual(patch({ tools: { local: { addedModels: [ok] } } }).tools.local.addedModels, [ok]);
+      assert.deepEqual(patch({ services: { [id]: { addedModels: [ok] } } }, one).services[0].addedModels, [ok]);
     }
     for (const bad of ["-rf", "--model", "a b", "a;rm", "a$(x)", "a\"b", "a'b", "a\nb", "", "한글", "a".repeat(201), 5, null]) {
-      rejects({ tools: { local: { addedModels: [bad] } } }, /모델 ID/);
+      rejects({ services: { [id]: { addedModels: [bad] } } }, /모델 ID/, one);
     }
+    rejects({ services: { [id]: { defaultModel: "bad id" } } }, /모델 ID/, one);
     rejects({ tools: { claude: { defaultModel: "bad id" } } }, /모델 ID/);
     rejects({ tools: { claude: { addedModels: Array.from({ length: 51 }, (_, i) => `m${i}`) } } }, /50개까지/);
     rejects({ tools: { claude: { addedModels: "m1" } } }, /목록이어야/);
@@ -53,43 +110,161 @@ describe("설정 — 입력 검증(순수 함수)", () => {
   });
 
   it("모르는 항목·도구, 틀린 형은 거절한다", () => {
+    const one = add("a");
+    const id = one.services[0].id;
     rejects({ tools: { gpt: { enabled: false } } }, /모르는 도구/);
+    rejects({ tools: { local: { enabled: false } } }, /모르는 도구/);
     rejects({ tools: { claude: { enabled: "no" } } }, /true\/false/);
     rejects({ tools: { claude: { bin: "/bin/sh" } } }, /모르는 항목/);
-    rejects({ local: { headers: {} } }, /모르는 항목/);
+    rejects({ local: { baseUrl: "http://a.test/v1" } }, /모르는 항목/);
+    rejects({ services: { [id]: { headers: {} } } }, /모르는 항목/, one);
+    rejects({ services: { [id]: { enabled: "no" } } }, /true\/false/, one);
+    rejects({ services: [] }, /서비스 설정 형식/);
     rejects({ admin: true }, /모르는 항목/);
     rejects({ defaultTargets: ["claude", "gpt"] }, /처음 고를 도구/);
-    rejects({ local: { apiKey: "has space" } }, /API 키/);
-    rejects({ local: { apiKey: "" } }, /API 키/);
-    rejects({ local: { apiKey: "x".repeat(501) } }, /API 키/);
+    rejects({ services: { [id]: { apiKey: "has space" } } }, /API 키/, one);
+    rejects({ services: { [id]: { apiKey: "" } } }, /API 키/, one);
+    rejects({ services: { [id]: { apiKey: "x".repeat(501) } } }, /API 키/, one);
     rejects([], /형식/);
     rejects("x", /형식/);
   });
 
-  it("키: 저장·지우기, 주소가 바뀌면 저장한 키를 지운다", () => {
-    const a = patch({ local: { baseUrl: "http://a.test/v1", apiKey: "sk-aaa" } });
-    assert.equal(a.local.apiKey, "sk-aaa");
-    assert.equal(patch({ local: { baseUrl: "http://a.test/v1/" } }, a).local.apiKey, "sk-aaa", "같은 주소면 그대로");
-    assert.equal(patch({ tools: { local: { defaultModel: "m" } } }, a).local.apiKey, "sk-aaa");
-    assert.equal(patch({ local: { baseUrl: "http://b.test/v1" } }, a).local.apiKey, undefined, "주소가 바뀌면 지운다");
-    assert.equal(patch({ local: { baseUrl: "http://b.test/v1", apiKey: "sk-bbb" } }, a).local.apiKey, "sk-bbb");
-    assert.equal(patch({ local: { clearApiKey: true } }, a).local.apiKey, undefined);
-    assert.equal(patch({ local: { clearApiKey: true } }, a).local.baseUrl, "http://a.test/v1");
+  it("키: 저장·지우기, 주소가 바뀌면 그 서비스의 키만 지운다", () => {
+    const base = add("B", "http://b.test/v1", add("A", "http://a.test/v1", undefined, "sk-aaa"), "sk-bbb");
+    const [a, b] = base.services.map((s) => s.id);
+    assert.equal(base.services[0].apiKey, "sk-aaa");
+    assert.equal(patch({ services: { [a]: { baseUrl: "http://a.test/v1/" } } }, base).services[0].apiKey, "sk-aaa", "같은 주소면 그대로");
+    assert.equal(patch({ services: { [a]: { defaultModel: "m" } } }, base).services[0].apiKey, "sk-aaa");
+    const moved = patch({ services: { [a]: { baseUrl: "http://c.test/v1" } } }, base);
+    assert.equal(moved.services[0].apiKey, undefined, "주소가 바뀌면 지운다");
+    assert.equal(moved.services[1].apiKey, "sk-bbb", "다른 서비스의 키는 그대로");
+    assert.equal(patch({ services: { [a]: { baseUrl: "http://c.test/v1", apiKey: "sk-ccc" } } }, base).services[0].apiKey, "sk-ccc");
+    const cleared = patch({ services: { [b]: { clearApiKey: true } } }, base);
+    assert.equal(cleared.services[1].apiKey, undefined);
+    assert.equal(cleared.services[1].baseUrl, "http://b.test/v1");
+    assert.equal(cleared.services[0].apiKey, "sk-aaa");
+  });
+
+  it("단가: 입력·출력을 함께 넣거나 함께 비운다", () => {
+    const one = add("a");
+    const id = one.services[0].id;
+    const priced = patch({ services: { [id]: { priceInputPerM: 0.5, priceOutputPerM: 1.5 } } }, one);
+    assert.deepEqual([priced.services[0].priceInputPerM, priced.services[0].priceOutputPerM], [0.5, 1.5]);
+    assert.equal(patch({ services: { [id]: { priceOutputPerM: 3 } } }, priced).services[0].priceOutputPerM, 3);
+    assert.equal(patch({ services: { [id]: { priceInputPerM: 0, priceOutputPerM: 0 } } }, one).services[0].priceInputPerM, 0, "0 은 값이다");
+    const cleared = patch({ services: { [id]: { priceInputPerM: null, priceOutputPerM: null } } }, priced);
+    assert.deepEqual([cleared.services[0].priceInputPerM, cleared.services[0].priceOutputPerM], [undefined, undefined]);
+    rejects({ services: { [id]: { priceInputPerM: 1 } } }, /함께 넣거나 함께 비워/, one);
+    rejects({ services: { [id]: { priceInputPerM: null } } }, /함께 넣거나 함께 비워/, priced);
+    for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, "1.5", 100_001, true]) {
+      rejects({ services: { [id]: { priceInputPerM: bad, priceOutputPerM: 1 } } }, /단가는 0 이상/, one);
+    }
+  });
+
+  it("단가 환산: 단가가 둘 다 있을 때만 셈하고, 서비스 단가로 셈한 값은 '추정'으로 부른다", () => {
+    const usage = { inputTokens: 1000, outputTokens: 200, thinkingTokens: 50 };
+    assert.equal(estimateServiceCostUsd({ inputPerM: 2, outputPerM: 10 }, usage), 0.004);
+    assert.equal(estimateServiceCostUsd({ inputPerM: 0, outputPerM: 0 }, usage), 0);
+    assert.equal(estimateServiceCostUsd({ inputPerM: 2 }, usage), undefined);
+    assert.equal(estimateServiceCostUsd({}, usage), undefined);
+    assert.equal(estimateServiceCostUsd(null, usage), undefined);
+    assert.equal(estimateServiceCostUsd({ inputPerM: 2, outputPerM: 10 }, {}), undefined, "토큰 수를 모르면 0 으로 채우지 않는다");
+    assert.equal(estimateServiceCostUsd({ inputPerM: 2, outputPerM: 10 }, { outputTokens: 500 }), 0.005);
+    assert.deepEqual(withServiceCost(usage, { inputPerM: 2, outputPerM: 10 }), { ...usage, costUsd: 0.004, costEstimated: true, costBasis: "service" });
+    assert.deepEqual(withServiceCost(usage, {}), usage, "단가가 없으면 금액 없이 토큰만");
+    assert.deepEqual(withServiceCost({ ...usage, costUsd: 9, costEstimated: true }, null), usage, "다른 셈으로 붙은 금액은 남기지 않는다");
+    assert.equal(withServiceCost(null, { inputPerM: 2, outputPerM: 10 }), null);
+
+    assert.equal(usageCostLabel({ costUsd: 0.004, costEstimated: true, costBasis: "service" }), "추정");
+    assert.equal(usageCostLabel({ costUsd: 0.004, costEstimated: true }), "환산");
+    assert.equal(usageCostLabel({ costUsd: 0.004 }), "비용");
+    assert.equal(usageCostLabel({ inputTokens: 5 }), null);
+    const run = (target: string, usageOf: object) => ({ id: `${target}-${Math.random()}`, conversationId: "c", turnId: "t", target, kind: "answer", status: "done", text: "x", startedAt: "2026-01-01T00:00:00Z", carry: { mode: "none", turns: 0, chars: 0 }, usage: usageOf }) as never;
+    const cost = meetingCost([run("svc:1aa", { inputTokens: 10, costUsd: 0.01, costEstimated: true, costBasis: "service" }), run("svc:2bb", { inputTokens: 10 })]);
+    assert.deepEqual(cost.targets.map((t) => [t.target, t.costLabel]), [["svc:1aa", "추정"], ["svc:2bb", undefined]]);
+    assert.equal(cost.costLabel, "추정");
+    assert.equal(cost.costPartial, true, "단가를 비운 서비스가 섞이면 합계는 일부만이다");
+    const mixed = meetingCost([run("svc:1aa", { costUsd: 0.01, costEstimated: true, costBasis: "service" }), run("codex", { costUsd: 0.02, costEstimated: true })]);
+    assert.equal(mixed.costLabel, "환산");
   });
 
   it("환경변수는 기본값, 저장한 값이 우선. 환경변수의 키는 환경변수의 주소에만 싣는다", () => {
-    const env = { MMC_OPENAI_BASE_URL: "http://env.test/v1", MMC_OPENAI_API_KEY: "sk-env", MMC_OPENAI_MODEL: "env-model" };
-    assert.deepEqual(resolveLocalConfig(emptySettings(), {}), { config: null, baseUrlSource: "none", apiKeySaved: false, apiKeyFromEnv: false });
-    assert.deepEqual(resolveLocalConfig(emptySettings(), env), {
-      config: { baseUrl: "http://env.test/v1", apiKey: "sk-env", model: "env-model" }, baseUrlSource: "env", apiKeySaved: false, apiKeyFromEnv: true,
-    });
-    const saved = patch({ local: { baseUrl: "http://mine.test/v1" }, tools: { local: { defaultModel: "my-model" } } });
-    assert.deepEqual(resolveLocalConfig(saved, env), {
-      config: { baseUrl: "http://mine.test/v1", model: "my-model" }, baseUrlSource: "settings", apiKeySaved: false, apiKeyFromEnv: false,
-    });
-    const withKey = patch({ local: { apiKey: "sk-mine" } }, saved);
-    assert.equal(resolveLocalConfig(withKey, env).config?.apiKey, "sk-mine");
-    assert.equal(resolveLocalConfig(patch({ local: { apiKey: "sk-mine" } }), env).config?.apiKey, "sk-mine", "주소는 환경변수, 키는 저장한 것");
+    const env = { MMC_OPENAI_BASE_URL: "http://env.test/v1/", MMC_OPENAI_API_KEY: "sk-env", MMC_OPENAI_MODEL: "env-model" };
+    assert.deepEqual(resolveServices(emptySettings(), {}), []);
+    const [fromEnv] = resolveServices(emptySettings(), env);
+    assert.deepEqual(fromEnv, { id: "local", name: "Local", enabled: true, baseUrl: "http://env.test/v1", source: "env", apiKey: "sk-env", apiKeySaved: false, apiKeyFromEnv: true, model: "env-model", addedModels: [], hiddenModels: [] });
+    assert.deepEqual(serviceConfig(fromEnv), { baseUrl: "http://env.test/v1", apiKey: "sk-env", model: "env-model" });
+
+    // 환경변수의 Local 은 지울 수 없고, 끄거나 기본 모델을 정하면 그 값만 저장한다(주소는 계속 환경변수).
+    assert.throws(() => patch({ services: { local: null } }, emptySettings(), env), (e: unknown) => e instanceof SettingsError && e.status === 400 && /환경변수/.test(e.message));
+    const tuned = patch({ services: { local: { enabled: false, defaultModel: "my-model" } } }, emptySettings(), env);
+    assert.deepEqual(tuned.services, [{ id: "local", name: "Local", enabled: false, defaultModel: "my-model", addedModels: [], hiddenModels: [] }]);
+    const [resolved] = resolveServices(tuned, env);
+    assert.deepEqual([resolved.source, resolved.baseUrl, resolved.enabled, resolved.model, resolved.apiKey], ["env", "http://env.test/v1", false, "my-model", "sk-env"]);
+    assert.deepEqual(resolveServices(tuned, {}), [], "환경변수가 없어지면 주소가 없는 항목은 목록에 나오지 않는다");
+
+    // 다른 주소를 저장하면 그 주소를 쓰고, 환경변수의 키는 싣지 않는다.
+    const moved = patch({ services: { local: { baseUrl: "http://mine.test/v1" } } }, emptySettings(), env);
+    const [mine] = resolveServices(moved, env);
+    assert.deepEqual([mine.source, mine.baseUrl, mine.apiKey, mine.apiKeyFromEnv, mine.model], ["settings", "http://mine.test/v1", undefined, false, "env-model"]);
+    // 환경변수의 주소를 쓰는 중에 키를 저장하면 주소도 함께 저장한다 — 환경변수가 바뀌어도 그 키가 다른 주소로 가지 않는다.
+    const keyed = patch({ services: { local: { apiKey: "sk-mine" } } }, emptySettings(), env);
+    assert.deepEqual([keyed.services[0].baseUrl, keyed.services[0].apiKey], ["http://env.test/v1", "sk-mine"]);
+    const [later] = resolveServices(keyed, { ...env, MMC_OPENAI_BASE_URL: "http://other.test/v1" });
+    assert.deepEqual([later.baseUrl, later.apiKey], ["http://env.test/v1", "sk-mine"]);
+
+    // 추가한 서비스는 환경변수의 Local 뒤에 온다. 환경변수의 키·모델은 다른 서비스에 쓰지 않는다.
+    const both = resolveServices(add("OpenRouter", "https://openrouter.ai/api/v1"), env);
+    assert.deepEqual(both.map((s) => s.name), ["Local", "OpenRouter"]);
+    assert.deepEqual([both[1].apiKey, both[1].model, both[1].source], [undefined, undefined, "settings"]);
+  });
+
+  it("이전 형식(서버 한 칸)의 파일을 읽으면 첫 서비스 'Local' 이 된다", () => {
+    const old = {
+      version: 1,
+      tools: { claude: { enabled: false }, local: { enabled: true, defaultModel: "llama3.1:8b", addedModels: ["mine:1"], hiddenModels: ["big"] } },
+      local: { baseUrl: "http://localhost:11434/v1", apiKey: "sk-old" },
+      defaultTargets: ["codex", "local"],
+    };
+    const read = parseSettingsFile(old);
+    assert.equal(read.tools.claude.enabled, false);
+    assert.deepEqual(Object.keys(read.tools), ["claude", "codex", "agy"]);
+    assert.deepEqual(read.services, [{ id: "local", name: "Local", baseUrl: "http://localhost:11434/v1", apiKey: "sk-old", enabled: true, defaultModel: "llama3.1:8b", addedModels: ["mine:1"], hiddenModels: ["big"] }]);
+    assert.deepEqual(read.defaultTargets, ["codex", "local"]);
+    // version 이 없는 옛 파일도 같다. 서버 칸을 건드린 적이 없으면 서비스를 만들지 않는다.
+    assert.deepEqual(parseSettingsFile({ tools: { codex: { enabled: false } }, local: {} }).services, []);
+    assert.deepEqual(parseSettingsFile({}), emptySettings());
+    // 주소 없이 끄기만 한 칸은 남긴다 — 환경변수의 Local 이 조용히 다시 켜지지 않게.
+    const offOnly = parseSettingsFile({ version: 1, tools: { local: { enabled: false } } });
+    assert.deepEqual(offOnly.services, [{ id: "local", name: "Local", enabled: false, addedModels: [], hiddenModels: [] }]);
+    assert.equal(resolveServices(offOnly, { MMC_OPENAI_BASE_URL: "http://env.test/v1" })[0].enabled, false);
+    // 새 형식은 그대로 읽고, 틀린 값은 던진다.
+    const now = add("B", "http://b.test/v1", read);
+    assert.deepEqual(parseSettingsFile(JSON.parse(JSON.stringify({ version: 2, ...now }))), now);
+    assert.throws(() => parseSettingsFile({ version: 2, services: [{ id: "svc:1aa", name: "x" }] }), /서버 주소가 없습니다/);
+    assert.throws(() => parseSettingsFile({ version: 2, services: [{ id: "bad", name: "x", baseUrl: "http://a.test/v1" }] }), /서비스 id/);
+    assert.throws(() => parseSettingsFile({ version: 2, services: [{ id: "svc:1aa", name: "x", baseUrl: "http://a.test/v1" }, { id: "svc:1aa", name: "y", baseUrl: "http://a.test/v1" }] }), /서비스 id/);
+    assert.throws(() => parseSettingsFile({ version: 2, local: { baseUrl: "http://a.test/v1" } }), /모르는 항목/);
+    assert.throws(() => parseSettingsFile({ version: 1, tools: { gpt: {} } }), /모르는 도구/);
+  });
+
+  it("이름: 서비스는 지금 이름이나 기록에 남은 이름, 모르면 기본 글", () => {
+    assert.equal(targetLabel("claude"), "Claude Code");
+    assert.equal(targetLabel("claude", { claude: "다른 이름" }), "Claude Code");
+    assert.equal(targetLabel("svc:1aa", { "svc:1aa": "My Ollama" }), "My Ollama");
+    assert.equal(targetLabel("svc:1aa"), "서비스");
+    assert.equal(targetLabel("local"), "Local");
+    assert.equal(targetLabel("local", { local: "집 서버" }), "집 서버");
+  });
+
+  it("단계를 글로 적기: 서비스는 이름으로 찾고, '로컬' 같은 일반 이름은 맞는 서비스로 돌린다", () => {
+    const services = [{ id: "svc:1aa" as const, name: "My Ollama" }, { id: "svc:2bb" as const, name: "Open Router" }];
+    assert.deepEqual(parsePipelineText("클로드는 조사, open router는 초안, My Ollama: 검토", services).steps, [
+      { target: "claude", role: "조사" }, { target: "svc:2bb", role: "초안" }, { target: "svc:1aa", role: "검토" },
+    ]);
+    assert.deepEqual(parsePipelineText("올라마는 요약, 로컬은 검토", services).steps, [{ target: "svc:1aa", role: "요약" }, { target: "svc:1aa", role: "검토" }], "이름이 맞는 서비스, 없으면 첫 서비스");
+    assert.deepEqual(parsePipelineText("로컬은 검토", [{ id: "svc:2bb", name: "Open Router" }, { id: "local", name: "집 서버" }]).steps, [{ target: "local", role: "검토" }], "옛 한 칸(local)이 있으면 그쪽");
+    assert.deepEqual(parsePipelineText("로컬은 검토").steps, [{ target: "local", role: "검토" }], "서비스 목록을 주지 않으면 예전처럼 local");
   });
 
   it("도구 정보에 얹기: 숨김·추가·기본 모델·기본 생각 수준", () => {
@@ -120,19 +295,21 @@ describe("설정 — 입력 검증(순수 함수)", () => {
 // ── 파일·서비스 ────────────────────────────────────────────────────────
 
 const KEY = "sk-settings-secret-98765";
+const KEY_B = "sk-second-secret-43210";
 let delayMs = 15;
-let requests: { method: string; url: string; auth: string | undefined; model?: string }[] = [];
+let requests: { method: string; url: string; auth: string | undefined; model?: string; messages?: number }[] = [];
 
+/** 가짜 서버 하나가 주소 둘(/v1, /b/v1)을 서로 다른 서비스처럼 받는다. /locked 는 키를 되돌려 적은 401. */
 function startFakeServer(): Promise<http.Server> {
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (chunk) => { raw += chunk; });
     req.on("end", () => {
-      const body = raw ? (JSON.parse(raw) as { model?: string }) : null;
-      requests.push({ method: req.method ?? "", url: req.url ?? "", auth: req.headers.authorization, ...(body?.model ? { model: body.model } : {}) });
-      if (req.url === "/v1/models") {
+      const body = raw ? (JSON.parse(raw) as { model?: string; messages?: unknown[] }) : null;
+      requests.push({ method: req.method ?? "", url: req.url ?? "", auth: req.headers.authorization, ...(body?.model ? { model: body.model } : {}), ...(body?.messages ? { messages: body.messages.length } : {}) });
+      if (req.url === "/v1/models" || req.url === "/b/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ data: [{ id: "fake-small" }, { id: "fake-large" }] }));
+        res.end(JSON.stringify({ data: req.url.startsWith("/b/") ? [{ id: "b-one" }] : [{ id: "fake-small" }, { id: "fake-large" }] }));
         return;
       }
       if (req.url === "/locked/models") {
@@ -140,13 +317,20 @@ function startFakeServer(): Promise<http.Server> {
         res.end(JSON.stringify({ error: { message: `invalid api key ${req.headers.authorization ?? ""}` } }));
         return;
       }
+      if (req.url === "/locked/chat/completions") {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: `bad key ${req.headers.authorization ?? ""}` } }));
+        return;
+      }
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       const send = (obj: unknown) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+      const side = req.url?.startsWith("/b/") ? "B " : "";
       setTimeout(() => {
-        send({ model: body?.model, choices: [{ delta: { content: "첫 조각 " } }] });
+        send({ model: body?.model, choices: [{ delta: { content: `${side}첫 조각 ` } }] });
         setTimeout(() => {
           if (res.destroyed) return;
           send({ model: body?.model, choices: [{ delta: { content: "끝" } }] });
+          send({ model: body?.model, choices: [], usage: { prompt_tokens: 1000, completion_tokens: 200 } });
           res.write("data: [DONE]\n\n");
           res.end();
         }, delayMs);
@@ -168,17 +352,22 @@ async function closedBase(): Promise<string> {
 type Service = typeof import("../src/lib/chat/service.ts");
 type SettingsService = typeof import("../src/lib/chat/settingsService.ts");
 type SettingsModule = typeof import("../src/lib/chat/settings.ts");
+type Meetings = typeof import("../src/lib/chat/meetingService.ts");
 type Runner = typeof import("../src/lib/chat/runner.ts");
+type Db = typeof import("../src/lib/chat/db.ts");
 type LocalTool = typeof import("../src/lib/chat/localTool.ts");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "chat-settings-test-"));
 let service: Service;
 let settingsService: SettingsService;
 let settings: SettingsModule;
+let meetings: Meetings;
 let runner: Runner;
+let db: Db;
 let localTool: LocalTool;
 let server: http.Server;
 let base = "";
+let baseB = "";
 let caseNo = 0;
 let reqNo = 0;
 const rid = () => `settings-${Date.now()}-${++reqNo}`;
@@ -194,12 +383,36 @@ async function waitRunsDone(conversationId: string, timeoutMs = 15_000): Promise
   throw new Error("timeout waiting for runs");
 }
 
+async function waitMeeting(conversationId: string, want: MeetingState | ((m: ChatMeeting, snap: ChatSnapshot) => boolean), timeoutMs = 15_000): Promise<ChatSnapshot> {
+  const start = Date.now();
+  let last: ChatSnapshot | null = null;
+  while (Date.now() - start < timeoutMs) {
+    const snap = await service.getSnapshot(conversationId);
+    last = snap;
+    const ok = typeof want === "function" ? want(snap.meeting!, snap) : snap.meeting!.state === want && snap.runs.every((r) => r.status !== "running");
+    if (ok) return snap;
+    await sleep(30);
+  }
+  throw new Error(`timeout: ${JSON.stringify(last?.meeting)} runs=${last?.runs.map((r) => r.status).join(",")}`);
+}
+
+/** 서비스를 하나 추가하고 그 id 를 돌려준다. */
+async function addService(name: string, baseUrl: string, apiKey?: string): Promise<`svc:${string}`> {
+  const saved = await settingsService.updateSettings({ addService: { name, baseUrl, ...(apiKey ? { apiKey } : {}) } });
+  assert.match(saved.createdServiceId ?? "", /^svc:/);
+  return saved.createdServiceId as `svc:${string}`;
+}
+
+const posts = () => requests.filter((r) => r.method === "POST");
+
 describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
   const saved = { ...process.env };
 
   before(async () => {
     server = await startFakeServer();
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    base = `${origin}/v1`;
+    baseB = `${origin}/b/v1`;
     const binDir = path.join(root, "bin");
     fs.mkdirSync(binDir, { recursive: true });
     fs.writeFileSync(path.join(binDir, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -218,7 +431,9 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     service = await import("../src/lib/chat/service.ts");
     settingsService = await import("../src/lib/chat/settingsService.ts");
     settings = await import("../src/lib/chat/settings.ts");
+    meetings = await import("../src/lib/chat/meetingService.ts");
     runner = await import("../src/lib/chat/runner.ts");
+    db = await import("../src/lib/chat/db.ts");
     localTool = await import("../src/lib/chat/localTool.ts");
   });
 
@@ -246,7 +461,7 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it("파일이 없으면 빈 설정, 저장하면 0600 파일, 깨진 파일은 오류", async () => {
+  it("파일이 없으면 빈 설정, 저장하면 0600 파일(형식 2), 깨진 파일은 오류", async () => {
     assert.deepEqual(settings.readSettings(), emptySettings());
     assert.equal(fs.existsSync(settings.settingsPath()), false);
     await settingsService.updateSettings({ tools: { agy: { enabled: false } }, defaultTargets: ["codex"] });
@@ -256,124 +471,393 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((f) => f.includes("tmp")), [], "임시 파일을 남기지 않는다");
     // 넓게 열린 권한의 옛 파일을 덮어써도 0600 이 된다.
     fs.chmodSync(file, 0o644);
-    await settingsService.updateSettings({ tools: { agy: { enabled: true } } });
+    const id = await addService("A", base, KEY);
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     const stored = JSON.parse(fs.readFileSync(file, "utf8"));
-    assert.equal(stored.version, 1);
+    assert.equal(stored.version, 2);
+    assert.deepEqual(Object.keys(stored).sort(), ["defaultTargets", "services", "tools", "version"]);
+    assert.deepEqual(Object.keys(stored.tools), ["claude", "codex", "agy"]);
+    assert.deepEqual(stored.services, [{ id, name: "A", enabled: true, addedModels: [], hiddenModels: [], baseUrl: base, apiKey: KEY }]);
     assert.deepEqual(stored.defaultTargets, ["codex"]);
-    assert.equal(settings.readSettings().tools.agy.enabled, true);
+    // 다시 읽어도 같다(파일 → 설정 → 파일).
+    settings.resetSettingsCache();
+    assert.deepEqual(settings.readSettings().services, stored.services);
+    assert.equal(settings.readSettings().tools.agy.enabled, false);
 
     fs.writeFileSync(file, "{ 깨진 글");
     settings.resetSettingsCache();
     assert.throws(() => settings.readSettings(), (e: unknown) => e instanceof SettingsError && e.status === 500 && /설정 파일을 읽지 못했습니다/.test(e.message));
     await assert.rejects(service.listTargets(), /설정 파일을 읽지 못했습니다/);
-    fs.writeFileSync(file, JSON.stringify({ version: 1, tools: { claude: { enabled: "예" } } }));
+    fs.writeFileSync(file, JSON.stringify({ version: 2, tools: { claude: { enabled: "예" } } }));
+    settings.resetSettingsCache();
+    assert.throws(() => settings.readSettings(), /설정 파일을 읽지 못했습니다/);
+    fs.writeFileSync(file, JSON.stringify({ version: 2, services: [{ id: "svc:1aa", name: "주소 없음" }] }));
     settings.resetSettingsCache();
     assert.throws(() => settings.readSettings(), /설정 파일을 읽지 못했습니다/);
   });
 
   it("잘못된 요청은 저장하지 않는다", async () => {
     await settingsService.updateSettings({ tools: { codex: { addedModels: ["keep-me"] } } });
+    const id = await addService("A", base);
     const before = fs.readFileSync(settings.settingsPath(), "utf8");
-    await assert.rejects(settingsService.updateSettings({ tools: { codex: { addedModels: ["ok", "bad id"] } }, local: { baseUrl: "http://fine.test/v1" } }), (e: unknown) => service.toHttpError(e).status === 400);
-    await assert.rejects(settingsService.updateSettings({ local: { baseUrl: "file:///etc/passwd" } }), (e: unknown) => service.toHttpError(e).status === 400);
+    const bad = [
+      { tools: { codex: { addedModels: ["ok", "bad id"] } }, addService: { name: "B", baseUrl: "http://fine.test/v1" } },
+      { addService: { name: "B", baseUrl: "file:///etc/passwd" } },
+      { addService: { name: "a", baseUrl: "http://fine.test/v1" } },
+      { services: { [id]: { name: "B", priceInputPerM: 1 } } },
+      { local: { baseUrl: "http://fine.test/v1" } },
+    ];
+    for (const body of bad) await assert.rejects(settingsService.updateSettings(body), (e: unknown) => service.toHttpError(e).status === 400);
+    await assert.rejects(settingsService.updateSettings({ services: { "svc:nope1": { enabled: false } } }), (e: unknown) => service.toHttpError(e).status === 404);
     assert.equal(fs.readFileSync(settings.settingsPath(), "utf8"), before);
   });
 
   it("도구 끄기: 고르는 곳에서 빠지고 보낼 수 없다. 설정 화면에는 상태가 남는다", async () => {
-    assert.deepEqual((await service.listTargets()).map((t) => `${t.id}:${t.available}`), ["claude:false", "codex:true", "agy:false", "local:false"]);
-    const view = await settingsService.updateSettings({ tools: { codex: { enabled: false }, claude: { enabled: false } }, defaultTargets: ["codex", "agy"] });
-    assert.deepEqual((await service.listTargets()).map((t) => t.id), ["agy", "local"]);
+    // 등록한 서비스가 없으면 고르는 곳에는 도구 셋만 나온다.
+    assert.deepEqual((await service.listTargets()).map((t) => `${t.id}:${t.available}`), ["claude:false", "codex:true", "agy:false"]);
+    assert.deepEqual(await service.targetInfo("local"), { id: "local", label: "Local", available: false, reason: "설정 안 됨" });
+    const { settings: view } = await settingsService.updateSettings({ tools: { codex: { enabled: false }, claude: { enabled: false } }, defaultTargets: ["codex", "agy"] });
+    assert.deepEqual((await service.listTargets()).map((t) => t.id), ["agy"]);
     assert.deepEqual(service.defaultTargets(), ["agy"], "끈 도구는 처음 고를 도구에서도 빠진다");
+    assert.deepEqual(view.tools.map((t) => t.id), ["claude", "codex", "agy"]);
+    assert.deepEqual(view.services, []);
     const byId = Object.fromEntries(view.tools.map((t) => [t.id, t]));
     assert.deepEqual([byId.codex.enabled, byId.codex.available], [false, true]);
     assert.deepEqual([byId.claude.enabled, byId.claude.available, byId.claude.reason], [false, false, "설치 안 됨"]);
-    assert.deepEqual([byId.local.enabled, byId.local.available, byId.local.reason], [true, false, "설정 안 됨"]);
     const conv = service.createConversation();
     await assert.rejects(service.sendTurn(conv.id, { text: "q", targets: [{ id: "codex" }], clientRequestId: rid() }), (e: unknown) => {
       const err = service.toHttpError(e);
       return err.status === 400 && /설정에서 꺼 둔 도구/.test(String(err.body.error));
     });
+    await assert.rejects(service.sendTurn(conv.id, { text: "q", targets: [{ id: "local" }], clientRequestId: rid() }), (e: unknown) => {
+      const err = service.toHttpError(e);
+      return err.status === 400 && /Local: 설정 안 됨/.test(String(err.body.error));
+    });
     await settingsService.updateSettings({ tools: { codex: { enabled: true } } });
-    assert.deepEqual((await service.listTargets()).map((t) => t.id), ["codex", "agy", "local"]);
+    assert.deepEqual((await service.listTargets()).map((t) => t.id), ["codex", "agy"]);
   });
 
-  it("Local 주소·키 저장 → 연결 확인. 응답과 오류 글에 키 값이 없다", async () => {
-    assert.deepEqual(await settingsService.checkLocalConnection(), { ok: false, error: "설정 안 됨" });
-    const view = await settingsService.updateSettings({ local: { baseUrl: `${base}/`, apiKey: KEY } });
-    assert.deepEqual(view.local, { baseUrl: base, baseUrlSource: "settings", apiKeySaved: true, apiKeyFromEnv: false });
-    assert.ok(!JSON.stringify(view).includes(KEY));
-    assert.ok(!JSON.stringify(await settingsService.getSettingsView()).includes(KEY));
-    assert.ok(fs.readFileSync(settings.settingsPath(), "utf8").includes(KEY), "키는 설정 파일에만 있다");
-    assert.deepEqual(await settingsService.checkLocalConnection(), { ok: true, modelCount: 2, models: ["fake-small", "fake-large"] });
-    assert.equal(requests.at(-1)?.auth, `Bearer ${KEY}`);
-    const local = (await settingsService.getSettingsView()).tools.find((t) => t.id === "local")!;
-    assert.equal(local.available, true);
-    assert.deepEqual(local.models.map((m) => `${m.id}:${m.source}`), ["fake-small:tool", "fake-large:tool"]);
-
-    // 서버가 키를 되돌려 적은 오류를 줘도 키는 가린다.
-    const locked = await settingsService.updateSettings({ local: { baseUrl: base.replace(/\/v1$/, "/locked"), apiKey: KEY } });
-    assert.equal(locked.local.apiKeySaved, true);
-    const refused = await settingsService.checkLocalConnection();
-    assert.equal(refused.ok, false);
-    assert.match(refused.ok ? "" : refused.error, /HTTP 401: invalid api key/);
-    assert.ok(!JSON.stringify(refused).includes(KEY));
-
-    // 주소를 바꾸면 저장한 키가 지워지고, 꺼진 주소는 연결 실패 이유를 돌려준다.
-    const moved = await settingsService.updateSettings({ local: { baseUrl: await closedBase() } });
-    assert.equal(moved.local.apiKeySaved, false);
-    const down = await settingsService.checkLocalConnection();
-    assert.equal(down.ok, false);
-    assert.match(down.ok ? "" : down.error, /연결이 거절됐습니다/);
-    await settingsService.updateSettings({ local: { baseUrl: "http://127.0.0.1:9/v1" } });
-    assert.deepEqual(await settingsService.checkLocalConnection(), { ok: false, error: "이 포트로는 요청을 보낼 수 없습니다(bad port)" });
-
-    const cleared = await settingsService.updateSettings({ local: { baseUrl: base, apiKey: KEY } }).then(() => settingsService.updateSettings({ local: { clearApiKey: true } }));
-    assert.equal(cleared.local.apiKeySaved, false);
-    assert.ok(!fs.readFileSync(settings.settingsPath(), "utf8").includes(KEY));
-    requests = [];
-    await settingsService.checkLocalConnection();
-    assert.equal(requests[0].auth, undefined);
-  });
-
-  it("저장한 값이 환경변수보다 우선한다", async () => {
-    const envBase = await closedBase();
-    process.env.MMC_OPENAI_BASE_URL = envBase;
-    process.env.MMC_OPENAI_API_KEY = "sk-env-key";
-    process.env.MMC_OPENAI_MODEL = "env-model";
-    const fromEnv = await settingsService.getSettingsView();
-    assert.deepEqual(fromEnv.local, { baseUrl: envBase, baseUrlSource: "env", apiKeySaved: false, apiKeyFromEnv: true });
-    assert.ok(!JSON.stringify(fromEnv).includes("sk-env-key"));
-    const view = await settingsService.updateSettings({ local: { baseUrl: base } });
-    assert.deepEqual(view.local, { baseUrl: base, baseUrlSource: "settings", apiKeySaved: false, apiKeyFromEnv: false });
-    await settingsService.checkLocalConnection();
-    assert.equal(requests.at(-1)?.auth, undefined, "환경변수의 키는 저장한 다른 주소로 보내지 않는다");
-    const info = await service.targetInfo("local");
-    assert.deepEqual(info.models?.map((m) => m.id), ["env-model", "fake-small", "fake-large"]);
-    assert.equal(info.defaultModel, "env-model");
-    await settingsService.updateSettings({ tools: { local: { defaultModel: "fake-large" } } });
-    assert.equal((await service.targetInfo("local")).defaultModel, "fake-large");
-  });
-
-  it("기본 모델·직접 넣은 모델·숨긴 모델이 고르는 곳과 실행에 적용된다", async () => {
-    await settingsService.updateSettings({ local: { baseUrl: base }, tools: { local: { defaultModel: "fake-large", addedModels: ["my-custom:1"], hiddenModels: ["fake-small"] } } });
-    const info = await service.targetInfo("local");
-    assert.deepEqual(info.models?.map((m) => m.id), ["fake-large", "my-custom:1"]);
-    assert.equal(info.defaultModel, "fake-large");
+  it("이전 형식의 settings.json 을 그대로 읽어 쓴다: Local 이 첫 서비스가 되고, 다음 저장부터 새 형식", async () => {
+    const file = settings.settingsPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ version: 1, tools: { agy: { enabled: false }, local: { enabled: true, defaultModel: "fake-large", addedModels: ["mine:1"], hiddenModels: [] } }, local: { baseUrl: base, apiKey: KEY }, defaultTargets: ["local"] }), { mode: 0o600 });
+    settings.resetSettingsCache();
+    const targets = await service.listTargets();
+    assert.deepEqual(targets.map((t) => `${t.id}:${t.label}:${t.available}`), ["claude:Claude Code:false", "codex:Codex:true", "local:Local:true"]);
+    assert.deepEqual(targets[2].models?.map((m) => m.id), ["fake-small", "fake-large", "mine:1"]);
+    assert.equal(targets[2].defaultModel, "fake-large");
+    assert.deepEqual(service.defaultTargets(), ["local"]);
     const view = await settingsService.getSettingsView();
-    assert.deepEqual(view.tools.find((t) => t.id === "local")!.models.map((m) => `${m.id}:${m.source}:${m.hidden}`), ["fake-small:tool:true", "fake-large:tool:false", "my-custom:1:added:false"]);
+    assert.deepEqual(view.services.map((s) => [s.id, s.name, s.baseUrl, s.source, s.apiKeySaved]), [["local", "Local", base, "settings", true]]);
+    assert.ok(!JSON.stringify(view).includes(KEY));
+    // 읽기만 해서는 파일을 바꾸지 않는다.
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).version, 1);
 
     const conv = service.createConversation();
     const sent = await service.sendTurn(conv.id, { text: "q", targets: [{ id: "local" }], clientRequestId: rid() });
     assert.equal(sent.runs[0].model, "fake-large");
+    assert.equal(sent.runs[0].targetLabel, "Local");
+    const run = (await waitRunsDone(conv.id)).runs[0];
+    assert.equal(run.status, "done");
+    assert.deepEqual(posts().map((r) => [r.url, r.auth, r.model]), [["/v1/chat/completions", `Bearer ${KEY}`, "fake-large"]]);
+
+    // 서비스를 하나 더하면 Local 뒤에 붙고, 파일은 새 형식으로 바뀐다(옛 값은 그대로 옮겨진다).
+    const added = await addService("B", baseB);
+    const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.equal(stored.version, 2);
+    assert.equal(stored.local, undefined);
+    assert.equal(stored.tools.local, undefined);
+    assert.deepEqual(stored.services.map((s: { id: string }) => s.id), ["local", added]);
+    assert.deepEqual(stored.services[0], { id: "local", name: "Local", enabled: true, addedModels: ["mine:1"], hiddenModels: [], baseUrl: base, apiKey: KEY, defaultModel: "fake-large" });
+    assert.equal(stored.tools.agy.enabled, false);
+    // 옮겨 온 Local 도 다른 서비스처럼 이름을 바꾸고 지울 수 있다. 지워도 옛 답은 남은 이름으로 읽힌다.
+    await settingsService.updateSettings({ services: { local: { name: "집 서버" } } });
+    assert.equal((await service.targetInfo("local")).label, "집 서버");
+    await settingsService.updateSettings({ services: { local: null } });
+    assert.deepEqual((await service.listTargets()).map((t) => t.id), ["claude", "codex", added]);
+    assert.equal((await service.getSnapshot(conv.id)).runs[0].targetLabel, "Local");
+  });
+
+  it("옛 대화 DB(target_label 칸이 없던 때)의 Local 답도 열린다", async () => {
+    // 앞 판의 chat_runs 표를 그대로 만든다(칸 하나가 없다). 그 위에 지금 코드가 열어 칸을 더한다.
+    const file = process.env.MMC_DB!;
+    const conv = service.createConversation();
+    const a = await addService("A", base);
+    const made = await service.sendTurn(conv.id, { text: "옛 질문", targets: [{ id: a }], clientRequestId: rid() });
     await waitRunsDone(conv.id);
-    await service.sendTurn(conv.id, { text: "q2", targets: [{ id: "local", model: "my-custom:1" }], clientRequestId: rid() });
+    db.closeChatDb();
+    const raw = new DatabaseSync(file);
+    raw.exec(`UPDATE chat_runs SET target = 'local'`);
+    raw.exec(`ALTER TABLE chat_runs DROP COLUMN target_label`);
+    assert.ok(!(raw.prepare(`PRAGMA table_info(chat_runs)`).all() as { name: string }[]).some((c) => c.name === "target_label"));
+    raw.close();
+
+    const snap = await service.getSnapshot(conv.id);
+    assert.deepEqual(snap.runs.map((r) => [r.id, r.target, r.targetLabel, r.status, r.text]), [[made.runs[0].id, "local", undefined, "done", "첫 조각 끝"]]);
+    assert.deepEqual(snap.conversation.participants, ["local"]);
+    assert.equal(snap.conversation.participantLabels, undefined);
+    assert.equal(targetLabel(snap.runs[0].target, snap.conversation.participantLabels), "Local", "이름이 남지 않은 옛 답은 Local 로 보인다");
+    assert.ok((db.chatDb().prepare(`PRAGMA table_info(chat_runs)`).all() as { name: string }[]).some((c) => c.name === "target_label"));
+    // 지금은 local 서비스가 없다 — 옛 대화는 열리고, 그 대상으로 새로 보내는 것만 막힌다.
+    await assert.rejects(service.sendTurn(conv.id, { text: "새 질문", targets: [{ id: "local" }], clientRequestId: rid() }), /Local: 설정 안 됨/);
+  });
+
+  it("서비스 둘: 고르는 곳에 둘 다 나오고, 요청과 키는 각자의 주소로만 간다. 이어 묻기는 그 서비스와 주고받은 것만 싣는다", async () => {
+    const a = await addService("가 서버", `${base}/`, KEY);
+    const b = await addService("나 서버", baseB);
+    requests = [];
+    localTool.resetLocalModelsCache();
+    const targets = await service.listTargets();
+    assert.deepEqual(targets.map((t) => `${t.id}:${t.label}`), ["claude:Claude Code", "codex:Codex", "agy:Agy", `${a}:가 서버`, `${b}:나 서버`]);
+    const byId = Object.fromEntries(targets.map((t) => [t.id, t]));
+    assert.deepEqual([byId[a].available, byId[a].requiresModel, byId[a].defaultModel, byId[a].models?.map((m) => m.id)], [true, true, "fake-small", ["fake-small", "fake-large"]]);
+    assert.deepEqual([byId[b].available, byId[b].defaultModel, byId[b].models?.map((m) => m.id)], [true, "b-one", ["b-one"]]);
+    assert.deepEqual(requests.map((r) => [r.url, r.auth]).sort(), [["/b/v1/models", undefined], ["/v1/models", `Bearer ${KEY}`]]);
+    await settingsService.updateSettings({ defaultTargets: [b, "codex", a] });
+    requests = [];
+    assert.deepEqual(service.defaultTargets(), [b, "codex", a]);
+
+    const conv = service.createConversation();
+    const sent = await service.sendTurn(conv.id, { text: "첫 질문", targets: [{ id: a }, { id: b }], clientRequestId: rid() });
+    assert.deepEqual(sent.runs.map((r) => [r.target, r.targetLabel, r.model]), [[a, "가 서버", "fake-small"], [b, "나 서버", "b-one"]]);
+    const first = await waitRunsDone(conv.id);
+    assert.deepEqual(first.runs.map((r) => [r.status, r.text]), [["done", "첫 조각 끝"], ["done", "B 첫 조각 끝"]]);
+    assert.deepEqual(posts().map((r) => [r.url, r.auth, r.model, r.messages]).sort(), [["/b/v1/chat/completions", undefined, "b-one", 1], ["/v1/chat/completions", `Bearer ${KEY}`, "fake-small", 1]]);
+    assert.deepEqual(first.conversation.participants, [a, b]);
+    assert.deepEqual(first.conversation.participantLabels, { [a]: "가 서버", [b]: "나 서버" });
+
+    // 한 서비스에만 이어 묻는다: 그 서비스의 앞 질문·답 + 새 질문(다른 서비스의 답은 새 질문 앞에 붙는다).
+    requests = [];
+    await service.sendTurn(conv.id, { text: "이어서", targets: [{ id: b, model: "b-one" }], clientRequestId: rid() });
+    const second = await waitRunsDone(conv.id);
+    assert.deepEqual(posts().map((r) => [r.url, r.auth, r.messages]), [["/b/v1/chat/completions", undefined, 3]]);
+    assert.equal(second.runs.at(-1)!.carry.mode, "verbatim");
+    const carried = db.chatDb().prepare(`SELECT runtime_json FROM chat_runs WHERE id = ?`).get(second.runs.at(-1)!.id) as { runtime_json: string };
+    assert.match(JSON.parse(carried.runtime_json).local.prompt, /\(가 서버 답\) 첫 조각 끝/, "다른 서비스의 답은 그 서비스 이름으로 붙는다");
+    // 서비스에는 첨부를 보낼 수 없다(서비스 이름으로 알린다).
+    const up = service.uploadAttachment({ name: "a.txt", mime: "text/plain", bytes: new TextEncoder().encode("x") });
+    await assert.rejects(service.sendTurn(conv.id, { text: "q", targets: [{ id: "codex" }, { id: b }], attachmentIds: [up.attachment.id], clientRequestId: rid() }), /나 서버: 첨부 파일을 읽지 못합니다/);
+  });
+
+  it("주소·키 저장 → 연결 확인. 응답과 오류 글에 키 값이 없다", async () => {
+    await assert.rejects(settingsService.checkServiceConnection("local"), (e: unknown) => service.toHttpError(e).status === 404);
+    await assert.rejects(settingsService.checkServiceConnection("claude"), (e: unknown) => service.toHttpError(e).status === 400);
+    await assert.rejects(settingsService.checkServiceConnection(undefined), (e: unknown) => service.toHttpError(e).status === 400);
+    const id = await addService("A", `${base}/`, KEY);
+    const other = await addService("B", baseB, KEY_B);
+    const view = await settingsService.getSettingsView();
+    const [a, b] = view.services;
+    assert.deepEqual([a.id, a.name, a.baseUrl, a.source, a.apiKeySaved, a.apiKeyFromEnv, a.enabled, a.available], [id, "A", base, "settings", true, false, true, true]);
+    assert.deepEqual(a.models.map((m) => `${m.id}:${m.source}`), ["fake-small:tool", "fake-large:tool"]);
+    assert.deepEqual([b.id, b.apiKeySaved], [other, true]);
+    const leaks = (value: unknown) => JSON.stringify(value).includes(KEY) || JSON.stringify(value).includes(KEY_B);
+    assert.ok(!leaks(view));
+    assert.ok(!leaks(await service.listTargets()));
+    assert.ok(fs.readFileSync(settings.settingsPath(), "utf8").includes(KEY), "키는 설정 파일에만 있다");
+    requests = [];
+    assert.deepEqual(await settingsService.checkServiceConnection(id), { ok: true, modelCount: 2, models: ["fake-small", "fake-large"] });
+    assert.deepEqual(await settingsService.checkServiceConnection(other), { ok: true, modelCount: 1, models: ["b-one"] });
+    assert.deepEqual(requests.map((r) => [r.url, r.auth]), [["/v1/models", `Bearer ${KEY}`], ["/b/v1/models", `Bearer ${KEY_B}`]], "키는 그 서비스의 주소로만 간다");
+
+    // 서버가 키를 되돌려 적은 오류를 줘도 키는 가린다(연결 확인, 대상 정보, 답의 오류 글).
+    const locked = await settingsService.updateSettings({ services: { [id]: { baseUrl: base.replace(/\/v1$/, "/locked"), apiKey: KEY, addedModels: ["m1"] } } });
+    assert.equal(locked.settings.services[0].apiKeySaved, true);
+    assert.ok(!leaks(locked));
+    const refused = await settingsService.checkServiceConnection(id);
+    assert.equal(refused.ok, false);
+    assert.match(refused.ok ? "" : refused.error, /HTTP 401: invalid api key/);
+    assert.ok(!leaks(refused));
+    assert.ok(!leaks(await service.targetInfo(id)));
+    const conv = service.createConversation();
+    await service.sendTurn(conv.id, { text: "q", targets: [{ id, model: "m1" }], clientRequestId: rid() });
+    const failed = await waitRunsDone(conv.id);
+    assert.equal(failed.runs[0].status, "error");
+    assert.match(failed.runs[0].errorText ?? "", /HTTP 401/);
+    assert.ok(!leaks(failed));
+    assert.ok(!leaks(db.readEventsAfter(db.chatDb(), conv.id, 0, 10_000)));
+
+    // 주소를 바꾸면 그 서비스의 저장한 키만 지워지고, 꺼진 주소는 연결 실패 이유를 돌려준다.
+    const moved = await settingsService.updateSettings({ services: { [id]: { baseUrl: await closedBase() } } });
+    assert.deepEqual(moved.settings.services.map((s) => s.apiKeySaved), [false, true]);
+    const down = await settingsService.checkServiceConnection(id);
+    assert.equal(down.ok, false);
+    assert.match(down.ok ? "" : down.error, /연결이 거절됐습니다/);
+    await settingsService.updateSettings({ services: { [id]: { baseUrl: "http://127.0.0.1:9/v1" } } });
+    assert.deepEqual(await settingsService.checkServiceConnection(id), { ok: false, error: "이 포트로는 요청을 보낼 수 없습니다(bad port)" });
+
+    const cleared = await settingsService.updateSettings({ services: { [id]: { baseUrl: base, apiKey: KEY } } }).then(() => settingsService.updateSettings({ services: { [id]: { clearApiKey: true } } }));
+    assert.equal(cleared.settings.services[0].apiKeySaved, false);
+    assert.ok(!fs.readFileSync(settings.settingsPath(), "utf8").includes(KEY));
+    requests = [];
+    await settingsService.checkServiceConnection(id);
+    assert.equal(requests[0].auth, undefined);
+  });
+
+  it("환경변수로 정한 Local: 첫 서비스로 나오고, 저장한 값이 환경변수보다 우선한다", async () => {
+    const envBase = await closedBase();
+    process.env.MMC_OPENAI_BASE_URL = envBase;
+    process.env.MMC_OPENAI_API_KEY = "sk-env-key";
+    process.env.MMC_OPENAI_MODEL = "env-model";
+    const added = await addService("B", baseB);
+    const fromEnv = await settingsService.getSettingsView();
+    assert.deepEqual(fromEnv.services.map((s) => [s.id, s.name, s.baseUrl, s.source, s.apiKeySaved, s.apiKeyFromEnv]), [["local", "Local", envBase, "env", false, true], [added, "B", baseB, "settings", false, false]]);
+    assert.ok(!JSON.stringify(fromEnv).includes("sk-env-key"));
+    assert.deepEqual((await service.listTargets()).map((t) => t.id).slice(-2), ["local", added]);
+    await assert.rejects(settingsService.updateSettings({ services: { local: null } }), (e: unknown) => service.toHttpError(e).status === 400);
+    // 끄면 고르는 곳에서 빠진다(환경변수는 그대로).
+    await settingsService.updateSettings({ services: { local: { enabled: false } } });
+    assert.deepEqual((await service.listTargets()).map((t) => t.id).slice(-1), [added]);
+    await settingsService.updateSettings({ services: { local: { enabled: true } } });
+
+    const { settings: view } = await settingsService.updateSettings({ services: { local: { baseUrl: base } } });
+    assert.deepEqual([view.services[0].baseUrl, view.services[0].source, view.services[0].apiKeyFromEnv], [base, "settings", false]);
+    requests = [];
+    await settingsService.checkServiceConnection("local");
+    assert.deepEqual(requests.map((r) => [r.url, r.auth]), [["/v1/models", undefined]], "환경변수의 키는 저장한 다른 주소로 보내지 않는다");
+    const info = await service.targetInfo("local");
+    assert.deepEqual(info.models?.map((m) => m.id), ["env-model", "fake-small", "fake-large"]);
+    assert.equal(info.defaultModel, "env-model");
+    await settingsService.updateSettings({ services: { local: { defaultModel: "fake-large" } } });
+    assert.equal((await service.targetInfo("local")).defaultModel, "fake-large");
+    // 환경변수의 모델은 다른 서비스의 기본 모델이 되지 않는다.
+    assert.equal((await service.targetInfo(added)).defaultModel, "b-one");
+  });
+
+  it("기본 모델·직접 넣은 모델·숨긴 모델이 고르는 곳과 실행에 적용된다", async () => {
+    const id = await addService("A", base);
+    await settingsService.updateSettings({ services: { [id]: { defaultModel: "fake-large", addedModels: ["my-custom:1"], hiddenModels: ["fake-small"] } } });
+    const info = await service.targetInfo(id);
+    assert.deepEqual(info.models?.map((m) => m.id), ["fake-large", "my-custom:1"]);
+    assert.equal(info.defaultModel, "fake-large");
+    const view = await settingsService.getSettingsView();
+    assert.deepEqual(view.services[0].models.map((m) => `${m.id}:${m.source}:${m.hidden}`), ["fake-small:tool:true", "fake-large:tool:false", "my-custom:1:added:false"]);
+    assert.equal(view.services[0].defaultModel, "fake-large");
+
+    const conv = service.createConversation();
+    const sent = await service.sendTurn(conv.id, { text: "q", targets: [{ id }], clientRequestId: rid() });
+    assert.equal(sent.runs[0].model, "fake-large");
     await waitRunsDone(conv.id);
-    assert.deepEqual(requests.filter((r) => r.method === "POST").map((r) => r.model), ["fake-large", "my-custom:1"]);
-    await assert.rejects(service.sendTurn(conv.id, { text: "q3", targets: [{ id: "local", model: "fake-small" }], clientRequestId: rid() }), (e: unknown) => {
+    await service.sendTurn(conv.id, { text: "q2", targets: [{ id, model: "my-custom:1" }], clientRequestId: rid() });
+    await waitRunsDone(conv.id);
+    assert.deepEqual(posts().map((r) => r.model), ["fake-large", "my-custom:1"]);
+    await assert.rejects(service.sendTurn(conv.id, { text: "q3", targets: [{ id, model: "fake-small" }], clientRequestId: rid() }), (e: unknown) => {
       const err = service.toHttpError(e);
       return err.status === 400 && /목록에 없는 모델/.test(String(err.body.error));
     });
+
+    // 서버가 꺼져 있어도 직접 넣은 모델이 있으면 보낼 수 있다. 아무 모델도 없으면 쓸 수 없다.
+    const down = await addService("꺼진 서버", await closedBase());
+    const none = await service.targetInfo(down);
+    assert.equal(none.available, false);
+    assert.match(none.reason ?? "", /모델 목록을 읽지 못했습니다/);
+    await settingsService.updateSettings({ services: { [down]: { addedModels: ["hand:1"] } } });
+    const hand = await service.targetInfo(down);
+    assert.deepEqual([hand.available, hand.defaultModel, hand.models?.map((m) => m.id)], [true, "hand:1", ["hand:1"]]);
+  });
+
+  it("단가: 넣어 둔 서비스의 답에만 추정 금액이 붙고, 비운 서비스는 토큰만 남는다", async () => {
+    const a = await addService("단가 있음", base);
+    const b = await addService("단가 없음", baseB);
+    const { settings: view } = await settingsService.updateSettings({ services: { [a]: { priceInputPerM: 2, priceOutputPerM: 10 } } });
+    assert.deepEqual(view.services.map((s) => [s.priceInputPerM, s.priceOutputPerM]), [[2, 10], [undefined, undefined]]);
+    const conv = service.createConversation();
+    await service.sendTurn(conv.id, { text: "q", targets: [{ id: a }, { id: b }], clientRequestId: rid() });
+    const [ra, rb] = (await waitRunsDone(conv.id)).runs;
+    // (1,000×2 + 200×10) / 100만
+    assert.deepEqual([ra.usage?.inputTokens, ra.usage?.outputTokens, ra.usage?.costUsd, ra.usage?.costEstimated, ra.usage?.costBasis], [1000, 200, 0.004, true, "service"]);
+    assert.equal(usageCostLabel(ra.usage), "추정");
+    assert.deepEqual([rb.usage?.inputTokens, rb.usage?.outputTokens, rb.usage?.costUsd, rb.usage?.costEstimated, rb.usage?.costBasis], [1000, 200, undefined, undefined, undefined]);
+    assert.equal(usageCostLabel(rb.usage), null);
+    // 단가를 지우면 다음 답부터 금액이 붙지 않는다. 이미 끝난 답의 값은 그대로다.
+    await settingsService.updateSettings({ services: { [a]: { priceInputPerM: null, priceOutputPerM: null } } });
+    await service.sendTurn(conv.id, { text: "q2", targets: [{ id: a }], clientRequestId: rid() });
+    const after = (await waitRunsDone(conv.id)).runs;
+    assert.equal(after.at(-1)!.usage?.costUsd, undefined);
+    assert.equal(after[0].usage?.costUsd, 0.004);
+  });
+
+  it("서비스를 끄거나 지운 뒤: 옛 답은 남은 이름으로 읽히고, 새로 보낼 대상에서는 빠진다", async () => {
+    const a = await addService("가 서버", base);
+    const b = await addService("나 서버", baseB);
+    await settingsService.updateSettings({ defaultTargets: [a, b] });
+    const conv = service.createConversation();
+    await service.sendTurn(conv.id, { text: "첫 질문", targets: [{ id: a }, { id: b }], clientRequestId: rid() });
+    await waitRunsDone(conv.id);
+
+    // 끄기: 고르는 곳과 처음 고를 도구에서 빠지고, 보내면 이유와 함께 거절한다. 설정 화면에는 남는다.
+    await settingsService.updateSettings({ services: { [a]: { enabled: false } } });
+    assert.deepEqual((await service.listTargets()).map((t) => t.id).slice(3), [b]);
+    assert.deepEqual(service.defaultTargets(), [b]);
+    assert.deepEqual(await service.targetInfo(a), { id: a, label: "가 서버", available: false, reason: "설정에서 꺼 둔 서비스입니다" });
+    await assert.rejects(service.sendTurn(conv.id, { text: "q", targets: [{ id: a }], clientRequestId: rid() }), (e: unknown) => {
+      const err = service.toHttpError(e);
+      return err.status === 400 && /가 서버: 설정에서 꺼 둔 서비스입니다/.test(String(err.body.error));
+    });
+    assert.deepEqual((await settingsService.getSettingsView()).services.map((s) => [s.name, s.enabled]), [["가 서버", false], ["나 서버", true]]);
+
+    // 지우기: 설정에서 사라지고, 옛 대화는 그대로 열린다 — 답의 글과 서비스 이름이 기록에 남아 있다.
+    const { settings: view } = await settingsService.updateSettings({ services: { [a]: null } });
+    assert.deepEqual(view.services.map((s) => s.id), [b]);
+    assert.deepEqual(view.defaultTargets, [b]);
+    assert.deepEqual((await service.listTargets()).map((t) => t.id).slice(3), [b]);
+    assert.deepEqual(await service.targetInfo(a), { id: a, label: "서비스", available: false, reason: "설정에서 지운 서비스입니다" });
+    const snap = await service.getSnapshot(conv.id);
+    assert.deepEqual(snap.runs.map((r) => [r.target, r.targetLabel, r.status, r.text]), [[a, "가 서버", "done", "첫 조각 끝"], [b, "나 서버", "done", "B 첫 조각 끝"]]);
+    assert.deepEqual(snap.conversation.participants, [a, b]);
+    assert.deepEqual(snap.conversation.participantLabels, { [a]: "가 서버", [b]: "나 서버" });
+    assert.deepEqual(service.listConversations().find((c) => c.id === conv.id)?.participantLabels, { [a]: "가 서버", [b]: "나 서버" });
+    assert.equal(targetLabel(a, snap.conversation.participantLabels), "가 서버");
+    await assert.rejects(service.sendTurn(conv.id, { text: "q", targets: [{ id: a }], clientRequestId: rid() }), /설정에서 지운 서비스입니다/);
+    await assert.rejects(service.synthesizeTurn(conv.id, snap.turns[0].id, { target: { id: a }, clientRequestId: rid() }), /설정에서 지운 서비스입니다/);
+    // 남은 서비스로 이어 물으면 지운 서비스의 옛 답이 그 이름으로 함께 붙는다.
+    await service.sendTurn(conv.id, { text: "이어서", targets: [{ id: b }], clientRequestId: rid() });
+    const next = await waitRunsDone(conv.id);
+    const stored = db.chatDb().prepare(`SELECT runtime_json FROM chat_runs WHERE id = ?`).get(next.runs.at(-1)!.id) as { runtime_json: string };
+    assert.match(JSON.parse(stored.runtime_json).local.prompt, /\(가 서버 답\) 첫 조각 끝/);
+    // 같은 이름으로 다시 추가하면 다른 서비스다(옛 답의 대상 id 와 이어지지 않는다).
+    assert.notEqual(await addService("가 서버", base), a);
+  });
+
+  it("열려 있던 회의의 자리: 끈 서비스는 계속 돌고, 지운 서비스의 자리는 이유 한 줄을 남기고 회의는 이어진다", async () => {
+    const a = await addService("가 서버", base);
+    const b = await addService("나 서버", baseB);
+    const opened = await meetings.createMeeting({ seats: [{ target: a, name: "첫 자리" }, { target: b }], clientRequestId: rid() });
+    const id = opened.conversation.id;
+    assert.deepEqual(opened.meeting.seats.map((s) => [s.target, s.targetLabel, s.name, s.model]), [[a, "가 서버", "첫 자리", "fake-small"], [b, "나 서버", "나 서버", "b-one"]]);
+    await meetings.meetingAction(id, { action: "remark", text: "주제", clientRequestId: rid() });
+    let snap = await waitMeeting(id, "done");
+    assert.deepEqual(snap.runs.map((r) => [r.meta?.seatId, r.targetLabel, r.status]), [["s1", "가 서버", "done"], ["s2", "나 서버", "done"]]);
+
+    // 끈 서비스의 자리는 그대로 돈다 — 도구를 껐을 때와 같다.
+    await settingsService.updateSettings({ services: { [a]: { enabled: false } } });
+    await meetings.meetingAction(id, { action: "remark", text: "둘째", clientRequestId: rid() });
+    snap = await waitMeeting(id, "done");
+    assert.deepEqual(snap.runs.slice(2).map((r) => [r.meta?.seatId, r.status]), [["s1", "done"], ["s2", "done"]]);
+
+    // 지운 서비스의 자리: 그 발언만 이유와 함께 오류로 남고, 다음 자리가 이어서 말하고, 회의는 멈추지 않는다.
+    await settingsService.updateSettings({ services: { [a]: null } });
+    requests = [];
+    await meetings.meetingAction(id, { action: "remark", text: "셋째", clientRequestId: rid() });
+    snap = await waitMeeting(id, "done");
+    assert.deepEqual(snap.runs.slice(4).map((r) => [r.meta?.seatId, r.targetLabel, r.status, r.errorText ?? null]), [["s1", "가 서버", "error", "가 서버: 설정에서 지운 서비스입니다."], ["s2", "나 서버", "done", null]]);
+    assert.equal(snap.meeting!.note, undefined);
+    assert.deepEqual(posts().map((r) => r.url), ["/b/v1/chat/completions"], "지운 서비스의 주소로는 요청하지 않는다");
+    assert.deepEqual(snap.meeting!.seats.map((s) => [s.targetLabel, s.off === true]), [["가 서버", false], ["나 서버", false]], "자리는 그대로 남는다(끄는 것은 사용자가 한다)");
+    // 한 번 더 보내도 같은 식으로 이어진다.
+    await meetings.meetingAction(id, { action: "remark", text: "넷째", clientRequestId: rid() });
+    snap = await waitMeeting(id, "done");
+    assert.deepEqual(snap.runs.slice(6).map((r) => r.status), ["error", "done"]);
+    // 지운 서비스로는 새 회의 자리를 만들 수 없다.
+    await assert.rejects(meetings.createMeeting({ seats: [{ target: a }, { target: b }], clientRequestId: rid() }), /설정에서 지운 서비스입니다/);
+
+    // 단계 진행은 넘기지 않고 멈춘다 — 빠진 단계의 결과 없이 다음 단계를 돌리지 않는다.
+    const c = await addService("다 서버", base);
+    const pipe = await meetings.createMeeting({ mode: "pipeline", seats: [{ target: c, role: "초안" }, { target: b, role: "검토" }], clientRequestId: rid() });
+    await settingsService.updateSettings({ services: { [c]: null } });
+    await meetings.meetingAction(pipe.conversation.id, { action: "remark", text: "과제", clientRequestId: rid() });
+    const stopped = await waitMeeting(pipe.conversation.id, "error");
+    assert.deepEqual(stopped.runs.map((r) => [r.meta?.seatId, r.status]), [["s1", "error"]]);
+    assert.match(stopped.meeting!.note ?? "", /다 서버: 설정에서 지운 서비스입니다/);
   });
 
   it("기본 생각 수준: 보낼 모델이 받는 값일 때만 쓴다", () => {
@@ -395,20 +879,21 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
   });
 
   it("실행 중인 답은 설정을 바꿔도 그대로 끝나고, 다음 실행부터 새 값을 쓴다", async () => {
-    await settingsService.updateSettings({ local: { baseUrl: base }, tools: { local: { defaultModel: "fake-small" } } });
+    const id = await addService("A", base);
+    await settingsService.updateSettings({ services: { [id]: { defaultModel: "fake-small" } } });
     delayMs = 500;
     const conv = service.createConversation();
-    const sent = await service.sendTurn(conv.id, { text: "q", targets: [{ id: "local" }], clientRequestId: rid() });
+    const sent = await service.sendTurn(conv.id, { text: "q", targets: [{ id }], clientRequestId: rid() });
     const start = Date.now();
     while (!(await service.getSnapshot(conv.id)).runs[0].text && Date.now() - start < 5000) await sleep(20);
-    // 답이 오는 도중에 주소를 꺼진 곳으로 바꾸고 도구를 끈다.
-    await settingsService.updateSettings({ local: { baseUrl: await closedBase() }, tools: { local: { enabled: false } } });
+    // 답이 오는 도중에 주소를 꺼진 곳으로 바꾸고 서비스를 끈다.
+    await settingsService.updateSettings({ services: { [id]: { baseUrl: await closedBase(), enabled: false } } });
     const done = (await waitRunsDone(conv.id)).runs.find((r) => r.id === sent.runs[0].id)!;
     assert.equal(done.status, "done");
     assert.equal(done.text, "첫 조각 끝");
-    await assert.rejects(service.sendTurn(conv.id, { text: "q2", targets: [{ id: "local" }], clientRequestId: rid() }), /설정에서 꺼 둔 도구/);
-    await settingsService.updateSettings({ tools: { local: { enabled: true } } });
-    await service.sendTurn(conv.id, { text: "q3", targets: [{ id: "local" }], clientRequestId: rid() });
+    await assert.rejects(service.sendTurn(conv.id, { text: "q2", targets: [{ id }], clientRequestId: rid() }), /설정에서 꺼 둔 서비스/);
+    await settingsService.updateSettings({ services: { [id]: { enabled: true } } });
+    await service.sendTurn(conv.id, { text: "q3", targets: [{ id }], clientRequestId: rid() });
     const next = (await waitRunsDone(conv.id)).runs.at(-1)!;
     assert.equal(next.status, "error");
     assert.match(next.errorText ?? "", /서버에 연결하지 못했습니다: 연결이 거절됐습니다/);

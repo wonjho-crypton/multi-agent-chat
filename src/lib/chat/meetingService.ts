@@ -20,6 +20,7 @@ import {
 import {
   CHAT_LIMITS,
   MEETING_LIMITS,
+  isServiceId,
   type ChatTargetId,
   type ChatTargetInfo,
   type ChatTurn,
@@ -70,7 +71,9 @@ async function resolveSeat(raw: unknown, infos: Map<ChatTargetId, ChatTargetInfo
   const model = selection.model ?? (info.requiresModel ? info.defaultModel : undefined);
   const name = cleanLine(obj.name, MEETING_LIMITS.maxNameChars, "이름");
   const role = cleanLine(obj.role, MEETING_LIMITS.maxRoleChars, "역할");
-  return { target: selection.id, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(name ? { name } : {}), ...(role ? { role } : {}) };
+  // 서비스 자리에는 지금의 서비스 이름을 적어 둔다 — 서비스를 지운 뒤에도 회의록에 이 이름으로 남는다.
+  const targetLabel = isServiceId(selection.id) ? info.label : undefined;
+  return { target: selection.id, ...(targetLabel ? { targetLabel } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(name ? { name } : {}), ...(role ? { role } : {}) };
 }
 
 /** 단계 진행의 작업 폴더 뿌리. */

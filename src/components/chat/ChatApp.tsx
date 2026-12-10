@@ -34,7 +34,9 @@ import {
   CHAT_FILE_EXTENSIONS,
   CHAT_IMAGE_MIMES,
   CHAT_LIMITS,
-  CHAT_TARGET_IDS,
+  CHAT_TOOL_IDS,
+  isServiceId,
+  isToolId,
   type ChatConversationSummary,
   type ChatEventsResponse,
   type ChatRun,
@@ -59,7 +61,7 @@ import { ConversationList } from "./ConversationList";
 import { MeetingSetup, type MeetingStartRequest } from "./MeetingSetup";
 import { MeetingBar, MeetingCostButton, MeetingSeatStrip, MeetingStatusLine, MeetingTranscript, type MeetingControlRequest } from "./MeetingView";
 import { TurnView } from "./TurnView";
-import { ICON_BUTTON } from "./agentVisual";
+import { ICON_BUTTON, TargetNamesProvider, type TargetNames } from "./agentVisual";
 import { SettingsPanel } from "./SettingsPanel";
 
 const API = "/api/chat";
@@ -245,7 +247,7 @@ export function ChatApp() {
       const data = await getJson<{ targets: ChatTargetInfo[]; defaultTargets?: ChatTargetId[] }>(`${API}/targets`);
       defaultTargetsRef.current = data.defaultTargets ?? [];
       setTargets(data.targets);
-      setTargetsError(data.targets.length === 0 ? "켜 둔 도구가 없습니다. 설정에서 도구를 켜 주십시오." : null);
+      setTargetsError(data.targets.length === 0 ? "켜 둔 도구나 서비스가 없습니다. 설정에서 켜 주십시오." : null);
     } catch (error) {
       setTargetsError(error instanceof HttpError && error.status >= 500 ? error.message : "대상 목록을 불러오지 못했습니다.");
     }
@@ -503,13 +505,31 @@ export function ChatApp() {
   const readyAttachments = attachments.filter((item) => item.status === "ready" && item.attachment);
   const canSend = (input.trim().length > 0 || readyAttachments.length > 0) && sendable.length > 0 && !uploading;
 
-  // 헤더 로고: 이 대화에 참여한 대상 + 기록에 있는 대상 + 지금 고른 대상(정해진 순서).
+  /**
+   * 서비스의 화면 이름과 순서. 기록에 남은 이름(목록의 대화, 이 대화의 답, 회의 자리)을 먼저 넣고 지금 설정의 이름으로 덮는다 —
+   * 지운 서비스의 옛 답은 남은 이름으로, 이름을 바꾼 서비스는 새 이름으로 보인다.
+   */
+  const targetNames = useMemo((): TargetNames => {
+    const names: Record<string, string> = {};
+    for (const conversation of conversations) Object.assign(names, conversation.participantLabels);
+    Object.assign(names, state.conversation?.participantLabels);
+    for (const run of Object.values(state.runs)) if (run.targetLabel) names[run.target] = run.targetLabel;
+    for (const seat of [...(meeting?.seats ?? []), ...(meeting?.facilitator.type === "seat" ? [meeting.facilitator.seat] : [])]) {
+      if (seat.targetLabel) names[seat.target] = seat.targetLabel;
+    }
+    for (const target of targets) if (isServiceId(target.id)) names[target.id] = target.label;
+    return { names, order: targets.filter((target) => isServiceId(target.id)).map((target) => target.id) };
+  }, [conversations, state.conversation?.participantLabels, state.runs, meeting, targets]);
+
+  // 헤더 로고: 이 대화에 참여한 대상 + 기록에 있는 대상 + 지금 고른 대상(도구 셋, 그 뒤에 서비스 — 지금 목록에 없는 서비스는 맨 뒤).
   const stripIds = useMemo(() => {
     const ids = new Set<ChatTargetId>(state.conversation?.participants ?? []);
     for (const run of Object.values(state.runs)) ids.add(run.target);
     for (const id of selected) ids.add(id);
-    return CHAT_TARGET_IDS.filter((id) => ids.has(id));
-  }, [state.conversation?.participants, state.runs, selected]);
+    const services = [...ids].filter((id) => !isToolId(id));
+    const listed = targetNames.order.filter((id): id is ChatTargetId => ids.has(id as ChatTargetId));
+    return [...CHAT_TOOL_IDS.filter((id) => ids.has(id)), ...listed, ...services.filter((id) => !listed.includes(id))];
+  }, [state.conversation?.participants, state.runs, selected, targetNames.order]);
 
   // 사용자가 맨 아래 근처에 있을 때만 새 글을 따라 내려간다.
   useEffect(() => {
@@ -909,6 +929,7 @@ export function ChatApp() {
   };
 
   return (
+    <TargetNamesProvider value={targetNames}>
     <div className="flex h-full min-h-0 min-w-0 max-w-full overflow-hidden" style={{ background: "var(--chat-bg)", color: "var(--chat-text)" }}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* relative: 회의 비용 펼침(MeetingCostButton)이 이 줄 폭 안에 놓인다. */}
@@ -1069,5 +1090,6 @@ export function ChatApp() {
         </div>
       )}
     </div>
+    </TargetNamesProvider>
   );
 }

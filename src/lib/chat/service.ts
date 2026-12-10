@@ -48,13 +48,17 @@ import {
   waitForConversationEvent,
 } from "./runner.ts";
 import type { CliTarget } from "./cliStream.ts";
-import { buildLocalMessages, currentLocalConfig, localModels } from "./localTool.ts";
-import { NOT_CONFIGURED, type LocalModelList } from "./openaiCompat.ts";
-import { applyToolSettings, readSettings, SettingsError, TOOL_DISABLED } from "./settings.ts";
+import { buildLocalMessages, localModels } from "./localTool.ts";
+import type { LocalModelList } from "./openaiCompat.ts";
+import { applyToolSettings, findService, readSettings, resolveServices, serviceConfig, SERVICE_DISABLED, missingServiceReason, SettingsError, TOOL_DISABLED, type ResolvedService } from "./settings.ts";
 import {
   CHAT_LIMITS,
-  CHAT_TARGET_IDS,
-  CHAT_TARGET_LABEL,
+  CHAT_TOOL_IDS,
+  CHAT_TOOL_LABEL,
+  isServiceId,
+  isTargetId,
+  isToolId,
+  targetLabel,
   type ChatAttachment,
   type ChatConversationSummary,
   type ChatEventsResponse,
@@ -64,6 +68,7 @@ import {
   type ChatTargetId,
   type ChatTargetInfo,
   type ChatTargetSelection,
+  type ChatToolId,
   type ChatTurn,
   type SendTurnResponse,
 } from "./types.ts";
@@ -97,10 +102,6 @@ export function validId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 200 && !/[\r\n\0/\\]/.test(value);
 }
 
-function isTarget(value: unknown): value is ChatTargetId {
-  return typeof value === "string" && (CHAT_TARGET_IDS as readonly string[]).includes(value);
-}
-
 // ── 대상 ─────────────────────────────────────────────────────────────
 
 /** 목록 화면이 `agy models`(수 초, 네트워크)를 기다리다 칩이 늦게 뜨지 않게 하는 한도. 전송 검증은 끝까지 기다린다. */
@@ -109,15 +110,15 @@ export const AGY_MODELS_LOADING_NOTE = "Agy 모델 목록을 불러오는 중입
 /** 실행 파일을 찾지 못한 도구에 붙는 이유. 화면에 그대로 보인다. */
 export const NOT_INSTALLED = "설치 안 됨";
 
-/** 목록 화면이 local 서버의 모델 목록을 기다리는 한도. 늦으면 기본 모델만 먼저 보인다. */
+/** 목록 화면이 서비스의 모델 목록을 기다리는 한도. 늦으면 기본 모델만 먼저 보인다. */
 const LOCAL_MODELS_LIST_WAIT_MS = 1500;
 export const LOCAL_MODELS_LOADING_NOTE = "모델 목록을 불러오는 중입니다.";
 
-async function localTargetInfo(opts: { quick?: boolean }): Promise<ChatTargetInfo> {
-  const label = CHAT_TARGET_LABEL.local;
-  const config = currentLocalConfig();
-  if (!config) return { id: "local", label, available: false, reason: NOT_CONFIGURED };
-  const pending = localModels(config);
+/** 서비스 하나를 서버에서 읽은 그대로의 정보(숨김·직접 넣은 모델을 얹기 전). */
+export async function detectService(service: ResolvedService, opts: { quick?: boolean } = {}): Promise<ChatTargetInfo> {
+  const { id, name: label } = service;
+  const config = serviceConfig(service);
+  const pending = localModels(id, config);
   let list: LocalModelList;
   if (opts.quick) {
     let timer: NodeJS.Timeout | undefined;
@@ -127,12 +128,12 @@ async function localTargetInfo(opts: { quick?: boolean }): Promise<ChatTargetInf
     list = await Promise.race([pending, late]);
     clearTimeout(timer);
   } else list = await pending;
-  // 목록도 못 읽고 기본 모델도 없으면 보낼 모델을 정할 수 없다.
-  if (list.models.length === 0 && list.modelsNote && list.modelsNote !== LOCAL_MODELS_LOADING_NOTE) {
-    return { id: "local", label, available: false, reason: `${list.modelsNote}. 기본 모델도 정해져 있지 않습니다.` };
+  // 목록도 못 읽고 기본 모델·직접 넣은 모델도 없으면 보낼 모델을 정할 수 없다.
+  if (list.models.length === 0 && service.addedModels.length === 0 && list.modelsNote && list.modelsNote !== LOCAL_MODELS_LOADING_NOTE) {
+    return { id, label, available: false, reason: `${list.modelsNote}. 기본 모델도 정해져 있지 않습니다.` };
   }
   return {
-    id: "local",
+    id,
     label,
     available: true,
     requiresModel: true,
@@ -142,10 +143,9 @@ async function localTargetInfo(opts: { quick?: boolean }): Promise<ChatTargetInf
   };
 }
 
-/** 도구에서 읽은 그대로의 정보(설정을 얹기 전). 설정 화면이 설치·설정 상태를 보일 때 쓴다. */
-export async function detectTarget(id: ChatTargetId, opts: { quick?: boolean } = {}): Promise<ChatTargetInfo> {
-  if (id === "local") return localTargetInfo(opts);
-  const label = CHAT_TARGET_LABEL[id];
+/** 도구에서 읽은 그대로의 정보(설정을 얹기 전). 설정 화면이 설치 상태를 보일 때 쓴다. */
+export async function detectTarget(id: ChatToolId, opts: { quick?: boolean } = {}): Promise<ChatTargetInfo> {
+  const label = CHAT_TOOL_LABEL[id];
   const bin = cliBinPath(id);
   if (!bin) return { id, label, available: false, reason: NOT_INSTALLED };
   let list: ModelList;
@@ -170,23 +170,51 @@ export async function detectTarget(id: ChatTargetId, opts: { quick?: boolean } =
   };
 }
 
-/** 설정을 얹은 정보. 설정에서 끈 도구는 쓸 수 없는 것으로 돌려준다. */
-export async function targetInfo(id: ChatTargetId, opts: { quick?: boolean } = {}): Promise<ChatTargetInfo> {
-  const tool = readSettings().tools[id];
-  if (!tool.enabled) return { id, label: CHAT_TARGET_LABEL[id], available: false, reason: TOOL_DISABLED };
-  return applyToolSettings(await detectTarget(id, opts), tool);
+/** 서비스 정보에 그 서비스의 설정(숨김·직접 넣은 모델·기본 모델)을 얹는다. 직접 넣은 모델만 있어도 보낼 수 있다. */
+export async function serviceTargetInfo(service: ResolvedService, opts: { quick?: boolean } = {}): Promise<ChatTargetInfo> {
+  const info = applyToolSettings(await detectService(service, opts), service);
+  if (info.available && !info.defaultModel && info.models?.[0]) return { ...info, defaultModel: info.models[0].id };
+  return info;
 }
 
-/** 고르는 곳에 보일 도구. 설정에서 끈 도구는 뺀다. */
+/** 대상의 화면 이름. 서비스는 지금 설정의 이름, 지워졌으면 기본 글. */
+export function currentTargetLabel(id: ChatTargetId): string {
+  if (isToolId(id)) return CHAT_TOOL_LABEL[id];
+  let name: string | undefined;
+  try {
+    name = findService(id)?.name;
+  } catch {
+    /* 설정을 읽지 못하면 기본 글 */
+  }
+  return targetLabel(id, name ? { [id]: name } : undefined);
+}
+
+/** 설정을 얹은 정보. 설정에서 끈 도구·서비스, 지운 서비스는 쓸 수 없는 것으로 돌려준다. */
+export async function targetInfo(id: ChatTargetId, opts: { quick?: boolean } = {}): Promise<ChatTargetInfo> {
+  if (isToolId(id)) {
+    const tool = readSettings().tools[id];
+    if (!tool.enabled) return { id, label: CHAT_TOOL_LABEL[id], available: false, reason: TOOL_DISABLED };
+    return applyToolSettings(await detectTarget(id, opts), tool);
+  }
+  const service = findService(id);
+  if (!service) return { id, label: targetLabel(id), available: false, reason: missingServiceReason(id) };
+  if (!service.enabled) return { id, label: service.name, available: false, reason: SERVICE_DISABLED };
+  return serviceTargetInfo(service, opts);
+}
+
+/** 고르는 곳에 보일 대상: 켜 둔 도구, 그 뒤에 켜 둔 서비스(설정의 순서). */
 export async function listTargets(): Promise<ChatTargetInfo[]> {
   const settings = readSettings();
-  return Promise.all(CHAT_TARGET_IDS.filter((id) => settings.tools[id].enabled).map((id) => targetInfo(id, { quick: true })));
+  const tools = CHAT_TOOL_IDS.filter((id) => settings.tools[id].enabled).map((id) => targetInfo(id, { quick: true }));
+  const services = resolveServices(settings).filter((service) => service.enabled).map((service) => serviceTargetInfo(service, { quick: true }));
+  return Promise.all([...tools, ...services]);
 }
 
-/** 새 대화에서 처음 골라져 있을 도구(설정). 끈 도구는 뺀다. */
+/** 새 대화에서 처음 골라져 있을 대상(설정). 끈 도구·서비스, 지운 서비스는 뺀다. */
 export function defaultTargets(): ChatTargetId[] {
   const settings = readSettings();
-  return settings.defaultTargets.filter((id) => settings.tools[id].enabled);
+  const services = new Set(resolveServices(settings).filter((service) => service.enabled).map((service) => service.id as string));
+  return settings.defaultTargets.filter((id) => (isToolId(id) ? settings.tools[id].enabled : services.has(id)));
 }
 
 // ── 대화 ─────────────────────────────────────────────────────────────
@@ -253,7 +281,7 @@ export function findCreatingEventId(db: ReturnType<typeof chatDb>, relatedId: st
 /** 모양만 본다. 목록에 있는 값인지는 assertAvailable 이 대상 정보로 확인한다. */
 export function parseSelection(value: unknown): ChatTargetSelection {
   const raw = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-  if (!raw || !isTarget(raw.id)) throw new ChatError(400, "대상을 다시 골라 주세요.");
+  if (!raw || !isTargetId(raw.id)) throw new ChatError(400, "대상을 다시 골라 주세요.");
   const out: ChatTargetSelection = { id: raw.id };
   for (const key of ["model", "effort"] as const) {
     const v = raw[key];
@@ -336,7 +364,7 @@ function hasUnseen(db: ReturnType<typeof chatDb>, conversationId: string, turnSe
 
 export function insertRun(
   db: ReturnType<typeof chatDb>,
-  input: { conversationId: string; turnId: string; turnSeq: number; selection: ChatTargetSelection; defaultModel?: string; effort?: string; kind: "answer" | "synthesis"; clientRequestId: string | null; meta?: ChatRunMeta }
+  input: { conversationId: string; turnId: string; turnSeq: number; selection: ChatTargetSelection; defaultModel?: string; effort?: string; kind: "answer" | "synthesis"; clientRequestId: string | null; meta?: ChatRunMeta; targetLabel?: string }
 ): RunRow {
   const id = randomUUID();
   // 고른 값만 적는다(비어 있으면 도구 기본값으로 실행한 것). 모델을 꼭 골라야 하는 도구는 실제로 보낼 모델을 적는다.
@@ -345,9 +373,13 @@ export function insertRun(
   // 회의 발언은 앞 대화를 붙이지 않고 발언록을 요청문에 직접 넣는다.
   const statusText = !input.meta && hasUnseen(db, input.conversationId, input.turnSeq, input.selection.id, input.kind === "synthesis") ? "앞 대화 정리 중" : "시작 중";
   db.prepare(
-    `INSERT INTO chat_runs (id, conversation_id, turn_id, target, model, effort, kind, status, text, status_text, client_request_id, started_at, meta_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'running', '', ?, ?, ?, ?)`
-  ).run(id, input.conversationId, input.turnId, input.selection.id, model, effort, input.kind, statusText, input.clientRequestId, nowIso(), input.meta ? JSON.stringify(input.meta) : null);
+    `INSERT INTO chat_runs (id, conversation_id, turn_id, target, model, effort, kind, status, text, status_text, client_request_id, started_at, meta_json, target_label)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'running', '', ?, ?, ?, ?, ?)`
+  ).run(
+    id, input.conversationId, input.turnId, input.selection.id, model, effort, input.kind, statusText, input.clientRequestId, nowIso(), input.meta ? JSON.stringify(input.meta) : null,
+    // 서비스로 보내는 실행에는 그때의 서비스 이름을 남긴다 — 서비스를 지운 뒤에도 이 이름으로 읽힌다.
+    isServiceId(input.selection.id) ? input.targetLabel ?? null : null
+  );
   return getRun(db, id)!;
 }
 
@@ -387,9 +419,10 @@ export async function sendTurn(conversationId: string, body: unknown): Promise<S
   const conversation = readTx((db) => getConversation(db, conversationId));
   if (!conversation) throw new ChatError(404, "대화를 찾지 못했습니다.");
   if (conversation.kind === "meeting") throw new ChatError(400, "회의실에서는 발언으로 보내 주십시오.");
-  // local 은 글만 보낸다. 첨부를 빼고 보내면서 읽은 것처럼 답하게 두지 않는다.
-  if (attachments.length && selections.some((s) => s.id === "local")) {
-    throw new ChatError(400, `${CHAT_TARGET_LABEL.local} 은 첨부 파일을 읽지 못합니다. 첨부를 빼거나 다른 도구를 고르십시오.`, { target: "local" });
+  // 서비스에는 글만 보낸다. 첨부를 빼고 보내면서 읽은 것처럼 답하게 두지 않는다.
+  const textOnly = attachments.length ? selections.find((s) => isServiceId(s.id)) : undefined;
+  if (textOnly) {
+    throw new ChatError(400, `${currentTargetLabel(textOnly.id)}: 첨부 파일을 읽지 못합니다. 첨부를 빼거나 다른 도구를 고르십시오.`, { target: textOnly.id });
   }
   const infos = await assertAvailable(selections);
 
@@ -408,7 +441,7 @@ export async function sendTurn(conversationId: string, body: unknown): Promise<S
     const conversation = getConversation(db, conversationId);
     if (!conversation) throw new ChatError(404, "대화를 찾지 못했습니다.");
     const busy = busyTargets(db, conversationId, selections.map((s) => s.id));
-    if (busy.length) throw new ChatError(409, `실행 중인 대상이 있습니다: ${busy.map((b) => CHAT_TARGET_LABEL[b]).join(", ")}`, { busyTargets: busy });
+    if (busy.length) throw new ChatError(409, `실행 중인 대상이 있습니다: ${busy.map(currentTargetLabel).join(", ")}`, { busyTargets: busy });
     const seqRow = db.prepare(`SELECT COALESCE(MAX(seq), 0) AS seq FROM chat_turns WHERE conversation_id = ?`).get(conversationId) as Row;
     const seq = Number(seqRow.seq) + 1;
     const turnId = randomUUID();
@@ -418,7 +451,7 @@ export async function sendTurn(conversationId: string, body: unknown): Promise<S
     );
     const runs = selections.map((selection) => {
       const info = infos.get(selection.id);
-      return insertRun(db, { conversationId, turnId, turnSeq: seq, selection, defaultModel: info?.requiresModel ? info.defaultModel : undefined, effort: info?.effort, kind: "answer", clientRequestId: null });
+      return insertRun(db, { conversationId, turnId, turnSeq: seq, selection, defaultModel: info?.requiresModel ? info.defaultModel : undefined, effort: info?.effort, kind: "answer", clientRequestId: null, targetLabel: info?.label });
     });
     if (seq === 1 && (conversation.title === DEFAULT_TITLE || !conversation.title.trim())) {
       db.prepare(`UPDATE chat_conversations SET title = ? WHERE id = ?`).run(firstLineTitle(text, attachments), conversationId);
@@ -467,9 +500,9 @@ export async function synthesizeTurn(conversationId: string, turnId: string, bod
   const created = tx((db) => {
     if (db.prepare(`SELECT id FROM chat_runs WHERE client_request_id = ?`).get(clientRequestId)) return null;
     const busy = busyTargets(db, conversationId, [selection.id]);
-    if (busy.length) throw new ChatError(409, `실행 중인 대상이 있습니다: ${busy.map((b) => CHAT_TARGET_LABEL[b]).join(", ")}`, { busyTargets: busy });
+    if (busy.length) throw new ChatError(409, `실행 중인 대상이 있습니다: ${busy.map(currentTargetLabel).join(", ")}`, { busyTargets: busy });
     const info = infos.get(selection.id);
-    const run = insertRun(db, { conversationId, turnId, turnSeq: check.turn.seq, selection, defaultModel: info?.requiresModel ? info.defaultModel : undefined, effort: info?.effort, kind: "synthesis", clientRequestId });
+    const run = insertRun(db, { conversationId, turnId, turnSeq: check.turn.seq, selection, defaultModel: info?.requiresModel ? info.defaultModel : undefined, effort: info?.effort, kind: "synthesis", clientRequestId, targetLabel: info?.label });
     const eventId = appendEvent(db, conversationId, run.id, { type: "run.started", run: publicRun(run) });
     touchConversation(db, conversationId);
     return { run: publicRun(run), lastEventId: eventId };
@@ -504,14 +537,22 @@ async function launch(runId: string): Promise<void> {
       if (!found) throw new Error(`첨부 파일을 찾지 못했습니다: ${a.name}`);
       return found.path;
     };
+    // 서비스로 보낸 실행은 기록에 남은 이름으로 부른다(같은 서비스의 다른 실행에 남은 이름도 쓴다).
+    const labels = new Map<ChatTargetId, string>();
+    for (const r of ctx.runs) if (r.targetLabel) labels.set(r.target, r.targetLabel);
     // 앞 대화 붙이기에서 질문의 첨부는 "(첨부: 이름, 경로)" 한 줄씩.
     const carryText = (t: ChatTurn) => [t.text, ...t.attachments.map((a) => `(첨부: ${a.name}, ${pathOf(a)})`)].filter(Boolean).join("\n");
     const carryRuns: CarryRun[] = ctx.runs.map((r) => ({
       id: r.id, turnId: r.turnId, target: r.target, kind: r.kind, status: r.status, text: r.text, startedAt: r.startedAt, carriedTurnIds: r.carriedTurnIds, carriedRunIds: r.carriedRunIds,
-      delivered: r.target === "local" ? r.runtime.local !== undefined : r.pid !== null,
+      delivered: isServiceId(r.target) ? r.runtime.local !== undefined : r.pid !== null,
+      label: r.targetLabel ?? labels.get(r.target) ?? currentTargetLabel(r.target),
     }));
-    const isLocal = ctx.run.target === "local";
-    // local 은 파일을 열지 못한다. 경로 대신 이름과 그 사실을 적는다.
+    const isLocal = isServiceId(ctx.run.target);
+    // 꺼 둔 서비스도 이미 접수한 실행(열려 있던 회의의 자리)은 보낸다 — 도구를 껐을 때와 같다. 지운 서비스는 보낼 곳이 없다.
+    const service = isLocal ? findService(ctx.run.target) : null;
+    const serviceLabel = ctx.run.targetLabel ?? service?.name ?? targetLabel(ctx.run.target);
+    if (isLocal && !service) throw new Error(`${serviceLabel}: ${missingServiceReason(ctx.run.target)}.`);
+    // 서비스는 파일을 열지 못한다. 경로 대신 이름과 그 사실을 적는다.
     const attachLine = (a: ChatAttachment) => (isLocal ? `첨부 파일: ${a.name} (이 도구는 파일 내용을 읽지 못합니다)` : `첨부 파일: ${pathOf(a)}`);
     // 이번 질문의 첨부: codex 의 이미지는 --image 로, 그 외는 프롬프트 끝에 "첨부 파일: <절대경로>" 줄.
     const imagesAsArgs = ctx.run.target === "codex";
@@ -557,14 +598,14 @@ async function launch(runId: string): Promise<void> {
     const hasAttachments = ctx.turns.some((t) => t.attachments.length > 0);
     const carryPatch = { carry: carry.carry, carriedTurnIds: carry.carriedTurnIds, carriedRunIds: carry.carriedRunIds };
 
-    if (isLocal) {
-      const config = currentLocalConfig();
-      if (!config) throw new Error(`${CHAT_TARGET_LABEL.local}: ${NOT_CONFIGURED}`);
+    if (service) {
+      const label = serviceLabel;
+      const config = serviceConfig(service);
       const model = ctx.run.model;
-      if (!model) throw new Error(`${CHAT_TARGET_LABEL.local}: 보낼 모델이 정해지지 않았습니다.`);
-      // 회의·단계 진행은 요청문 한 건만 보낸다. 일반 채팅은 이 대화에서 이 도구와 주고받은 것을 앞에 다시 싣는다.
+      if (!model) throw new Error(`${label}: 보낼 모델이 정해지지 않았습니다.`);
+      // 회의·단계 진행은 요청문 한 건만 보낸다. 일반 채팅은 이 대화에서 이 서비스와 주고받은 것을 앞에 다시 싣는다.
       const prior = ctx.runs
-        .filter((r) => r.target === "local" && r.id !== runId && !r.meta)
+        .filter((r) => r.target === ctx.run.target && r.id !== runId && !r.meta)
         .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
         .map((r) => ({ status: r.status, text: r.text, prompt: r.runtime.local?.prompt }));
       const messages = meeting ? [{ role: "user" as const, content: carry.prompt }] : buildLocalMessages(prior, carry.prompt);
@@ -575,10 +616,10 @@ async function launch(runId: string): Promise<void> {
         appendEvent(db, cur.conversationId, runId, { type: "run.started", run: publicRun(getRun(db, runId)!) });
         return true;
       });
-      if (started) startLocalRun({ runId, conversationId: ctx.run.conversationId, config, model, messages });
+      if (started) startLocalRun({ runId, conversationId: ctx.run.conversationId, config, model, messages, label });
       return;
     }
-    const cliTarget = ctx.run.target as CliTarget; // local 은 위에서 끝났다
+    const cliTarget = ctx.run.target as CliTarget; // 서비스는 위에서 끝났다
 
     tx((db) => {
       const cur = getRun(db, runId);
@@ -646,6 +687,10 @@ export function advanceMeeting(conversationId: string): void {
       const step = plan.pending.step;
       if (last?.status === "done" && last.text.trim()) {
         plan = afterStep(plan, step);
+      } else if (last?.status === "error" && plan.mode !== "pipeline" && isServiceId(last.target) && !findService(last.target)) {
+        // 지운 서비스의 자리: 다시 해도 보낼 곳이 없다. 실패 이유는 그 발언 칸에 남기고 회의는 다음 차례로 넘어간다.
+        // 단계 진행은 넘기지 않고 멈춘다 — 빠진 단계의 결과 없이 다음 단계를 돌리지 않는다.
+        plan = afterStep(plan, step);
       } else {
         // 실패·중단: 차례를 넘기지 않고 멈춘다. "이어서"는 같은 자리부터 다시 한다.
         const who = last?.meta?.seatName ?? "발언";
@@ -684,6 +729,7 @@ export function advanceMeeting(conversationId: string): void {
       kind: "answer",
       clientRequestId: null,
       meta,
+      targetLabel: seat.targetLabel ?? currentTargetLabel(seat.target),
     });
     const next: StoredMeeting = { ...plan, pending: { runId: run.id, step: settled.step } };
     delete next.note;

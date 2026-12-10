@@ -3,8 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FileText, Sparkles, X } from "lucide-react";
 import {
-  CHAT_TARGET_IDS,
-  CHAT_TARGET_LABEL,
   type ChatAttachment,
   type ChatRun,
   type ChatTargetId,
@@ -12,7 +10,7 @@ import {
   type ChatTurn,
 } from "@/lib/chat/types";
 import { RunPanel } from "./RunPanel";
-import { ICON_BUTTON, TargetLogo, formatBytes } from "./agentVisual";
+import { ICON_BUTTON, TargetLogo, formatBytes, useTargetNames } from "./agentVisual";
 
 /**
  * 답 배치. 화면 폭이 아니라 대화 영역의 실제 폭으로 열 수를 정한다 —
@@ -27,9 +25,9 @@ function answerGridStyle(count: number): React.CSSProperties | undefined {
   return count >= 2 ? { gridTemplateColumns: `repeat(auto-fit, minmax(min(${COLUMN_MIN}, 100%), 1fr))` } : undefined;
 }
 
-/** 답 칸은 시작 시각이 아니라 정해진 순서(CHAT_TARGET_IDS)로 놓는다. */
-function byTargetOrder(a: ChatRun, b: ChatRun): number {
-  return CHAT_TARGET_IDS.indexOf(a.target) - CHAT_TARGET_IDS.indexOf(b.target) || (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0);
+/** 답 칸은 시작 시각이 아니라 정해진 순서(도구 셋, 그 뒤에 서비스)로 놓는다. */
+function byTargetOrder(rank: (id: ChatTargetId) => number) {
+  return (a: ChatRun, b: ChatRun): number => rank(a.target) - rank(b.target) || (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0);
 }
 
 function UserAttachments({ attachments }: { attachments: ChatAttachment[] }) {
@@ -122,6 +120,7 @@ function SynthesisBar({
   onSynthesize: () => void;
   disabled: boolean;
 }) {
+  const naming = useTargetNames();
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-0.5 text-[11px]" style={{ color: "var(--chat-text-secondary)" }}>
       <span className="inline-flex items-center gap-1 font-semibold">
@@ -141,8 +140,8 @@ function SynthesisBar({
                 role="radio"
                 aria-checked={on}
                 onClick={() => onChoice(id)}
-                title={CHAT_TARGET_LABEL[id]}
-                aria-label={CHAT_TARGET_LABEL[id]}
+                title={naming.label(id)}
+                aria-label={naming.label(id)}
                 className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:min-w-7"
                 style={{
                   borderColor: on ? "var(--chat-accent)" : "var(--chat-border)",
@@ -162,7 +161,7 @@ function SynthesisBar({
         disabled={disabled || !choice}
         className="inline-flex min-h-11 items-center gap-1 rounded-full px-3 text-[11px] font-semibold transition-[filter,opacity] duration-150 hover:brightness-110 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:min-h-7"
         style={{ background: "var(--chat-accent)", color: "var(--chat-bg)" }}
-        aria-label={choice ? `${CHAT_TARGET_LABEL[choice]}로 답 종합` : "답 종합"}
+        aria-label={choice ? `${naming.label(choice)}로 답 종합` : "답 종합"}
       >
         <Sparkles size={12} aria-hidden="true" />
         종합
@@ -177,6 +176,7 @@ function SynthesisBar({
  */
 export function UserBubble({ turn, caption, showTargets = true }: { turn: ChatTurn; caption?: string; showTargets?: boolean }) {
   const attachments = turn.attachments ?? [];
+  const naming = useTargetNames();
   return (
     <div className="flex w-full min-w-0 flex-col items-end gap-0.5">
       {caption && <span className="px-1 text-[10px] font-semibold" style={{ color: "var(--chat-text-muted)" }}>{caption}</span>}
@@ -187,7 +187,7 @@ export function UserBubble({ turn, caption, showTargets = true }: { turn: ChatTu
         {attachments.length > 0 && <UserAttachments attachments={attachments} />}
         {turn.text && <p className="whitespace-pre-wrap break-words text-sm leading-5 [overflow-wrap:anywhere]">{turn.text}</p>}
         {showTargets && turn.targets.length > 0 && (
-          <p className="mt-0.5 flex flex-wrap items-center justify-end gap-1" aria-label={`보낸 대상: ${turn.targets.map((target) => CHAT_TARGET_LABEL[target.id]).join(", ")}`}>
+          <p className="mt-0.5 flex flex-wrap items-center justify-end gap-1" aria-label={`보낸 대상: ${turn.targets.map((target) => naming.label(target.id)).join(", ")}`}>
             {turn.targets.map((target) => <TargetLogo key={target.id} target={target.id} size={12} />)}
           </p>
         )}
@@ -222,7 +222,8 @@ export function TurnView({
   onSynthesize: (turn: ChatTurn, target: ChatTargetId) => void;
   synthesizing: boolean;
 }) {
-  const answers = runs.filter((run) => run.kind === "answer").sort(byTargetOrder);
+  const naming = useTargetNames();
+  const answers = runs.filter((run) => run.kind === "answer").sort(byTargetOrder(naming.rank));
   const syntheses = runs.filter((run) => run.kind === "synthesis");
   const doneCount = answers.filter((run) => run.status === "done").length;
   const synthRunning = syntheses.some((run) => run.status === "running");

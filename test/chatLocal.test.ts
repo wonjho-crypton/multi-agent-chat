@@ -318,14 +318,15 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     assert.ok(!JSON.stringify(events).includes(KEY));
   });
 
-  it("금액은 단가표에 있는 모델일 때만 셈한다", async () => {
+  it("금액은 모델 이름의 공개 단가표로 셈하지 않는다(서비스 단가는 설정에서 넣는다)", async () => {
     const conv = service.createConversation();
     await service.sendTurn(conv.id, { text: "q", targets: [{ id: "local", model: "gpt-6.2-astra" }], clientRequestId: rid() });
     const run = (await waitRunsDone(conv.id)).runs[0];
     assert.equal(run.model, "gpt-6.2-astra");
-    // (1,000×8 + 200×40) / 100만
-    assert.equal(run.usage?.costUsd, 0.016);
-    assert.equal(run.usage?.costEstimated, true);
+    assert.equal(run.usage?.inputTokens, 1000);
+    // 같은 이름의 모델이라도 서비스마다 값이 다르다 — 단가를 넣지 않은 서비스는 토큰만 남긴다.
+    assert.equal(run.usage?.costUsd, undefined);
+    assert.equal(run.usage?.costEstimated, undefined);
     await assert.rejects(service.sendTurn(conv.id, { text: "q", targets: [{ id: "local", model: "없는-모델" }], clientRequestId: rid() }), (e: unknown) => service.toHttpError(e).status === 400);
   });
 

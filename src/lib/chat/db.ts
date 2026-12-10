@@ -86,7 +86,8 @@ CREATE TABLE IF NOT EXISTS chat_runs (
   started_at TEXT NOT NULL,
   finished_at TEXT,
   runtime_json TEXT NOT NULL DEFAULT '{}',
-  meta_json TEXT
+  meta_json TEXT,
+  target_label TEXT
 );
 CREATE INDEX IF NOT EXISTS chat_runs_conv ON chat_runs(conversation_id, started_at);
 CREATE INDEX IF NOT EXISTS chat_runs_status ON chat_runs(status);
@@ -130,8 +131,16 @@ export function chatDb(): DatabaseSync {
   db.exec("PRAGMA journal_mode=WAL;");
   db.exec("PRAGMA busy_timeout=5000;");
   db.exec(SCHEMA);
+  migrate(db);
   globalThis.__mmcChatDb = { path: file, db };
   return db;
+}
+
+/** 앞 판이 만든 DB 에 없는 칸을 더한다. 있던 기록은 그대로 둔다. */
+function migrate(db: DatabaseSync) {
+  const columns = (db.prepare(`PRAGMA table_info(chat_runs)`).all() as Row[]).map((row) => String(row.name));
+  // target_label: 서비스로 보낸 실행에 그때의 서비스 이름을 남긴다(서비스를 지운 뒤에도 읽히게). 옛 기록은 비어 있다.
+  if (!columns.includes("target_label")) db.exec(`ALTER TABLE chat_runs ADD COLUMN target_label TEXT`);
 }
 
 /** 시험용: 연결을 닫아 다음 호출이 새로 연다(재시작 흉내). */
@@ -232,6 +241,7 @@ export function rowToRun(row: Row): RunRow {
   };
   const meta = parseJson<ChatRunMeta | null>(row.meta_json, null);
   if (meta) run.meta = meta;
+  if (row.target_label) run.targetLabel = String(row.target_label);
   if (row.model) run.model = String(row.model);
   if (row.effort) run.effort = String(row.effort);
   if (row.served_model) run.servedModel = String(row.served_model);
@@ -256,6 +266,7 @@ export function publicRun(run: RunRow | ChatRun): ChatRun {
     carry: run.carry,
     startedAt: run.startedAt,
   };
+  if (run.targetLabel) out.targetLabel = run.targetLabel;
   if (run.model) out.model = run.model;
   if (run.effort) out.effort = run.effort;
   if (run.servedModel) out.servedModel = run.servedModel;
@@ -279,7 +290,7 @@ export function rowToTurn(row: Row): ChatTurn {
   };
 }
 
-export function rowToConversation(row: Row, participants: ChatTargetId[] = []): ChatConversationSummary {
+export function rowToConversation(row: Row, joined: Participants = { ids: [], labels: {} }): ChatConversationSummary {
   const kind: ChatConversationKind = row.kind === "meeting" ? "meeting" : "chat";
   // 회의는 발언과 발언 사이에 실행 중인 것이 없는 순간이 있다 — 진행 상태면 계속 "진행 중"으로 본다.
   const meetingRunning = kind === "meeting" && parseJson<StoredMeeting | null>(row.plan_json, null)?.state === "running";
@@ -291,7 +302,8 @@ export function rowToConversation(row: Row, participants: ChatTargetId[] = []): 
     updatedAt: String(row.updated_at),
     archived: Number(row.archived) === 1,
     running: Number(row.running ?? 0) > 0 || meetingRunning,
-    participants,
+    participants: joined.ids,
+    ...(Object.keys(joined.labels).length ? { participantLabels: joined.labels } : {}),
   };
 }
 
@@ -311,12 +323,24 @@ export function listRunningMeetingIds(db: DatabaseSync): string[] {
   return rows.filter((r) => parseJson<StoredMeeting | null>(r.plan_json, null)?.state === "running").map((r) => String(r.id));
 }
 
+export interface Participants {
+  ids: ChatTargetId[];
+  /** 서비스로 보낸 실행에 남은 이름(대상 id → 가장 늦게 남긴 이름). */
+  labels: Record<string, string>;
+}
+
 /** 이 대화에서 실행(답·종합)이 있는 대상, 처음 참여한 순서. */
-export function listParticipants(db: DatabaseSync, conversationId: string): ChatTargetId[] {
+export function listParticipants(db: DatabaseSync, conversationId: string): Participants {
   const rows = db
-    .prepare(`SELECT target, MIN(rowid) AS first FROM chat_runs WHERE conversation_id = ? GROUP BY target ORDER BY first`)
+    .prepare(
+      `SELECT target, MIN(rowid) AS first,
+              (SELECT r2.target_label FROM chat_runs r2 WHERE r2.conversation_id = r.conversation_id AND r2.target = r.target AND r2.target_label IS NOT NULL ORDER BY r2.rowid DESC LIMIT 1) AS label
+       FROM chat_runs r WHERE conversation_id = ? GROUP BY target ORDER BY first`
+    )
     .all(conversationId) as Row[];
-  return rows.map((r) => r.target as ChatTargetId);
+  const labels: Record<string, string> = {};
+  for (const row of rows) if (row.label) labels[String(row.target)] = String(row.label);
+  return { ids: rows.map((r) => r.target as ChatTargetId), labels };
 }
 
 const CONVERSATION_SELECT = `SELECT c.*, (SELECT COUNT(*) FROM chat_runs r WHERE r.conversation_id = c.id AND r.status = 'running') AS running FROM chat_conversations c`;

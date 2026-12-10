@@ -60,3 +60,33 @@ export function withEstimatedCost(usage: ChatRunUsage | null, model: string | nu
   if (cost === undefined) return usage;
   return { ...usage, costUsd: cost, costEstimated: true };
 }
+
+/** 설정 화면에 넣은 서비스 단가(100만 토큰당 달러). */
+export interface ServicePrice {
+  inputPerM?: number;
+  outputPerM?: number;
+}
+
+/**
+ * 서비스 단가로 달러를 셈한다. 입력·출력 단가가 둘 다 있고 토큰 수를 하나라도 알 때만 — 아니면 undefined(금액을 보이지 않는다).
+ * 캐시에서 읽은 입력도 입력 단가로 셈한다(서비스 단가에는 캐시 단가 칸이 없다).
+ */
+export function estimateServiceCostUsd(price: ServicePrice | null | undefined, usage: ChatRunUsage | null | undefined): number | undefined {
+  if (!price || price.inputPerM === undefined || price.outputPerM === undefined || !usage) return undefined;
+  if (usage.inputTokens === undefined && usage.outputTokens === undefined) return undefined;
+  const cost = ((usage.inputTokens ?? 0) * price.inputPerM + (usage.outputTokens ?? 0) * price.outputPerM) / 1_000_000;
+  return Math.round(cost * 1_000_000) / 1_000_000;
+}
+
+/**
+ * 서비스로 돈 실행의 금액. 단가를 넣어 둔 서비스만 추정값을 붙이고(costBasis "service"), 비워 둔 서비스는 금액 없이 토큰만 남긴다.
+ * 모델 이름으로 공개 단가표를 찾아 셈하지 않는다 — 같은 이름의 모델이라도 서비스마다 값이 다르다.
+ */
+export function withServiceCost(usage: ChatRunUsage | null, price: ServicePrice | null | undefined): ChatRunUsage | null {
+  if (!usage) return usage;
+  const { costUsd: _cost, costEstimated: _estimated, costBasis: _basis, ...rest } = usage;
+  void _cost; void _estimated; void _basis;
+  const cost = estimateServiceCostUsd(price, rest);
+  if (cost === undefined) return Object.keys(rest).length ? rest : null;
+  return { ...rest, costUsd: cost, costEstimated: true, costBasis: "service" };
+}

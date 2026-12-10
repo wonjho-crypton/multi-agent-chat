@@ -52,7 +52,7 @@ function headers(config: LocalConfig, json: boolean): Record<string, string> {
 }
 
 /** 키가 오류 글에 섞여 나오지 않게 지운다(서버가 받은 머리를 되돌려 보내는 경우). */
-function scrub(text: string, config: LocalConfig): string {
+export function scrub(text: string, config: LocalConfig): string {
   return config.apiKey ? text.split(config.apiKey).join("***") : text;
 }
 

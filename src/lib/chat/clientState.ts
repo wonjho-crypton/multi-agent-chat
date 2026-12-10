@@ -3,7 +3,7 @@
  * 같은 기록이 두 번 와도, 순서가 섞여 와도 결과가 같다(id 가 lastEventId 보다 큰 것만 id 순으로 반영).
  */
 import { parsePipelineText } from "./pipelineParse.ts";
-import { CHAT_LIMITS, CHAT_TARGET_IDS, MEETING_LIMITS } from "./types.ts";
+import { CHAT_LIMITS, MEETING_LIMITS, isServiceId, isTargetId } from "./types.ts";
 import type {
   ChatConversationSummary,
   ChatEvent,
@@ -371,12 +371,17 @@ export interface MeetingCostTight {
   turnsLeft?: number;
 }
 
-/** costUsd 를 화면에서 부르는 이름. 환산: 구독으로 돈 실행의 정가 셈(도구가 준 값·서버가 셈한 값 모두). 비용: 실제 API 청구. */
-export type CostLabel = "환산" | "비용";
+/**
+ * costUsd 를 화면에서 부르는 이름.
+ * 환산: 구독으로 돈 실행의 정가 셈(도구가 준 값·서버가 셈한 값 모두). 비용: 실제 API 청구.
+ * 추정: 설정에 넣은 서비스 단가로 셈한 값.
+ */
+export type CostLabel = "환산" | "비용" | "추정";
 
 /** 실행 하나의 costUsd 이름. 한도 정보도 서버 셈 표시도 없이 비용만 있으면 실제 청구로 본다. 비용을 모르면 null. */
 export function usageCostLabel(usage: ChatRunUsage | undefined): CostLabel | null {
   if (!usage || !isAmount(usage.costUsd)) return null;
+  if (usage.costBasis === "service") return "추정";
   const subscribed = Array.isArray(usage.limits) && usage.limits.some((limit) => limit && isAmount(limit.usedPct));
   return usage.costEstimated === true || subscribed ? "환산" : "비용";
 }
@@ -391,7 +396,7 @@ export interface MeetingCostTarget {
   /** 출력 토큰의 내역이라 출력에 더하지 않는다. */
   thinkingTokens?: number;
   costUsd?: number;
-  /** costUsd 의 이름. costUsd 가 있을 때만. 실제 청구 실행이 섞여 있고 한도 정보가 한 번도 없었으면 "비용", 그 밖은 "환산". */
+  /** costUsd 의 이름. costUsd 가 있을 때만. 실제 청구 실행이 섞여 있고 한도 정보가 한 번도 없었으면 "비용", 서비스 단가로 셈한 값뿐이면 "추정", 그 밖은 "환산". */
   costLabel?: CostLabel;
   /** 한도 사용률을 한 번이라도 알려 줬다 — 구독으로 돈 것이고, costUsd 는 청구액이 아니라 정가 환산이다. */
   subscription: boolean;
@@ -453,6 +458,8 @@ export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<Meet
   const turnsByTarget = new Map<ChatTargetId, { rounds: Set<number>; plain: number }>();
   // 실제 청구로 보이는 실행(한도 정보도 서버 셈 표시도 없이 비용만 있음)이 있는 도구.
   const billed = new Set<ChatTargetId>();
+  // 금액이 서비스 단가로 셈한 값뿐인 대상(→ "추정"). 다른 종류의 금액이 하나라도 섞이면 뺀다.
+  const guessed = new Map<ChatTargetId, boolean>();
   for (const { run } of ordered) {
     let entry = byTarget.get(run.target);
     if (!entry) {
@@ -468,7 +475,9 @@ export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<Meet
     }
     const usage = run.usage;
     if (!usage) continue;
-    if (usageCostLabel(usage) === "비용") billed.add(run.target);
+    const label = usageCostLabel(usage);
+    if (label === "비용") billed.add(run.target);
+    if (label) guessed.set(run.target, label === "추정" && guessed.get(run.target) !== false);
     for (const key of USAGE_KEYS) {
       const value = usage[key];
       if (isAmount(value)) entry[key] = (entry[key] ?? 0) + value;
@@ -504,7 +513,8 @@ export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<Meet
       const turns = turnsByTarget.get(entry.target);
       const tight = tightestLimit(limits, turns ? turns.rounds.size + turns.plain : entry.runs);
       // 한도 정보를 한 번이라도 준 도구는 구독이다 — 한도 없이 끝난 실행이 섞여 있어도 청구로 부르지 않는다.
-      const costLabel: CostLabel | undefined = entry.costUsd === undefined ? undefined : billed.has(entry.target) && !entry.subscription ? "비용" : "환산";
+      const costLabel: CostLabel | undefined =
+        entry.costUsd === undefined ? undefined : billed.has(entry.target) && !entry.subscription ? "비용" : guessed.get(entry.target) ? "추정" : "환산";
       // readings 는 tight 를 셈하는 데만 쓴다 — 밖으로 내보내지 않는다.
       const shown = limits.map((limit) => {
         const { readings: _readings, ...rest } = limit;
@@ -523,7 +533,10 @@ export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<Meet
     if (entry.costUsd !== undefined) total.costUsd = (total.costUsd ?? 0) + entry.costUsd;
     else if (USAGE_KEYS.some((key) => entry[key] !== undefined)) total.costPartial = true;
   }
-  if (total.costUsd !== undefined) total.costLabel = targets.some((entry) => entry.costLabel === "비용") ? "비용" : "환산";
+  if (total.costUsd !== undefined) {
+    const labels = targets.flatMap((entry) => entry.costLabel ?? []);
+    total.costLabel = labels.includes("비용") ? "비용" : labels.every((label) => label === "추정") ? "추정" : "환산";
+  }
   return total;
 }
 
@@ -638,7 +651,8 @@ export function pipelineStepsFromText(
   targets: readonly ChatTargetInfo[],
   prefs: Partial<Record<ChatTargetId, TargetPreference>>,
 ): PipelineStepsFromText {
-  const parsed = parsePipelineText(text);
+  const services = targets.filter((target) => isServiceId(target.id)).map((target) => ({ id: target.id, name: target.label }));
+  const parsed = parsePipelineText(text, services);
   const steps = parsed.steps.slice(0, MEETING_LIMITS.maxSeats).map((step): MeetingSeatInput => {
     const info = targets.find((target) => target.id === step.target);
     const pref = info?.available ? sanitizePreference(info, prefs[step.target]) : {};
@@ -762,12 +776,6 @@ export interface TargetPreference {
 export interface StoredChatSelection {
   targets: ChatTargetId[];
   prefs: Partial<Record<ChatTargetId, TargetPreference>>;
-}
-
-const TARGET_ID_SET = new Set<string>(CHAT_TARGET_IDS);
-
-function isTargetId(value: unknown): value is ChatTargetId {
-  return typeof value === "string" && TARGET_ID_SET.has(value);
 }
 
 /** localStorage 값 해석. */

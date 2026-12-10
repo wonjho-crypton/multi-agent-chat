@@ -29,7 +29,7 @@ export async function PUT(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400, headers: NO_STORE });
   }
   try {
-    return NextResponse.json({ settings: await updateSettings(body) }, { headers: NO_STORE });
+    return NextResponse.json(await updateSettings(body), { headers: NO_STORE });
   } catch (error) {
     const e = toHttpError(error);
     return NextResponse.json(e.body, { status: e.status, headers: NO_STORE });

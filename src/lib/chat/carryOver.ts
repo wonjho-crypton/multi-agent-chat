@@ -1,4 +1,4 @@
-import { CHAT_LIMITS, CHAT_TARGET_LABEL, type ChatCarryInfo, type ChatRunKind, type ChatRunStatus, type ChatTargetId } from "./types.ts";
+import { CHAT_LIMITS, targetLabel, type ChatCarryInfo, type ChatRunKind, type ChatRunStatus, type ChatTargetId } from "./types.ts";
 
 /**
  * 앞 대화 붙이기.
@@ -29,11 +29,13 @@ export interface CarryRun {
    * 생략하면 보낸 것으로 본다(1차 기록과 호환).
    */
   delivered?: boolean;
+  /** 대상의 화면 이름. 서비스로 보낸 실행에는 기록에 남은 서비스 이름을 넣는다. 비면 대상 id 로 정한다. */
+  label?: string;
 }
 
 export type CarryItem =
   | { kind: "turn"; id: string; seq: number; text: string }
-  | { kind: "run"; id: string; seq: number; target: ChatTargetId; runKind: ChatRunKind; text: string; interrupted?: boolean };
+  | { kind: "run"; id: string; seq: number; target: ChatTargetId; runKind: ChatRunKind; text: string; interrupted?: boolean; label?: string };
 
 /** 요약기: 넘치는 앞부분을 maxChars 안으로 요약한다. 실패하면 null 또는 throw. */
 export type CarrySummarizer = (input: { text: string; maxChars: number }) => Promise<string | null>;
@@ -91,7 +93,7 @@ export function computeUnseen(input: {
       )
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
     for (const r of answers) {
-      items.push({ kind: "run", id: r.id, seq: turn.seq, target: r.target, runKind: r.kind, text: r.text, ...(r.status === "interrupted" ? { interrupted: true } : {}) });
+      items.push({ kind: "run", id: r.id, seq: turn.seq, target: r.target, runKind: r.kind, text: r.text, ...(r.status === "interrupted" ? { interrupted: true } : {}), ...(r.label ? { label: r.label } : {}) });
     }
   }
   return items;
@@ -99,8 +101,9 @@ export function computeUnseen(input: {
 
 function itemLabel(item: CarryItem): string {
   if (item.kind === "turn") return `(질문 ${item.seq})`;
-  if (item.interrupted) return `(${CHAT_TARGET_LABEL[item.target]} 중단된 ${item.runKind === "synthesis" ? "종합" : "답"})`;
-  return `(${CHAT_TARGET_LABEL[item.target]} ${item.runKind === "synthesis" ? "종합" : "답"})`;
+  const name = item.label ?? targetLabel(item.target);
+  if (item.interrupted) return `(${name} 중단된 ${item.runKind === "synthesis" ? "종합" : "답"})`;
+  return `(${name} ${item.runKind === "synthesis" ? "종합" : "답"})`;
 }
 
 export function renderItem(item: CarryItem, text = item.text): string {

@@ -1,7 +1,7 @@
 "use client";
 
-import { CHAT_TARGET_LABEL, type ChatRun, type ChatTargetId } from "@/lib/chat/types";
-import { AGENT_STATE_COLOR, AGENT_STATE_LABEL, AgentAvatar, extraStatusText, runAgentState, runElapsed } from "./agentVisual";
+import type { ChatRun, ChatTargetId } from "@/lib/chat/types";
+import { AGENT_STATE_COLOR, AGENT_STATE_LABEL, AgentAvatar, extraStatusText, runAgentState, runElapsed, useTargetNames } from "./agentVisual";
 
 /**
  * 헤더 왼쪽 위의 로고 줄. 이 대화에 참여했거나 지금 고른 대상마다
@@ -17,6 +17,7 @@ export function AgentStrip({
   latest: Partial<Record<ChatTargetId, ChatRun>>;
   now: number;
 }) {
+  const naming = useTargetNames();
   if (ids.length === 0) return null;
   const compact = ids.length >= 3;
   return (
@@ -27,14 +28,15 @@ export function AgentStrip({
         const running = run?.status === "running";
         const elapsed = run && running ? runElapsed(run, now) : null;
         const detail = [AGENT_STATE_LABEL[state], extraStatusText(run), elapsed].filter(Boolean).join(" · ");
+        const name = naming.label(id);
         return (
-          <li key={id} className="flex min-w-0 items-center gap-1.5" title={`${CHAT_TARGET_LABEL[id]} · ${detail}`}>
+          <li key={id} className="flex min-w-0 items-center gap-1.5" title={`${name} · ${detail}`}>
             <AgentAvatar target={id} state={state} size={28} />
             <span className={`min-w-0 flex-col leading-tight ${compact ? "hidden lg:flex" : "hidden sm:flex"}`}>
-              <span className="truncate text-[11px] font-semibold" style={{ color: "var(--chat-text)" }}>{CHAT_TARGET_LABEL[id]}</span>
+              <span className="max-w-[16ch] truncate text-[11px] font-semibold" style={{ color: "var(--chat-text)" }}>{name}</span>
               <span className={`truncate text-[10px] tabular-nums ${ids.length <= 2 ? "max-w-[28ch]" : "max-w-[16ch]"}`} style={{ color: AGENT_STATE_COLOR[state] }}>{detail}</span>
             </span>
-            <span className="sr-only">{`${CHAT_TARGET_LABEL[id]}: ${detail}`}</span>
+            <span className="sr-only">{`${name}: ${detail}`}</span>
           </li>
         );
       })}

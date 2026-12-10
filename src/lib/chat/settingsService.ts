@@ -1,72 +1,115 @@
 import { resetLocalModelsCache } from "./localTool.ts";
-import { fetchLocalModels, NOT_CONFIGURED } from "./openaiCompat.ts";
-import { detectTarget } from "./service.ts";
-import { applySettingsPatch, readSettings, resolveLocalConfig, writeSettings, type Settings } from "./settings.ts";
-import { CHAT_TARGET_IDS, CHAT_TARGET_LABEL, type ChatLocalCheckResult, type ChatSettingsModel, type ChatSettingsView, type ChatToolSettingsView } from "./types.ts";
+import { fetchLocalModels } from "./openaiCompat.ts";
+import { detectService, detectTarget } from "./service.ts";
+import { applySettingsPatch, findService, readSettings, resolveServices, serviceConfig, SERVICE_NOT_FOUND, SettingsError, writeSettings, type ResolvedService, type Settings } from "./settings.ts";
+import {
+  CHAT_TOOL_IDS,
+  CHAT_TOOL_LABEL,
+  isServiceId,
+  type ChatServiceCheckResult,
+  type ChatServiceSettingsView,
+  type ChatSettingsModel,
+  type ChatSettingsView,
+  type ChatTargetInfo,
+  type ChatToolId,
+  type ChatToolSettingsView,
+} from "./types.ts";
 
 /**
  * 설정 화면이 읽고 쓰는 것. 응답에는 API 키 값을 싣지 않는다 — 저장 여부만.
  */
 
-async function toolView(id: (typeof CHAT_TARGET_IDS)[number], settings: Settings): Promise<ChatToolSettingsView> {
-  const tool = settings.tools[id];
-  // 끈 도구도 설치·설정 상태는 보여 준다.
-  const info = await detectTarget(id, { quick: true });
-  const hidden = new Set(tool.hiddenModels);
+/** 읽어 온 모델에 숨김 표시를 얹고, 직접 넣은 모델(과 저장한 기본 모델)을 뒤에 더한다. */
+function modelRows(info: ChatTargetInfo, saved: { defaultModel?: string; addedModels: string[]; hiddenModels: string[] }): ChatSettingsModel[] {
+  const hidden = new Set(saved.hiddenModels);
   const models: ChatSettingsModel[] = (info.models ?? []).map((model) => ({
     id: model.id,
     label: model.label,
     ...(model.efforts?.length ? { efforts: model.efforts } : {}),
     source: "tool",
-    hidden: hidden.has(model.id) && model.id !== tool.defaultModel,
+    hidden: hidden.has(model.id) && model.id !== saved.defaultModel,
   }));
   const known = new Set(models.map((model) => model.id));
-  for (const added of [...(tool.defaultModel ? [tool.defaultModel] : []), ...tool.addedModels]) {
+  for (const added of [...(saved.defaultModel ? [saved.defaultModel] : []), ...saved.addedModels]) {
     if (known.has(added)) continue;
     known.add(added);
     models.push({ id: added, label: added, source: "added", hidden: false });
   }
+  return models;
+}
+
+async function toolView(id: ChatToolId, settings: Settings): Promise<ChatToolSettingsView> {
+  const tool = settings.tools[id];
+  // 끈 도구도 설치·설정 상태는 보여 준다.
+  const info = await detectTarget(id, { quick: true });
   return {
     id,
-    label: CHAT_TARGET_LABEL[id],
+    label: CHAT_TOOL_LABEL[id],
     enabled: tool.enabled,
     available: info.available,
     ...(info.reason ? { reason: info.reason } : {}),
     ...(info.modelsNote ? { modelsNote: info.modelsNote } : {}),
-    models,
+    models: modelRows(info, tool),
     ...(tool.defaultModel ? { defaultModel: tool.defaultModel } : {}),
     ...(info.defaultModel ? { toolDefaultModel: info.defaultModel } : {}),
     ...(tool.defaultEffort ? { defaultEffort: tool.defaultEffort } : {}),
   };
 }
 
-export async function getSettingsView(): Promise<ChatSettingsView> {
-  const settings = readSettings();
-  const local = resolveLocalConfig(settings);
+/** 서비스 하나의 화면 값. service.apiKey 는 여기서 버린다 — 저장 여부만 싣는다. */
+async function serviceView(service: ResolvedService): Promise<ChatServiceSettingsView> {
+  // 끈 서비스도 연결 상태는 보여 준다.
+  const info = await detectService(service, { quick: true });
+  const models = modelRows(info, service);
   return {
-    tools: await Promise.all(CHAT_TARGET_IDS.map((id) => toolView(id, settings))),
-    local: {
-      ...(local.config ? { baseUrl: local.config.baseUrl } : {}),
-      baseUrlSource: local.baseUrlSource,
-      apiKeySaved: local.apiKeySaved,
-      apiKeyFromEnv: local.apiKeyFromEnv,
-    },
-    defaultTargets: settings.defaultTargets,
+    id: service.id,
+    name: service.name,
+    enabled: service.enabled,
+    baseUrl: service.baseUrl,
+    source: service.source,
+    apiKeySaved: service.apiKeySaved,
+    apiKeyFromEnv: service.apiKeyFromEnv,
+    available: info.available,
+    ...(info.reason ? { reason: info.reason } : {}),
+    ...(info.modelsNote ? { modelsNote: info.modelsNote } : {}),
+    models,
+    ...(service.defaultModel ? { defaultModel: service.defaultModel } : {}),
+    ...(service.priceInputPerM !== undefined ? { priceInputPerM: service.priceInputPerM } : {}),
+    ...(service.priceOutputPerM !== undefined ? { priceOutputPerM: service.priceOutputPerM } : {}),
   };
 }
 
-/** 바꿀 항목을 검증해 저장한다. 실행 중인 답에는 손대지 않는다 — 다음 실행부터 새 값을 읽는다. */
-export async function updateSettings(body: unknown): Promise<ChatSettingsView> {
-  writeSettings(applySettingsPatch(readSettings(), body));
-  resetLocalModelsCache();
-  return getSettingsView();
+export async function getSettingsView(): Promise<ChatSettingsView> {
+  const settings = readSettings();
+  const [tools, services] = await Promise.all([
+    Promise.all(CHAT_TOOL_IDS.map((id) => toolView(id, settings))),
+    Promise.all(resolveServices(settings).map(serviceView)),
+  ]);
+  return { tools, services, defaultTargets: settings.defaultTargets };
 }
 
-/** 저장된 Local 설정으로 모델 목록을 읽어 본다. 답을 만드는 요청은 보내지 않는다. */
-export async function checkLocalConnection(): Promise<ChatLocalCheckResult> {
-  const { config } = resolveLocalConfig();
-  if (!config) return { ok: false, error: NOT_CONFIGURED };
-  const result = await fetchLocalModels(config, 6000);
+/**
+ * 바꿀 항목을 검증해 저장한다. 실행 중인 답에는 손대지 않는다 — 다음 실행부터 새 값을 읽는다.
+ * 서비스를 새로 넣었으면 그 id 를 createdServiceId 로 함께 돌려준다.
+ */
+export async function updateSettings(body: unknown): Promise<{ settings: ChatSettingsView; createdServiceId?: string }> {
+  const before = readSettings();
+  const next = applySettingsPatch(before, body);
+  writeSettings(next);
+  resetLocalModelsCache();
+  const known = new Set(before.services.map((service) => service.id as string));
+  const created = next.services.find((service) => !known.has(service.id) && service.id !== "local")?.id;
+  return { settings: await getSettingsView(), ...(created ? { createdServiceId: created } : {}) };
+}
+
+/** 저장된 서비스 설정으로 모델 목록을 읽어 본다. 답을 만드는 요청은 보내지 않는다. */
+export async function checkServiceConnection(id: unknown): Promise<ChatServiceCheckResult> {
+  if (!isServiceId(id)) throw new SettingsError(400, `${SERVICE_NOT_FOUND}.`);
+  const service = findService(id);
+  if (!service) throw new SettingsError(404, `${SERVICE_NOT_FOUND}.`);
+  const result = await fetchLocalModels(serviceConfig(service), 6000);
   if (!result.ok) return { ok: false, error: result.error };
+  // 방금 읽었으니 고르는 곳도 새 목록을 보게 한다.
+  resetLocalModelsCache();
   return { ok: true, modelCount: result.ids.length, models: result.ids.slice(0, 20) };
 }

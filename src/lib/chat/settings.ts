@@ -1,13 +1,31 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { normalizeBaseUrl, type LocalConfig } from "./openaiCompat.ts";
+import { normalizeBaseUrl, NOT_CONFIGURED, type LocalConfig } from "./openaiCompat.ts";
 import { mmcHome } from "./paths.ts";
-import { CHAT_TARGET_IDS, type ChatTargetId, type ChatTargetInfo, type ChatTargetModel } from "./types.ts";
+import {
+  CHAT_TOOL_IDS,
+  CHAT_TOOL_LABEL,
+  LOCAL_SERVICE_ID,
+  SERVICE_COLOR_SLOTS,
+  SERVICE_LIMITS,
+  isServiceId,
+  isTargetId,
+  isToolId,
+  serviceColorSlot,
+  type ChatServiceId,
+  type ChatTargetId,
+  type ChatTargetInfo,
+  type ChatTargetModel,
+  type ChatToolId,
+} from "./types.ts";
 
 /**
  * 설정 화면에서 저장하는 값. `<MMC_HOME>/settings.json`(권한 0600) 한 파일에 둔다.
  * 환경변수는 기본값이고, 이 파일에 저장한 값이 우선한다.
  * API 키는 이 파일에만 있다 — 화면·API 응답·로그에는 값으로 내보내지 않는다.
+ *
+ * 파일 형식 2: 도구 셋(tools) + 모델 서비스 목록(services). 형식 1(서버 한 칸: tools.local + local)은 읽을 때 서비스 한 개로 옮긴다.
  */
 
 export class SettingsError extends Error {
@@ -31,10 +49,28 @@ export interface ToolSettings {
   hiddenModels: string[];
 }
 
+/** 모델 서비스(OpenAI 호환 서버) 하나. */
+export interface ServiceSettings {
+  id: ChatServiceId;
+  /** 화면에 보일 이름. */
+  name: string;
+  /** 서버 주소. id 가 "local" 인 항목만 비울 수 있다 — 그때는 환경변수(MMC_OPENAI_BASE_URL)의 주소를 쓴다. */
+  baseUrl?: string;
+  apiKey?: string;
+  enabled: boolean;
+  /** 모델을 고르지 않았을 때 보낼 모델. 없으면 서버 목록의 첫 모델. */
+  defaultModel?: string;
+  addedModels: string[];
+  hiddenModels: string[];
+  /** 단가(100만 토큰당 달러). 둘 다 있을 때만 금액을 추정한다. */
+  priceInputPerM?: number;
+  priceOutputPerM?: number;
+}
+
 export interface Settings {
-  tools: Record<ChatTargetId, ToolSettings>;
-  local: { baseUrl?: string; apiKey?: string };
-  /** 새 대화에서 처음 골라져 있을 도구. 비면 마지막으로 고른 도구를 쓴다. */
+  tools: Record<ChatToolId, ToolSettings>;
+  services: ServiceSettings[];
+  /** 새 대화에서 처음 골라져 있을 대상. 비면 마지막으로 고른 대상을 쓴다. */
   defaultTargets: ChatTargetId[];
 }
 
@@ -43,6 +79,12 @@ export const SETTINGS_LIMITS = { modelIdChars: 200, addedModels: 50, hiddenModel
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@+\-[\]]*$/;
 const EFFORT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 const KEY = /^[\x21-\x7e]+$/;
+const CONTROL = /[\u0000-\u001f\u007f]/;
+
+export const LOCAL_SERVICE_NAME = "Local";
+export const SERVICE_NOT_FOUND = "없는 서비스입니다";
+
+type Env = Record<string, string | undefined>;
 
 export function settingsPath(): string {
   return path.join(mmcHome(), "settings.json");
@@ -54,18 +96,14 @@ function emptyTool(): ToolSettings {
 
 export function emptySettings(): Settings {
   return {
-    tools: Object.fromEntries(CHAT_TARGET_IDS.map((id) => [id, emptyTool()])) as Record<ChatTargetId, ToolSettings>,
-    local: {},
+    tools: Object.fromEntries(CHAT_TOOL_IDS.map((id) => [id, emptyTool()])) as Record<ChatToolId, ToolSettings>,
+    services: [],
     defaultTargets: [],
   };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-function isTargetId(value: unknown): value is ChatTargetId {
-  return typeof value === "string" && (CHAT_TARGET_IDS as readonly string[]).includes(value);
 }
 
 function onlyKeys(value: Record<string, unknown>, allowed: readonly string[], where: string) {
@@ -114,6 +152,26 @@ function apiKeyValue(value: unknown): string {
   return value;
 }
 
+function booleanValue(value: unknown, where: string): boolean {
+  if (typeof value !== "boolean") throw new SettingsError(400, `${where}: 사용 여부는 true/false 여야 합니다.`);
+  return value;
+}
+
+function serviceNameValue(value: unknown): string {
+  const name = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  if (!name || name.length > SERVICE_LIMITS.nameChars || CONTROL.test(name)) {
+    throw new SettingsError(400, `서비스 이름은 1~${SERVICE_LIMITS.nameChars}자로 적어 주십시오.`);
+  }
+  return name;
+}
+
+function priceValue(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > SERVICE_LIMITS.maxPricePerM) {
+    throw new SettingsError(400, `단가는 0 이상 ${SERVICE_LIMITS.maxPricePerM.toLocaleString("en-US")} 이하의 숫자여야 합니다.`);
+  }
+  return value;
+}
+
 function targetList(value: unknown): ChatTargetId[] {
   if (value === null) return [];
   if (!Array.isArray(value) || !value.every(isTargetId)) throw new SettingsError(400, "처음 고를 도구 목록이 올바르지 않습니다.");
@@ -124,10 +182,7 @@ function applyTool(current: ToolSettings, raw: unknown, where: string): ToolSett
   if (!isObject(raw)) throw new SettingsError(400, `${where}: 형식이 올바르지 않습니다.`);
   onlyKeys(raw, ["enabled", "defaultModel", "defaultEffort", "addedModels", "hiddenModels"], where);
   const next: ToolSettings = { ...current };
-  if (raw.enabled !== undefined) {
-    if (typeof raw.enabled !== "boolean") throw new SettingsError(400, `${where}: 사용 여부는 true/false 여야 합니다.`);
-    next.enabled = raw.enabled;
-  }
+  if (raw.enabled !== undefined) next.enabled = booleanValue(raw.enabled, where);
   if (raw.defaultModel !== undefined) {
     const value = optional(raw.defaultModel, (v) => modelId(v, where));
     if (value) next.defaultModel = value;
@@ -143,37 +198,202 @@ function applyTool(current: ToolSettings, raw: unknown, where: string): ToolSett
   return next;
 }
 
+/** 같은 이름의 서비스나 도구가 있으면 거절한다(대소문자 구분 없이). 고르는 곳에서 둘을 가릴 수 없게 된다. */
+function assertNameFree(services: readonly ServiceSettings[], name: string, selfId: string | null) {
+  const key = name.toLowerCase();
+  const taken = Object.values(CHAT_TOOL_LABEL).some((label) => label.toLowerCase() === key) || services.some((service) => service.id !== selfId && service.name.toLowerCase() === key);
+  if (taken) throw new SettingsError(400, `같은 이름(${name})의 도구나 서비스가 이미 있습니다.`);
+}
+
+const SERVICE_PATCH_KEYS = ["name", "baseUrl", "apiKey", "clearApiKey", "enabled", "defaultModel", "addedModels", "hiddenModels", "priceInputPerM", "priceOutputPerM"] as const;
+
+/**
+ * 서비스 하나에 바꿀 항목을 얹는다.
+ * 주소가 바뀌면 저장해 둔 키는 지운다(같은 요청에 새 키가 없을 때) — 앞 서버의 키를 새 주소로 보내지 않기 위해서다.
+ * envUrl: 이 서비스가 지금 환경변수의 주소를 쓰고 있을 때 그 주소. 그 상태에서 키를 저장하면 주소도 함께 저장해 키가 그 주소에만 가게 한다.
+ */
+function applyService(current: ServiceSettings, raw: unknown, others: readonly ServiceSettings[], envUrl: string | null): ServiceSettings {
+  const where = current.name;
+  if (!isObject(raw)) throw new SettingsError(400, `${where}: 형식이 올바르지 않습니다.`);
+  onlyKeys(raw, SERVICE_PATCH_KEYS, where);
+  const next: ServiceSettings = { ...current };
+  if (raw.name !== undefined) {
+    next.name = serviceNameValue(raw.name);
+    assertNameFree(others, next.name, current.id);
+  }
+  if (raw.baseUrl !== undefined) {
+    const url = baseUrlValue(raw.baseUrl);
+    if (url !== (current.baseUrl ?? envUrl)) delete next.apiKey;
+    next.baseUrl = url;
+  }
+  if (raw.clearApiKey !== undefined) {
+    if (typeof raw.clearApiKey !== "boolean") throw new SettingsError(400, "clearApiKey 는 true/false 여야 합니다.");
+    if (raw.clearApiKey) delete next.apiKey;
+  }
+  if (raw.apiKey !== undefined) {
+    next.apiKey = apiKeyValue(raw.apiKey);
+    if (!next.baseUrl && envUrl) next.baseUrl = envUrl;
+  }
+  if (raw.enabled !== undefined) next.enabled = booleanValue(raw.enabled, where);
+  if (raw.defaultModel !== undefined) {
+    const value = optional(raw.defaultModel, (v) => modelId(v, where));
+    if (value) next.defaultModel = value;
+    else delete next.defaultModel;
+  }
+  if (raw.addedModels !== undefined) next.addedModels = modelList(raw.addedModels, SETTINGS_LIMITS.addedModels, where);
+  if (raw.hiddenModels !== undefined) next.hiddenModels = modelList(raw.hiddenModels, SETTINGS_LIMITS.hiddenModels, where);
+  for (const key of ["priceInputPerM", "priceOutputPerM"] as const) {
+    if (raw[key] === undefined) continue;
+    const value = optional(raw[key], priceValue);
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  if ((next.priceInputPerM === undefined) !== (next.priceOutputPerM === undefined)) {
+    throw new SettingsError(400, `${where}: 단가는 입력과 출력을 함께 넣거나 함께 비워 주십시오.`);
+  }
+  return next;
+}
+
+function emptyService(id: ChatServiceId, name: string): ServiceSettings {
+  return { id, name, enabled: true, addedModels: [], hiddenModels: [] };
+}
+
+/** 새 서비스의 id. 아직 쓰지 않은 색 자리를 고르고(모자라면 가장 덜 쓴 자리) 그 숫자를 id 앞에 둔다. */
+function newServiceId(services: readonly ServiceSettings[], localTaken: boolean): ChatServiceId {
+  const counts = Array.from({ length: SERVICE_COLOR_SLOTS }, () => 0);
+  for (const service of services) counts[serviceColorSlot(service.id)] += 1;
+  if (localTaken && !services.some((service) => service.id === LOCAL_SERVICE_ID)) counts[0] += 1;
+  const slot = counts.indexOf(Math.min(...counts));
+  for (;;) {
+    const id: ChatServiceId = `svc:${slot}${randomBytes(4).toString("hex")}`;
+    if (!services.some((service) => service.id === id)) return id;
+  }
+}
+
+function envBaseUrl(env: Env): string | null {
+  return normalizeBaseUrl(env.MMC_OPENAI_BASE_URL);
+}
+
 /**
  * 바꿀 항목만 담은 요청을 지금 설정에 얹는다. 적지 않은 항목은 그대로 둔다.
- * 서버 주소가 바뀌면 저장해 둔 키는 지운다(같은 요청에 새 키가 없을 때) — 앞 서버의 키를 새 주소로 보내지 않기 위해서다.
+ * services 의 값이 null 이면 그 서비스를 지운다. addService 는 새 서비스를 목록 끝에 더한다.
  */
-export function applySettingsPatch(current: Settings, raw: unknown): Settings {
+export function applySettingsPatch(current: Settings, raw: unknown, env: Env = process.env): Settings {
   if (!isObject(raw)) throw new SettingsError(400, "설정 형식이 올바르지 않습니다.");
-  onlyKeys(raw, ["tools", "local", "defaultTargets"], "설정");
-  const next: Settings = { tools: { ...current.tools }, local: { ...current.local }, defaultTargets: [...current.defaultTargets] };
+  onlyKeys(raw, ["tools", "services", "addService", "defaultTargets"], "설정");
+  const next: Settings = { tools: { ...current.tools }, services: [...current.services], defaultTargets: [...current.defaultTargets] };
+  const envUrl = envBaseUrl(env);
   if (raw.tools !== undefined) {
     if (!isObject(raw.tools)) throw new SettingsError(400, "도구 설정 형식이 올바르지 않습니다.");
     for (const [id, value] of Object.entries(raw.tools)) {
-      if (!isTargetId(id)) throw new SettingsError(400, `모르는 도구입니다 (${id.slice(0, 40)}).`);
+      if (!isToolId(id)) throw new SettingsError(400, `모르는 도구입니다 (${id.slice(0, 40)}).`);
       next.tools[id] = applyTool(current.tools[id], value, id);
     }
   }
-  if (raw.local !== undefined) {
-    if (!isObject(raw.local)) throw new SettingsError(400, "Local 설정 형식이 올바르지 않습니다.");
-    onlyKeys(raw.local, ["baseUrl", "apiKey", "clearApiKey"], "local");
-    if (raw.local.baseUrl !== undefined) {
-      const url = optional(raw.local.baseUrl, baseUrlValue);
-      if (url !== current.local.baseUrl) delete next.local.apiKey;
-      if (url) next.local.baseUrl = url;
-      else delete next.local.baseUrl;
+  const removed: string[] = [];
+  if (raw.services !== undefined) {
+    if (!isObject(raw.services)) throw new SettingsError(400, "서비스 설정 형식이 올바르지 않습니다.");
+    for (const [id, value] of Object.entries(raw.services)) {
+      if (!isServiceId(id)) throw new SettingsError(400, `${SERVICE_NOT_FOUND} (${id.slice(0, 40)}).`);
+      const at = next.services.findIndex((service) => service.id === id);
+      // 환경변수로 정한 "local" 은 저장된 항목이 없을 수 있다 — 처음 바꿀 때 덮어쓸 항목을 만든다.
+      const envOnly = id === LOCAL_SERVICE_ID && !!envUrl && (at < 0 || !next.services[at].baseUrl);
+      if (value === null) {
+        if (envOnly) throw new SettingsError(400, "환경변수(MMC_OPENAI_BASE_URL)로 정한 서비스는 여기서 지울 수 없습니다. 쓰지 않으려면 사용을 끕니다.");
+        if (at < 0) throw new SettingsError(404, `${SERVICE_NOT_FOUND}.`);
+        next.services.splice(at, 1);
+        removed.push(id);
+        continue;
+      }
+      if (at < 0 && !envOnly) throw new SettingsError(404, `${SERVICE_NOT_FOUND}.`);
+      const base = at >= 0 ? next.services[at] : emptyService(LOCAL_SERVICE_ID, LOCAL_SERVICE_NAME);
+      const changed = applyService(base, value, next.services, base.baseUrl ? null : envUrl);
+      if (at >= 0) next.services[at] = changed;
+      else next.services.unshift(changed);
     }
-    if (raw.local.clearApiKey !== undefined) {
-      if (typeof raw.local.clearApiKey !== "boolean") throw new SettingsError(400, "clearApiKey 는 true/false 여야 합니다.");
-      if (raw.local.clearApiKey) delete next.local.apiKey;
-    }
-    if (raw.local.apiKey !== undefined) next.local.apiKey = apiKeyValue(raw.local.apiKey);
+  }
+  if (raw.addService !== undefined) {
+    if (!isObject(raw.addService)) throw new SettingsError(400, "서비스 형식이 올바르지 않습니다.");
+    onlyKeys(raw.addService, ["name", "baseUrl", "apiKey"], "서비스 추가");
+    if (next.services.length >= SERVICE_LIMITS.maxServices) throw new SettingsError(400, `서비스는 ${SERVICE_LIMITS.maxServices}개까지 둘 수 있습니다.`);
+    const name = serviceNameValue(raw.addService.name);
+    assertNameFree(next.services, name, null);
+    const service = emptyService(newServiceId(next.services, !!envUrl), name);
+    service.baseUrl = baseUrlValue(raw.addService.baseUrl);
+    if (raw.addService.apiKey !== undefined && raw.addService.apiKey !== "") service.apiKey = apiKeyValue(raw.addService.apiKey);
+    next.services.push(service);
   }
   if (raw.defaultTargets !== undefined) next.defaultTargets = targetList(raw.defaultTargets);
+  if (removed.length) next.defaultTargets = next.defaultTargets.filter((id) => !removed.includes(id));
+  return next;
+}
+
+// ── 파일 ─────────────────────────────────────────────────────────────
+
+const STORED_SERVICE_KEYS = ["id", "name", "baseUrl", "apiKey", "enabled", "defaultModel", "addedModels", "hiddenModels", "priceInputPerM", "priceOutputPerM"] as const;
+
+function parseStoredService(raw: unknown, seen: readonly ServiceSettings[]): ServiceSettings {
+  if (!isObject(raw)) throw new SettingsError(400, "서비스 형식이 올바르지 않습니다.");
+  onlyKeys(raw, STORED_SERVICE_KEYS, "서비스");
+  if (!isServiceId(raw.id) || seen.some((service) => service.id === raw.id)) throw new SettingsError(400, "서비스 id 가 올바르지 않습니다.");
+  const { id, name, ...rest } = raw;
+  const service = applyService(emptyService(id, serviceNameValue(name)), rest, seen, null);
+  if (!service.baseUrl && id !== LOCAL_SERVICE_ID) throw new SettingsError(400, `${service.name}: 서버 주소가 없습니다.`);
+  return service;
+}
+
+/** 형식 1: 도구 넷(local 포함) + 서버 한 칸. 그 한 칸을 서비스 "local" 로 옮긴다. */
+function migrateV1(raw: Record<string, unknown>): Settings {
+  onlyKeys(raw, ["tools", "local", "defaultTargets"], "설정");
+  const next = emptySettings();
+  let localTool = emptyTool();
+  if (raw.tools !== undefined) {
+    if (!isObject(raw.tools)) throw new SettingsError(400, "도구 설정 형식이 올바르지 않습니다.");
+    for (const [id, value] of Object.entries(raw.tools)) {
+      if (id === LOCAL_SERVICE_ID) localTool = applyTool(localTool, value, id);
+      else if (isToolId(id)) next.tools[id] = applyTool(next.tools[id], value, id);
+      else throw new SettingsError(400, `모르는 도구입니다 (${id.slice(0, 40)}).`);
+    }
+  }
+  const service = emptyService(LOCAL_SERVICE_ID, LOCAL_SERVICE_NAME);
+  if (raw.local !== undefined) {
+    if (!isObject(raw.local)) throw new SettingsError(400, "Local 설정 형식이 올바르지 않습니다.");
+    onlyKeys(raw.local, ["baseUrl", "apiKey"], "local");
+    const url = raw.local.baseUrl === undefined ? undefined : optional(raw.local.baseUrl, baseUrlValue);
+    if (url) service.baseUrl = url;
+    if (raw.local.apiKey !== undefined) service.apiKey = apiKeyValue(raw.local.apiKey);
+  }
+  service.enabled = localTool.enabled;
+  if (localTool.defaultModel) service.defaultModel = localTool.defaultModel;
+  service.addedModels = localTool.addedModels;
+  service.hiddenModels = localTool.hiddenModels;
+  // 아무것도 정하지 않은 빈 칸은 옮기지 않는다.
+  const touched = !!service.baseUrl || !!service.apiKey || !service.enabled || !!service.defaultModel || service.addedModels.length > 0 || service.hiddenModels.length > 0;
+  if (touched) next.services.push(service);
+  if (raw.defaultTargets !== undefined) next.defaultTargets = targetList(raw.defaultTargets);
+  return next;
+}
+
+/** settings.json 의 내용 → 설정. 형식 1 도 읽는다. 틀린 값이 있으면 던진다. */
+export function parseSettingsFile(raw: unknown): Settings {
+  if (!isObject(raw)) throw new Error("형식이 올바르지 않습니다");
+  const { version, ...rest } = raw;
+  const legacy = version === 1 || (version === undefined && rest.services === undefined);
+  if (legacy) return migrateV1(rest);
+  onlyKeys(rest, ["tools", "services", "defaultTargets"], "설정");
+  const next = emptySettings();
+  if (rest.tools !== undefined) {
+    if (!isObject(rest.tools)) throw new SettingsError(400, "도구 설정 형식이 올바르지 않습니다.");
+    for (const [id, value] of Object.entries(rest.tools)) {
+      if (!isToolId(id)) throw new SettingsError(400, `모르는 도구입니다 (${id.slice(0, 40)}).`);
+      next.tools[id] = applyTool(next.tools[id], value, id);
+    }
+  }
+  if (rest.services !== undefined) {
+    if (!Array.isArray(rest.services)) throw new SettingsError(400, "서비스 설정 형식이 올바르지 않습니다.");
+    for (const entry of rest.services) next.services.push(parseStoredService(entry, next.services));
+  }
+  if (rest.defaultTargets !== undefined) next.defaultTargets = targetList(rest.defaultTargets);
   return next;
 }
 
@@ -201,11 +421,7 @@ export function readSettings(): Settings {
   if (cached && cached.file === file && cached.stamp === stamp) return cached.settings;
   let settings: Settings;
   try {
-    const raw: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (!isObject(raw)) throw new Error("형식이 올바르지 않습니다");
-    const { version: _version, ...rest } = raw;
-    void _version;
-    settings = applySettingsPatch(emptySettings(), rest);
+    settings = parseSettingsFile(JSON.parse(fs.readFileSync(file, "utf8")));
   } catch (error) {
     throw new SettingsError(500, `설정 파일을 읽지 못했습니다(${file}): ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -217,8 +433,8 @@ export function readSettings(): Settings {
 export function writeSettings(settings: Settings): void {
   const file = settingsPath();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tools = Object.fromEntries(CHAT_TARGET_IDS.map((id) => [id, settings.tools[id]]));
-  const body = JSON.stringify({ version: 1, tools, local: settings.local, defaultTargets: settings.defaultTargets }, null, 2);
+  const tools = Object.fromEntries(CHAT_TOOL_IDS.map((id) => [id, settings.tools[id]]));
+  const body = JSON.stringify({ version: 2, tools, services: settings.services, defaultTargets: settings.defaultTargets }, null, 2);
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${body}\n`, { mode: 0o600 });
   fs.chmodSync(tmp, 0o600);
@@ -230,37 +446,91 @@ export function resetSettingsCache() {
   globalThis.__mmcChatSettings = undefined;
 }
 
-export interface LocalConfigSource {
-  config: LocalConfig | null;
-  baseUrlSource: "settings" | "env" | "none";
+/** 지금 쓸 수 있는 모양으로 푼 서비스 하나(환경변수의 기본값을 얹은 것). apiKey 는 서버 안에서만 쓴다. */
+export interface ResolvedService {
+  id: ChatServiceId;
+  name: string;
+  enabled: boolean;
+  baseUrl: string;
+  /** env: 주소가 환경변수의 값이다. */
+  source: "settings" | "env";
+  apiKey?: string;
   apiKeySaved: boolean;
   /** 환경변수의 키를 쓰는 중인지. 저장한 키가 없고 주소도 환경변수의 것일 때만 쓴다. */
   apiKeyFromEnv: boolean;
+  /** 저장한 기본 모델. */
+  defaultModel?: string;
+  /** 실제로 쓸 기본 모델: 저장한 값, 없으면 "local" 은 환경변수(MMC_OPENAI_MODEL). */
+  model?: string;
+  addedModels: string[];
+  hiddenModels: string[];
+  priceInputPerM?: number;
+  priceOutputPerM?: number;
 }
 
-/** local 도구가 지금 쓸 설정과 그 출처. 저장한 값이 환경변수보다 우선한다. */
-export function resolveLocalConfig(settings: Settings = readSettings(), env: Record<string, string | undefined> = process.env): LocalConfigSource {
-  const envUrl = normalizeBaseUrl(env.MMC_OPENAI_BASE_URL);
+/**
+ * 서비스 목록. 저장한 값이 환경변수보다 우선한다.
+ * 환경변수(MMC_OPENAI_BASE_URL)가 있으면 "local" 서비스가 맨 앞에 생긴다(저장된 "local" 항목이 있으면 그 항목이 그 자리다).
+ * 주소를 정할 수 없는 항목(환경변수 없이 남은 "local" 덮어쓰기)은 뺀다.
+ */
+export function resolveServices(settings: Settings = readSettings(), env: Env = process.env): ResolvedService[] {
+  const envUrl = envBaseUrl(env);
   const envKey = env.MMC_OPENAI_API_KEY?.trim() || undefined;
   const envModel = env.MMC_OPENAI_MODEL?.trim() || undefined;
-  const baseUrl = settings.local.baseUrl ?? envUrl;
-  const baseUrlSource = settings.local.baseUrl ? "settings" : envUrl ? "env" : "none";
-  const apiKeySaved = !!settings.local.apiKey;
-  // 환경변수의 키는 환경변수의 주소에만 보낸다. 설정에서 다른 주소를 저장했으면 그 주소에는 싣지 않는다.
-  const apiKeyFromEnv = !apiKeySaved && !!envKey && !!envUrl && baseUrl === envUrl;
-  if (!baseUrl) return { config: null, baseUrlSource, apiKeySaved, apiKeyFromEnv: false };
-  const apiKey = settings.local.apiKey ?? (apiKeyFromEnv ? envKey : undefined);
-  const model = settings.tools.local.defaultModel ?? envModel;
-  return { config: { baseUrl, ...(apiKey ? { apiKey } : {}), ...(model ? { model } : {}) }, baseUrlSource, apiKeySaved, apiKeyFromEnv };
+  const stored = settings.services.some((service) => service.id === LOCAL_SERVICE_ID) || !envUrl ? settings.services : [emptyService(LOCAL_SERVICE_ID, LOCAL_SERVICE_NAME), ...settings.services];
+  const out: ResolvedService[] = [];
+  for (const service of stored) {
+    const local = service.id === LOCAL_SERVICE_ID;
+    const baseUrl = service.baseUrl ?? (local ? envUrl : null);
+    if (!baseUrl) continue;
+    // 환경변수의 키는 환경변수의 주소에만 보낸다. 다른 주소를 저장했으면 그 주소에는 싣지 않는다.
+    const apiKeyFromEnv = local && !service.apiKey && !!envKey && !!envUrl && baseUrl === envUrl;
+    const apiKey = service.apiKey ?? (apiKeyFromEnv ? envKey : undefined);
+    const model = service.defaultModel ?? (local ? envModel : undefined);
+    out.push({
+      id: service.id,
+      name: service.name,
+      enabled: service.enabled,
+      baseUrl,
+      source: service.baseUrl ? "settings" : "env",
+      ...(apiKey ? { apiKey } : {}),
+      apiKeySaved: !!service.apiKey,
+      apiKeyFromEnv,
+      ...(service.defaultModel ? { defaultModel: service.defaultModel } : {}),
+      ...(model ? { model } : {}),
+      addedModels: service.addedModels,
+      hiddenModels: service.hiddenModels,
+      ...(service.priceInputPerM !== undefined ? { priceInputPerM: service.priceInputPerM } : {}),
+      ...(service.priceOutputPerM !== undefined ? { priceOutputPerM: service.priceOutputPerM } : {}),
+    });
+  }
+  return out;
+}
+
+/** id 로 찾은 서비스. 꺼 둔 서비스도 돌려준다(이미 열린 회의의 자리는 계속 돈다). 지워졌으면 null. */
+export function findService(id: string, settings?: Settings, env?: Env): ResolvedService | null {
+  return resolveServices(settings, env).find((service) => service.id === id) ?? null;
+}
+
+/** 서버에 보낼 때 쓰는 설정. 키는 이 서비스의 주소로만 간다. */
+export function serviceConfig(service: ResolvedService): LocalConfig {
+  return { baseUrl: service.baseUrl, ...(service.apiKey ? { apiKey: service.apiKey } : {}), ...(service.model ? { model: service.model } : {}) };
 }
 
 export const TOOL_DISABLED = "설정에서 꺼 둔 도구입니다";
+export const SERVICE_DISABLED = "설정에서 꺼 둔 서비스입니다";
+export const SERVICE_REMOVED = "설정에서 지운 서비스입니다";
+
+/** 설정에 없는 서비스로 보내려 할 때의 이유. 옛 한 칸("local")은 주소를 정한 적이 없는 것일 수 있어 "설정 안 됨"이라고 한다. */
+export function missingServiceReason(id: string): string {
+  return id === LOCAL_SERVICE_ID ? NOT_CONFIGURED : SERVICE_REMOVED;
+}
 
 /**
  * 도구에서 읽은 정보에 설정을 얹는다: 숨긴 모델을 빼고, 직접 넣은 모델을 더하고, 기본 모델·기본 생각 수준을 적는다.
  * 기본 모델을 정해 두면 "기본"(도구가 정함) 없이 늘 모델 하나를 보내게 된다.
  */
-export function applyToolSettings(info: ChatTargetInfo, tool: ToolSettings): ChatTargetInfo {
+export function applyToolSettings(info: ChatTargetInfo, tool: Pick<ToolSettings, "defaultModel" | "defaultEffort" | "addedModels" | "hiddenModels">): ChatTargetInfo {
   if (!info.available) return info;
   const hidden = new Set(tool.hiddenModels);
   const detected = info.models ?? [];

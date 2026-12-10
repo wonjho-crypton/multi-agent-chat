@@ -2,8 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { ChevronsRight, Plus, Search, Users, X } from "lucide-react";
-import { CHAT_TARGET_LABEL, type ChatConversationSummary } from "@/lib/chat/types";
-import { ICON_BUTTON, TargetLogo, relativeTime } from "./agentVisual";
+import type { ChatConversationSummary } from "@/lib/chat/types";
+import { ICON_BUTTON, TargetLogo, relativeTime, useTargetNames } from "./agentVisual";
 
 const MAX_LOGOS = 4;
 
@@ -35,6 +35,7 @@ export function ConversationList({
   /** 모바일 시트: 닫기. */
   onClose?: () => void;
 }) {
+  const naming = useTargetNames();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const filtered = useMemo(() => {
@@ -124,7 +125,7 @@ export function ConversationList({
                 style={{ background: active ? "var(--chat-accent-soft)" : undefined }}
               >
                 {participants.length > 0 && (
-                  <span className="flex shrink-0 items-center gap-0.5" aria-label={`답한 모델: ${(conversation.participants ?? []).map((id) => CHAT_TARGET_LABEL[id]).join(", ")}`}>
+                  <span className="flex shrink-0 items-center gap-0.5" aria-label={`답한 모델: ${(conversation.participants ?? []).map((id) => naming.label(id)).join(", ")}`}>
                     {participants.map((id) => <TargetLogo key={id} target={id} size={14} />)}
                     {extra > 0 && <span className="text-[9px] tabular-nums" style={{ color: "var(--chat-text-muted)" }}>+{extra}</span>}
                   </span>
