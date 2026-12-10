@@ -6,6 +6,7 @@ import { APP_NAME } from "@/lib/chat/appInfo";
 import { MASCOT_STATE_LABEL, RUN_PHASE_LABEL, mascotState, type MascotState } from "@/lib/chat/appStatus";
 import type { ChatAppStatusRun } from "@/lib/chat/types";
 import { TargetLogo } from "./agentVisual";
+import { t } from "@/lib/chat/i18n";
 
 /**
  * 왼쪽 위 마스코트. 앱 전체에서 실행 중인 답을 보고 쉼·생각·작업·대화 정리·일이 많음·일이 너무 많음 가운데 하나를 그린다.
@@ -90,12 +91,12 @@ export function Mascot({ runs, justFinished, onOpenConversation }: { runs: ChatA
       {open && (
         <div
           role="dialog"
-          aria-label="실행 중인 답"
+          aria-label={t("mascot.runs")}
           className="absolute left-0 top-full z-50 mt-1 max-h-[60dvh] w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto rounded-lg border p-1"
           style={{ background: "var(--chat-surface)", borderColor: "var(--chat-border)", boxShadow: "var(--chat-shadow)" }}
         >
           {runs.length === 0 ? (
-            <p className="px-2 py-2 text-xs" style={MUTED}>쉬는 중</p>
+            <p className="px-2 py-2 text-xs" style={MUTED}>{t("mascot.resting")}</p>
           ) : (
             <ul className="flex flex-col">
               {runs.map((run) => (
@@ -109,7 +110,7 @@ export function Mascot({ runs, justFinished, onOpenConversation }: { runs: ChatA
                     className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-9"
                   >
                     <TargetLogo target={run.target} size={18} name={run.targetLabel} label={run.label} />
-                    <span className="min-w-0 flex-1 truncate text-xs font-semibold" style={{ color: "var(--chat-text)" }}>{run.title || "제목 없는 대화"}</span>
+                    <span className="min-w-0 flex-1 truncate text-xs font-semibold" style={{ color: "var(--chat-text)" }}>{run.title || t("mascot.untitled")}</span>
                     <span className="max-w-[9ch] shrink-0 truncate text-[11px]" style={{ color: "var(--chat-text-secondary)" }}>{run.label}</span>
                     <span className="shrink-0 text-[11px] font-semibold" style={{ color: "var(--chat-accent)" }}>{RUN_PHASE_LABEL[run.phase]}</span>
                   </button>

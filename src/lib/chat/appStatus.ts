@@ -1,3 +1,4 @@
+import { messageMap } from "./i18n/index.ts";
 import type { ChatRunPhase } from "./types.ts";
 
 /**
@@ -12,20 +13,20 @@ export const BUSY_RUN_COUNT = 3;
 /** 동시에 실행 중인 답이 이 수 이상이면 "일이 너무 많음". */
 export const TIRED_RUN_COUNT = 5;
 
-export const MASCOT_STATE_LABEL: Record<MascotState, string> = {
-  rest: "쉼",
-  thinking: "생각 중",
-  working: "작업 중",
-  compacting: "대화 정리 중",
-  busy: "일이 많음",
-  tired: "일이 너무 많음",
-};
+export const MASCOT_STATE_LABEL: Readonly<Record<MascotState, string>> = messageMap({
+  rest: "mascot.rest",
+  thinking: "phase.thinking",
+  working: "phase.working",
+  compacting: "phase.compacting",
+  busy: "mascot.busy",
+  tired: "mascot.tired",
+});
 
-export const RUN_PHASE_LABEL: Record<ChatRunPhase, string> = {
-  thinking: "생각 중",
-  working: "작업 중",
-  compacting: "대화 정리 중",
-};
+export const RUN_PHASE_LABEL: Readonly<Record<ChatRunPhase, string>> = messageMap({
+  thinking: "phase.thinking",
+  working: "phase.working",
+  compacting: "phase.compacting",
+});
 
 /**
  * 실행 중인 답 하나가 지금 하는 일.

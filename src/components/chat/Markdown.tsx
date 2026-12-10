@@ -2,6 +2,7 @@
 
 import { Fragment, useState, type ReactNode } from "react";
 import { parseMarkdownBlocks, type MdList } from "@/lib/chat/markdownBlocks";
+import { t } from "@/lib/chat/i18n";
 
 /**
  * 답 본문을 그리는 작은 마크다운: 제목(#~###), 목록(-, *, +, 번호 — 들여쓴 하위 목록 포함), 표, 코드 블록(```), 굵게(**), 링크.
@@ -58,10 +59,10 @@ function MarkdownTable({ headers, rows }: { headers: ReactNode[]; rows: ReactNod
   return (
     <div className="my-3 min-w-0 max-w-full">
       {headers.length > 3 && (
-        <div className="mb-2 flex flex-wrap items-center gap-2 md:hidden" role="group" aria-label="표 열 넘기기">
-          <button type="button" className={TABLE_CONTROL} style={{ borderColor: "var(--chat-border)", color: "var(--chat-text)" }} disabled={page === 0} onClick={() => setPage((p) => p - 1)}>이전 열</button>
+        <div className="mb-2 flex flex-wrap items-center gap-2 md:hidden" role="group" aria-label={t("table.pager")}>
+          <button type="button" className={TABLE_CONTROL} style={{ borderColor: "var(--chat-border)", color: "var(--chat-text)" }} disabled={page === 0} onClick={() => setPage((p) => p - 1)}>{t("table.prev")}</button>
           <span className="text-xs" style={{ color: "var(--chat-text-secondary)" }}>{page + 1}/{pages}</span>
-          <button type="button" className={TABLE_CONTROL} style={{ borderColor: "var(--chat-border)", color: "var(--chat-text)" }} disabled={page === pages - 1} onClick={() => setPage((p) => p + 1)}>다음 열</button>
+          <button type="button" className={TABLE_CONTROL} style={{ borderColor: "var(--chat-border)", color: "var(--chat-text)" }} disabled={page === pages - 1} onClick={() => setPage((p) => p + 1)}>{t("table.next")}</button>
         </div>
       )}
       <table className="w-full table-fixed border-collapse text-left text-xs leading-5">

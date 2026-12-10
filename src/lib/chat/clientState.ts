@@ -2,6 +2,7 @@
  * 화면 상태. 스냅샷과 순번 기록(ChatEvent)을 합치는 순수 함수만 둔다.
  * 같은 기록이 두 번 와도, 순서가 섞여 와도 결과가 같다(id 가 lastEventId 보다 큰 것만 id 순으로 반영).
  */
+import { messageMap, t } from "./i18n/index.ts";
 import { decisionLine, orderParallel, parseFacilitatorDecision } from "./meetingPlan.ts";
 import { parsePipelineText } from "./pipelineParse.ts";
 import { CHAT_LIMITS, MEETING_LIMITS, isServiceId, isTargetId } from "./types.ts";
@@ -320,12 +321,12 @@ export function meetingConcludeSeats(meeting: ChatMeeting): MeetingSeat[] {
 
 /** 머리줄에 붙이는 간사 표시. 간사가 없으면 null. */
 export function meetingFacilitatorLabel(meeting: ChatMeeting): string | null {
-  if (meeting.facilitator.type === "user") return "간사 나";
-  if (meeting.facilitator.type === "seat") return `간사 ${meeting.facilitator.seat.name}`;
+  if (meeting.facilitator.type === "user") return t("meeting.facilitator.me");
+  if (meeting.facilitator.type === "seat") return t("meeting.facilitator.seat", { name: meeting.facilitator.seat.name });
   return null;
 }
 
-const MEETING_PART_DOING = { speak: "발언 중", facilitate: "정리 중", conclude: "결론 작성 중", open: "여는 중" } as const;
+const MEETING_PART_DOING = messageMap({ speak: "meeting.doing.speak", facilitate: "meeting.doing.facilitate", conclude: "meeting.doing.conclude", open: "meeting.doing.open" });
 
 /** 방은 열렸고 첫 글(주제·과제)을 아직 받지 않았는지. 이때는 발언이 없고 아래 입력창만 둔다. */
 export function isMeetingReady(meeting: ChatMeeting | null | undefined): boolean {
@@ -349,23 +350,23 @@ export function activeSeatCount(meeting: ChatMeeting): number {
 function openMeetingStatusText(meeting: ChatMeeting): string {
   switch (meeting.state) {
     case "running": {
-      const together = parallelStatusText(meeting, "답하는 중");
+      const together = parallelStatusText(meeting, t("meeting.doing.answer"));
       if (together) return together;
       const next = meeting.next;
       const name = next ? meetingSeat(meeting, next.seatId)?.name : undefined;
-      if (!next || !name) return "진행 중";
-      if (next.part !== "speak") return `${name} ${MEETING_PART_DOING[next.part]}`;
+      if (!next || !name) return t("meeting.status.running");
+      if (next.part !== "speak") return t("meeting.status.seatDoing", { name, doing: MEETING_PART_DOING[next.part] });
       const speaking = meeting.seats.filter((seat) => !seat.off || seat.id === next.seatId);
       const order = speaking.findIndex((seat) => seat.id === next.seatId) + 1;
-      return order > 0 ? `${name} 답하는 중 · ${order}/${speaking.length}` : `${name} 답하는 중`;
+      return order > 0 ? t("meeting.status.seatAnsweringOrder", { name, order, total: speaking.length }) : t("meeting.status.seatDoing", { name, doing: t("meeting.doing.answer") });
     }
     case "done":
     case "waiting":
-      return "내 차례";
+      return t("meeting.status.myTurn");
     case "stopped":
-      return "멈춤";
+      return t("meeting.status.stopped");
     default:
-      return "오류로 멈춤";
+      return t("meeting.status.errorStopped");
   }
 }
 
@@ -379,7 +380,7 @@ function parallelStatusText(meeting: ChatMeeting, doing: string): string | null 
   if (meeting.state !== "running" || !speaking?.length || meeting.next?.part !== "speak") return null;
   const done = (meeting.spoken ?? []).filter((id) => !speaking.includes(id)).length;
   const total = done + speaking.length + (meeting.failed ?? []).filter((id) => !speaking.includes(id)).length;
-  return total > 1 ? `${speaking.length}명 ${doing} · ${done}/${total}` : null;
+  return total > 1 ? t("meeting.status.together", { n: speaking.length, doing, done, total }) : null;
 }
 
 /**
@@ -388,19 +389,19 @@ function parallelStatusText(meeting: ChatMeeting, doing: string): string | null 
  */
 function autoMeetingStatusText(meeting: ChatMeeting, maxRounds: number): string {
   const round = Math.max(1, meeting.state === "running" ? meeting.next?.round ?? meeting.round : meeting.round);
-  const head = `자동 진행 · ${Math.min(round, maxRounds)}/${maxRounds} 바퀴`;
+  const head = t("meeting.status.autoHead", { round: Math.min(round, maxRounds), max: maxRounds });
   switch (meeting.state) {
     case "running": {
-      const together = parallelStatusText(meeting, "답하는 중");
+      const together = parallelStatusText(meeting, t("meeting.doing.answer"));
       if (together) return `${head} · ${together}`;
       const next = meeting.next;
       const name = next ? meetingSeat(meeting, next.seatId)?.name : undefined;
-      return next && name ? `${head} · ${name} ${MEETING_PART_DOING[next.part]}` : head;
+      return next && name ? `${head} · ${t("meeting.status.seatDoing", { name, doing: MEETING_PART_DOING[next.part] })}` : head;
     }
     case "stopped":
-      return `${head} · 멈춤`;
+      return `${head} · ${t("meeting.status.stopped")}`;
     case "error":
-      return `${head} · 오류로 멈춤`;
+      return `${head} · ${t("meeting.status.errorStopped")}`;
     default:
       return head;
   }
@@ -412,30 +413,30 @@ function autoMeetingStatusText(meeting: ChatMeeting, maxRounds: number): string 
  * 바퀴를 정해 둔 옛 회의: "2/3바퀴 · Codex 발언 중", "2/3바퀴 · 내 차례". 주제를 받기 전에는 바퀴를 쓰지 않는다.
  */
 export function meetingStatusText(meeting: ChatMeeting): string {
-  if (meeting.state === "ready") return "주제를 기다리는 중";
+  if (meeting.state === "ready") return t("meeting.status.waitingTopic");
   if (isOpenMeeting(meeting)) return openMeetingStatusText(meeting);
   const auto = isAutoMeeting(meeting) ? meeting.auto : undefined;
   if (auto?.on) return autoMeetingStatusText(meeting, auto.maxRounds);
   // 결론이 난 뒤 이어 가지 않은 동안만. 이어 가면 보통 회의처럼 바퀴로 적는다.
-  if (auto?.ended && meeting.state === "done" && meeting.round <= auto.ended.rounds) return `자동 회의 끝남 · ${auto.ended.rounds}바퀴`;
+  if (auto?.ended && meeting.state === "done" && meeting.round <= auto.ended.rounds) return t("meeting.status.autoEnded", { rounds: auto.ended.rounds });
   const round = meeting.state === "running" ? meeting.next?.round ?? meeting.round : meeting.round;
-  const progress = `${Math.max(1, round)}/${Math.max(meeting.rounds, round, 1)}바퀴`;
+  const progress = t("meeting.status.progress", { round: Math.max(1, round), total: Math.max(meeting.rounds, round, 1) });
   switch (meeting.state) {
     case "running": {
-      const together = parallelStatusText(meeting, "발언 중");
+      const together = parallelStatusText(meeting, t("meeting.doing.speak"));
       if (together) return `${progress} · ${together}`;
       const next = meeting.next;
       const name = next ? meetingSeat(meeting, next.seatId)?.name : undefined;
-      return next && name ? `${progress} · ${name} ${MEETING_PART_DOING[next.part]}` : `${progress} · 진행 중`;
+      return next && name ? `${progress} · ${t("meeting.status.seatDoing", { name, doing: MEETING_PART_DOING[next.part] })}` : `${progress} · ${t("meeting.status.running")}`;
     }
     case "waiting":
-      return `${progress} · 내 차례`;
+      return `${progress} · ${t("meeting.status.myTurn")}`;
     case "done":
-      return `${progress} · 끝남`;
+      return `${progress} · ${t("meeting.status.ended")}`;
     case "stopped":
-      return `${progress} · 멈춤`;
+      return `${progress} · ${t("meeting.status.stopped")}`;
     default:
-      return `${progress} · 오류로 멈춤`;
+      return `${progress} · ${t("meeting.status.errorStopped")}`;
   }
 }
 
@@ -516,6 +517,18 @@ export interface MeetingCostTight {
  * 추정: 설정에 넣은 서비스 단가로 셈한 값.
  */
 export type CostLabel = "환산" | "비용" | "추정";
+
+const COST_LABEL_TEXT = messageMap({ 환산: "cost.converted", 비용: "cost.billed", 추정: "cost.estimated" });
+
+/** 비용 종류의 화면 글. CostLabel 의 값은 종류를 가리키는 이름이고, 보이는 글은 사전에서 읽는다. */
+export function costLabelText(label: CostLabel): string {
+  return COST_LABEL_TEXT[label];
+}
+
+/** 종류가 붙지 않은 금액의 글: 서비스의 것이면 추정, 아니면 환산. */
+export function costLabelTextOr(label: CostLabel | undefined, target?: string): string {
+  return costLabelText(label ?? (target && isServiceId(target) ? "추정" : "환산"));
+}
 
 /** 실행 하나의 costUsd 이름. 한도 정보도 서버 셈 표시도 없이 비용만 있으면 실제 청구로 본다. 비용을 모르면 null. */
 export function usageCostLabel(usage: ChatRunUsage | undefined): CostLabel | null {
@@ -719,9 +732,9 @@ export function meetingTranscript(state: ChatClientState): MeetingTranscriptItem
       if (typeof runRound === "number" && run.meta?.part !== "conclude" && runRound !== round) {
         round = runRound;
         if (open) {
-          if (roundInTurn !== undefined) items.push({ type: "round", key: `round:${runRound}:${run.id}`, round: runRound, label: "이어서" });
-        } else if (!pipeline) items.push({ type: "round", key: `round:${runRound}:${run.id}`, round: runRound, label: `${runRound}바퀴` });
-        else if (runRound >= 2) items.push({ type: "round", key: `round:${runRound}:${run.id}`, round: runRound, label: `${runRound}회차` });
+          if (roundInTurn !== undefined) items.push({ type: "round", key: `round:${runRound}:${run.id}`, round: runRound, label: t("round.continued") });
+        } else if (!pipeline) items.push({ type: "round", key: `round:${runRound}:${run.id}`, round: runRound, label: t("round.label", { n: runRound }) });
+        else if (runRound >= 2) items.push({ type: "round", key: `round:${runRound}:${run.id}`, round: runRound, label: t("round.run", { n: runRound }) });
       }
       if (typeof runRound === "number" && run.meta?.part !== "conclude") roundInTurn = runRound;
       if (together) {
@@ -791,29 +804,29 @@ const PIPELINE_STATUS_ROLE_CHARS = 16;
  * 다시 돌린 회차(2 이상)면 앞에 "2회차 · " 를 붙인다.
  */
 export function pipelineStatusText(meeting: ChatMeeting): string {
-  if (meeting.state === "ready") return "과제를 기다리는 중";
+  if (meeting.state === "ready") return t("pipeline.status.waitingTask");
   const total = meeting.seats.length;
   const next = meeting.state === "done" ? undefined : meeting.next;
   const round = next?.round ?? meeting.round;
-  const prefix = round >= 2 ? `${round}회차 · ` : "";
+  const prefix = round >= 2 ? `${t("round.run", { n: round })} · ` : "";
   const step = pipelineStepNumber(meeting, next?.seatId);
   switch (meeting.state) {
     case "running": {
       const seat = step > 0 ? meeting.seats[step - 1] : undefined;
-      if (!seat) return `${prefix}${total}단계 · 진행 중`;
+      if (!seat) return `${prefix}${t("pipeline.status.total", { total })} · ${t("meeting.status.running")}`;
       const role = (seat.role ?? "").replace(/\s+/g, " ").trim();
       const work = role.length > PIPELINE_STATUS_ROLE_CHARS ? `${role.slice(0, PIPELINE_STATUS_ROLE_CHARS)}…` : role;
-      return `${prefix}${step}/${total}단계 · ${seat.name} ${work ? `${work} 중` : "진행 중"}`;
+      return `${prefix}${t("pipeline.status.step", { step, total })} · ${work ? t("pipeline.status.seatWork", { name: seat.name, work }) : t("pipeline.status.seatRunning", { name: seat.name })}`;
     }
     case "done":
-      return `${prefix}${total}단계 끝남`;
+      return `${prefix}${t("pipeline.status.done", { total })}`;
     case "error":
-      return step > 0 ? `${prefix}${step}단계에서 오류로 멈춤` : `${prefix}오류로 멈춤`;
+      return step > 0 ? `${prefix}${t("pipeline.status.errorAt", { step })}` : `${prefix}${t("meeting.status.errorStopped")}`;
     case "stopped":
-      return step > 0 ? `${prefix}${step}단계에서 멈춤` : `${prefix}멈춤`;
+      return step > 0 ? `${prefix}${t("pipeline.status.stoppedAt", { step })}` : `${prefix}${t("meeting.status.stopped")}`;
     default:
       // 단계 진행에는 간사가 없어 사용자 차례(waiting)가 오지 않는다. 와도 사실대로만 적는다.
-      return step > 0 ? `${prefix}${step}단계 앞에서 기다림` : `${prefix}기다림`;
+      return step > 0 ? `${prefix}${t("pipeline.status.waitingAt", { step })}` : `${prefix}${t("pipeline.status.waiting")}`;
   }
 }
 

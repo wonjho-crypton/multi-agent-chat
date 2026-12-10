@@ -11,6 +11,7 @@ import {
 } from "@/lib/chat/types";
 import { RunPanel } from "./RunPanel";
 import { ICON_BUTTON, TargetLogo, formatBytes, useTargetNames } from "./agentVisual";
+import { t } from "@/lib/chat/i18n";
 
 /**
  * 답 배치. 화면 폭이 아니라 대화 영역의 실제 폭으로 열 수를 정한다 —
@@ -53,7 +54,7 @@ function UserAttachments({ attachments }: { attachments: ChatAttachment[] }) {
               onClick={() => setOpen(image)}
               className="block max-w-full overflow-hidden rounded border transition-opacity duration-150 hover:opacity-90 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)]"
               style={{ borderColor: "var(--chat-user-border)" }}
-              aria-label={`${image.name} 크게 보기`}
+              aria-label={t("image.enlargeOf", { name: image.name })}
             >
               <img src={image.url} alt={image.name} className="block h-auto max-h-40 w-auto max-w-full object-contain" loading="lazy" />
             </button>
@@ -95,7 +96,7 @@ function UserAttachments({ attachments }: { attachments: ChatAttachment[] }) {
             onClick={() => setOpen(null)}
             className={`${ICON_BUTTON} absolute right-3 top-3 border`}
             style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
-            aria-label="크게 보기 닫기"
+            aria-label={t("image.enlargeClose")}
           >
             <X size={16} aria-hidden="true" />
           </button>
@@ -125,12 +126,12 @@ function SynthesisBar({
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-0.5 text-[11px]" style={{ color: "var(--chat-text-secondary)" }}>
       <span className="inline-flex items-center gap-1 font-semibold">
         <Sparkles size={12} aria-hidden="true" style={{ color: "var(--chat-accent)" }} />
-        종합할 모델
+        {t("synthesis.model")}
       </span>
       {targets.length === 0 ? (
-        <span style={{ color: "var(--chat-text-muted)" }}>지금 종합할 수 있는 모델이 없습니다(실행 중이거나 쓸 수 없음).</span>
+        <span style={{ color: "var(--chat-text-muted)" }}>{t("synthesis.none")}</span>
       ) : (
-        <div className="flex flex-wrap items-center gap-1" role="radiogroup" aria-label={`질문 ${turn.seq} 종합할 모델`}>
+        <div className="flex flex-wrap items-center gap-1" role="radiogroup" aria-label={t("synthesis.modelOf", { seq: turn.seq })}>
           {targets.map((id) => {
             const on = id === choice;
             return (
@@ -161,10 +162,10 @@ function SynthesisBar({
         disabled={disabled || !choice}
         className="inline-flex min-h-11 items-center gap-1 rounded-full px-3 text-[11px] font-semibold transition-[filter,opacity] duration-150 hover:brightness-110 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:min-h-7"
         style={{ background: "var(--chat-accent)", color: "var(--chat-bg)" }}
-        aria-label={choice ? `${naming.label(choice)}로 답 종합` : "답 종합"}
+        aria-label={choice ? t("synthesis.runWith", { name: naming.label(choice) }) : t("synthesis.run")}
       >
         <Sparkles size={12} aria-hidden="true" />
-        종합
+        {t("run.synthesis")}
       </button>
     </div>
   );
@@ -187,7 +188,7 @@ export function UserBubble({ turn, caption, showTargets = true }: { turn: ChatTu
         {attachments.length > 0 && <UserAttachments attachments={attachments} />}
         {turn.text && <p className="whitespace-pre-wrap break-words text-sm leading-5 [overflow-wrap:anywhere]">{turn.text}</p>}
         {showTargets && turn.targets.length > 0 && (
-          <p className="mt-0.5 flex flex-wrap items-center justify-end gap-1" aria-label={`보낸 대상: ${turn.targets.map((target) => naming.label(target.id)).join(", ")}`}>
+          <p className="mt-0.5 flex flex-wrap items-center justify-end gap-1" aria-label={t("turn.sentTo", { names: turn.targets.map((target) => naming.label(target.id)).join(", ") })}>
             {turn.targets.map((target) => <TargetLogo key={target.id} target={target.id} size={12} />)}
           </p>
         )}
@@ -229,7 +230,7 @@ export function TurnView({
   const synthRunning = syntheses.some((run) => run.status === "running");
   const selected = synthTarget && synthTargets.includes(synthTarget) ? synthTarget : synthTargets[0] ?? null;
   return (
-    <article className="flex min-w-0 flex-col gap-2" aria-label={`질문 ${turn.seq}`}>
+    <article className="flex min-w-0 flex-col gap-2" aria-label={t("turn.question", { seq: turn.seq })}>
       <UserBubble turn={turn} />
       {answers.length > 0 && (
         <div className={`chat-answer-grid grid min-w-0 ${answers.length === 1 ? "grid-cols-1" : ""}`} style={answerGridStyle(answers.length)}>

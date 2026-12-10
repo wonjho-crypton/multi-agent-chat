@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { Check, Copy, Link2, Sparkles } from "lucide-react";
 import { renderMarkdown } from "./Markdown";
 import { StopGlyph } from "./ComposerParts";
-import { facilitatorDecisionView, usageCostLabel } from "@/lib/chat/clientState";
+import { costLabelText, facilitatorDecisionView, usageCostLabel } from "@/lib/chat/clientState";
+import { messageMap, t } from "@/lib/chat/i18n";
 import { isServiceId, type ChatRun, type ChatTargetInfo } from "@/lib/chat/types";
 import {
   AGENT_STATE_COLOR,
@@ -20,7 +21,7 @@ import {
   useTargetNames,
 } from "./agentVisual";
 
-const CARRY_LABEL = { verbatim: "원문", summarized: "요약", truncated: "일부 생략" } as const;
+const CARRY_LABEL = messageMap({ verbatim: "carry.verbatim", summarized: "carry.summarized", truncated: "carry.truncated" });
 
 /** 본문 규칙(말풍선 없음, 좁은 줄 간격, 긴 글·코드 줄바꿈). */
 const BODY_CLASS =
@@ -57,14 +58,14 @@ export function RunPanel({
   const longName = !!meta || isServiceId(run.target);
   const synthesis = run.kind === "synthesis";
   const conclusion = meta?.part === "conclude";
-  const stepLabel = step ? `${step}단계` : null;
-  const partLabel = conclusion ? "결론" : meta?.part === "open" ? "간사 · 여는 말" : meta?.part === "facilitate" ? "간사 · 정리" : stepLabel;
+  const stepLabel = step ? t("run.step", { step }) : null;
+  const partLabel = conclusion ? t("run.part.conclude") : meta?.part === "open" ? t("run.part.open") : meta?.part === "facilitate" ? t("run.part.facilitate") : stepLabel;
   // 자동 회의의 간사 발언(meta.auto)은 기계가 읽는 결정 덩어리를 빼고 보이며, 끝나면 본문 아래에 "다음: 동시에 · 쟁점 …" 한 줄을 붙인다.
   const decision = facilitatorDecisionView(run);
   const bodyText = decision ? decision.text : run.text;
-  const noun = stepLabel ? "결과" : meta ? "발언" : "답";
+  const kind = stepLabel ? "result" : meta ? "remark" : "answer";
   const accented = synthesis || conclusion;
-  const stateLabel = meta && state === "writing" ? (stepLabel ? "작성 중" : "발언 중") : AGENT_STATE_LABEL[state];
+  const stateLabel = meta && state === "writing" ? (stepLabel ? t("run.state.stepWriting") : t("run.state.speaking")) : AGENT_STATE_LABEL[state];
   const elapsed = runElapsed(run, now);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -79,18 +80,18 @@ export function RunPanel({
   const tps = typeof usage?.tokensPerSec === "number" && Number.isFinite(usage.tokensPerSec) && usage.tokensPerSec > 0 ? `${usage.tokensPerSec.toFixed(1)} tok/s` : null;
   const thinking = formatTokens(usage?.thinkingTokens);
   const costLabel = usageCostLabel(usage);
-  const tokenText = [input ? `입력 ${input}` : null, output ? `${output} tok` : null, thinking ? `생각 ${thinking}` : null, tps].filter(Boolean).join(" · ");
+  const tokenText = [input ? t("usage.inputShort", { n: input }) : null, output ? `${output} tok` : null, thinking ? t("usage.thinkingShort", { n: thinking }) : null, tps].filter(Boolean).join(" · ");
   const tokenTitle = [
-    typeof usage?.inputTokens === "number" ? `입력 ${usage.inputTokens.toLocaleString("ko-KR")} 토큰` : null,
-    typeof usage?.outputTokens === "number" ? `출력 ${usage.outputTokens.toLocaleString("ko-KR")} 토큰` : null,
-    typeof usage?.thinkingTokens === "number" ? `생각 ${usage.thinkingTokens.toLocaleString("ko-KR")} 토큰(출력에 포함)` : null,
-    tps ? `출력 속도 ${tps}` : null,
+    typeof usage?.inputTokens === "number" ? t("usage.inputTokens", { n: usage.inputTokens.toLocaleString("en-US") }) : null,
+    typeof usage?.outputTokens === "number" ? t("usage.outputTokens", { n: usage.outputTokens.toLocaleString("en-US") }) : null,
+    typeof usage?.thinkingTokens === "number" ? t("usage.thinkingTokens", { n: usage.thinkingTokens.toLocaleString("en-US") }) : null,
+    tps ? t("usage.speed", { tps }) : null,
     // 구독으로 돈 실행(한도 정보가 있거나 서버가 단가로 셈한 값)은 청구액이 아니라 환산이다. 실제 API 청구만 "비용". 서비스 단가로 셈한 값은 "추정".
-    costLabel && typeof usage?.costUsd === "number" ? `${costLabel} $${usage.costUsd.toFixed(4)}` : null,
+    costLabel && typeof usage?.costUsd === "number" ? `${costLabelText(costLabel)} $${usage.costUsd.toFixed(4)}` : null,
   ].filter(Boolean).join(" · ");
 
   const carry = run.carry;
-  const carryTitle = carry.mode !== "none" ? `앞 대화 ${carry.turns}건을 붙여 보냄 · ${carry.chars.toLocaleString("ko-KR")}자 · ${CARRY_LABEL[carry.mode]}` : "";
+  const carryTitle = carry.mode !== "none" ? t("carry.title", { turns: carry.turns, chars: carry.chars.toLocaleString("en-US"), mode: CARRY_LABEL[carry.mode] }) : "";
   const modelText = describeRunModel(target, run);
   const modelTitle = describeRunModelTitle(target, run);
 
@@ -105,7 +106,7 @@ export function RunPanel({
     <section
       className={`flex min-w-0 flex-col py-1 ${accented ? "border-l-2 pl-3" : ""}`}
       style={accented ? { borderColor: "var(--chat-accent)" } : undefined}
-      aria-label={`${synthesis ? "종합 · " : partLabel ? `${partLabel} · ` : ""}${name} ${noun}`}
+      aria-label={`${synthesis ? `${t("run.synthesis")} · ` : partLabel ? `${partLabel} · ` : ""}${t(`run.of.${kind}`, { name })}`}
       aria-busy={running}
     >
       {/* 왼쪽 묶음(로고·이름·모델·상태·시간)은 낱말 단위로만 줄바꿈하고 min-width 를 내용에 맡긴다 —
@@ -118,7 +119,7 @@ export function RunPanel({
             {synthesis && (
               <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[10px] font-semibold leading-4" style={{ background: "var(--chat-accent-soft)", color: "var(--chat-accent)" }}>
                 <Sparkles size={10} aria-hidden="true" />
-                종합
+                {t("run.synthesis")}
               </span>
             )}
             {partLabel && (
@@ -152,11 +153,11 @@ export function RunPanel({
             {carry.mode !== "none" && (
               <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px]" style={{ color: "var(--chat-text-muted)" }} title={carryTitle} aria-label={carryTitle}>
                 <Link2 size={10} aria-hidden="true" />
-                앞 대화 {carry.turns}건
+                {t("carry.short", { turns: carry.turns })}
               </span>
             )}
             {bodyText && !running && (
-              <button type="button" onClick={() => void copy()} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={copied ? "복사됨" : `${name} ${noun} 복사`} title={copied ? "복사됨" : `${noun} 복사`}>
+              <button type="button" onClick={() => void copy()} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={copied ? t("common.copied") : t(`run.copyOf.${kind}`, { name })} title={copied ? t("common.copied") : t(`run.copy.${kind}`)}>
                 {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
               </button>
             )}
@@ -167,8 +168,8 @@ export function RunPanel({
                 disabled={stopping}
                 className={ICON_BUTTON}
                 style={{ color: "var(--chat-text-secondary)" }}
-                aria-label={`${name} 답 중단`}
-                title={stopping ? "중단 중" : "이 답 중단"}
+                aria-label={t("run.stopOf", { name })}
+                title={stopping ? t("run.stopping") : t("run.stopThis")}
               >
                 <StopGlyph busy={stopping} />
               </button>
@@ -179,18 +180,18 @@ export function RunPanel({
       {/* 서비스에는 글 파일의 내용만 간다 — 전하지 못한 자료는 답 바로 위에 적는다. */}
       {run.delivery?.undelivered?.length ? (
         <p className="mb-1 min-w-0 break-words text-[11px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-warn)" }} data-role="undelivered">
-          이 서비스에는 전하지 못한 자료: {run.delivery.undelivered.join(", ")}
+          {t("run.undelivered", { names: run.delivery.undelivered.join(", ") })}
         </p>
       ) : null}
       {run.delivery?.truncated?.length ? (
         <p className="mb-1 min-w-0 break-words text-[11px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-secondary)" }} data-role="truncated">
-          앞부분만 전한 자료: {run.delivery.truncated.join(", ")}
+          {t("run.truncated", { names: run.delivery.truncated.join(", ") })}
         </p>
       ) : null}
       {bodyText ? (
         <div className={BODY_CLASS} style={{ color: "var(--chat-text)" }}>{renderMarkdown(bodyText)}</div>
       ) : running ? (
-        <p className="text-sm leading-5" style={{ color: "var(--chat-text-muted)" }}>{stepLabel ? "작업 중…" : meta ? "발언 작성 중…" : "응답 작성 중…"}</p>
+        <p className="text-sm leading-5" style={{ color: "var(--chat-text-muted)" }}>{stepLabel ? t("run.waiting.step") : meta ? t("run.waiting.remark") : t("run.waiting.answer")}</p>
       ) : null}
       {decision?.next && (
         <p data-decision className="mt-1 break-words text-[11px] font-semibold leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-secondary)" }}>{decision.next}</p>
@@ -198,7 +199,7 @@ export function RunPanel({
       {run.steps.length > 0 && (
         <details className="mt-1 min-w-0 text-[11px]" style={{ color: "var(--chat-text-secondary)" }}>
           <summary className="inline-flex min-h-11 cursor-pointer items-center rounded transition-colors duration-150 hover:text-[var(--chat-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] sm:min-h-6">
-            작업 상세 {run.steps.length}
+            {t("run.steps", { n: run.steps.length })}
           </summary>
           <ol className="min-w-0 space-y-0.5 pb-1 pl-2">
             {run.steps.map((step, index) => (
@@ -210,7 +211,7 @@ export function RunPanel({
       {/* 중단은 머리줄의 "중단됨"으로 충분하다 — 서버가 중단 실행에 남기는 종료 사유를 "오류"로 보이지 않는다. */}
       {run.errorText && run.status !== "interrupted" && (
         <p className="mt-1 break-words text-xs leading-5 [overflow-wrap:anywhere]" style={{ color: AGENT_STATE_COLOR.error }}>
-          오류: {run.errorText}
+          {t("run.error", { text: run.errorText })}
         </p>
       )}
     </section>

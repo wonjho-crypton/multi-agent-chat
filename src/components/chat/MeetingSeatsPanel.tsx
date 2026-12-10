@@ -7,6 +7,7 @@ import { isPipelineMeeting, meetingSpeakToggle, movedSeatOrder, sanitizePreferen
 import { TargetRadios } from "./MeetingSetup";
 import { ModelPopover, SOFT_ACCENT_BORDER } from "./TargetPicker";
 import { ICON_BUTTON, TargetLogo, pickDetail, useTargetNames, type PickDetail } from "./agentVisual";
+import { t } from "@/lib/chat/i18n";
 
 export interface SeatModelChoice {
   target: ChatTargetId;
@@ -25,7 +26,7 @@ export function SpeakToggle({ meeting, onChange, className = "" }: { meeting: Ch
   const toggle = meetingSpeakToggle(meeting);
   if (!toggle) return null;
   const parallel = toggle.mode === "parallel";
-  const label = `발언 방식: ${parallel ? "동시에" : "차례로"}`;
+  const label = t("speak.label", { mode: parallel ? t("speak.parallel") : t("speak.sequential") });
   return (
     <button
       type="button"
@@ -77,7 +78,7 @@ export function MeetingSeatsButton({
 }) {
   const naming = useTargetNames();
   const pipeline = isPipelineMeeting(meeting);
-  const title = pipeline ? "단계 모델" : "참석자 순서·모델";
+  const title = pipeline ? t("seats.title.pipeline") : t("seats.title.meeting");
   const [open, setOpen] = useState(false);
   // 모델을 고르는 중인 자리. 없으면 자리 목록.
   const [editing, setEditing] = useState<string | null>(null);
@@ -165,7 +166,7 @@ export function MeetingSeatsButton({
     const pending = pendingSeats?.has(seat.id) ?? false;
     const targetName = seat.targetLabel ?? naming.label(seat.target);
     const detail = detailOf(seat);
-    const shown = facilitator ? `간사 ${seat.name}` : pipeline ? `${index + 1}. ${seat.name}` : seat.name;
+    const shown = facilitator ? t("meeting.facilitator.seat", { name: seat.name }) : pipeline ? `${index + 1}. ${seat.name}` : seat.name;
     return (
       <li key={seat.id} className="flex min-w-0 items-center gap-1">
         <TargetLogo target={seat.target} name={seat.targetLabel} size={16} className={`shrink-0 transition-opacity duration-150 ${off ? "opacity-40" : ""}`} />
@@ -177,10 +178,10 @@ export function MeetingSeatsButton({
           </>
         ) : (
           <>
-            <button type="button" data-seat-control={`${seat.id}:up`} onClick={() => move(seat.id, -1)} disabled={index === 0} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={`${seat.name} 위로`} title="위로">
+            <button type="button" data-seat-control={`${seat.id}:up`} onClick={() => move(seat.id, -1)} disabled={index === 0} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("seat.moveUpOf", { name: seat.name })} title={t("seat.moveUp")}>
               <ArrowUp size={14} aria-hidden="true" />
             </button>
-            <button type="button" data-seat-control={`${seat.id}:down`} onClick={() => move(seat.id, 1)} disabled={index === meeting.seats.length - 1} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={`${seat.name} 아래로`} title="아래로">
+            <button type="button" data-seat-control={`${seat.id}:down`} onClick={() => move(seat.id, 1)} disabled={index === meeting.seats.length - 1} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("seat.moveDownOf", { name: seat.name })} title={t("seat.moveDown")}>
               <ArrowDown size={14} aria-hidden="true" />
             </button>
           </>
@@ -194,7 +195,7 @@ export function MeetingSeatsButton({
           }}
           className="inline-flex min-h-11 w-[36%] min-w-0 shrink-0 items-center gap-1 rounded-md px-2 text-left text-[11px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:w-40"
           style={{ color: "var(--chat-text-secondary)" }}
-          aria-label={`${seat.name} 모델: ${targetName} (${detail.text}) · 바꾸기`}
+          aria-label={t("seat.modelChange", { name: seat.name, target: targetName, detail: detail.text })}
           title={`${targetName} · ${detail.text}`}
         >
           <span className="min-w-0 flex-1 truncate">{detail.main}</span>
@@ -208,10 +209,10 @@ export function MeetingSeatsButton({
             type="button"
             role="switch"
             aria-checked={!off}
-            aria-label={`${seat.name} ${off ? "쉼" : "켜짐"}`}
+            aria-label={t(off ? "seat.offOf" : "seat.onOf", { name: seat.name })}
             aria-busy={pending || undefined}
             disabled={pending}
-            title={off ? "쉼" : "켜짐"}
+            title={off ? t("seat.off") : t("seat.on")}
             onClick={() => onToggleSeat(seat.id, off)}
             className={`${ICON_BUTTON} disabled:cursor-progress`}
           >
@@ -227,7 +228,7 @@ export function MeetingSeatsButton({
   const editor = (seat: MeetingSeat) => {
     const info = infoOf(seat);
     const pref = sanitizePreference(info, { model: seat.model, effort: seat.effort });
-    const reason = info.available ? null : info.reason ?? "쓸 수 없음";
+    const reason = info.available ? null : info.reason ?? t("target.unavailable");
     const pickTarget = (id: ChatTargetId) => {
       const next = targets.find((target) => target.id === id);
       if (!next?.available || id === seat.target) return;
@@ -281,24 +282,24 @@ export function MeetingSeatsButton({
             <div className="flex min-w-0 shrink-0 items-center gap-1">
               {editingSeat ? (
                 <>
-                  <button type="button" onClick={() => backToList(editingSeat.id)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="자리 목록으로" title="자리 목록으로">
+                  <button type="button" onClick={() => backToList(editingSeat.id)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("seats.back")} title={t("seats.back")}>
                     <ArrowLeft size={14} aria-hidden="true" />
                   </button>
                   <TargetLogo target={editingSeat.target} name={editingSeat.targetLabel} size={16} className="shrink-0" />
-                  <strong className="min-w-0 flex-1 truncate text-xs font-semibold">{editingSeat.id === facilitatorSeat?.id ? `간사 ${editingSeat.name}` : editingSeat.name}</strong>
+                  <strong className="min-w-0 flex-1 truncate text-xs font-semibold">{editingSeat.id === facilitatorSeat?.id ? t("meeting.facilitator.seat", { name: editingSeat.name }) : editingSeat.name}</strong>
                 </>
               ) : (
                 <>
-                  <strong className="min-w-0 flex-1 truncate pl-1 text-xs font-semibold">{pipeline ? "단계" : "참석자"}</strong>
+                  <strong className="min-w-0 flex-1 truncate pl-1 text-xs font-semibold">{pipeline ? t("seats.steps") : t("seats.participants")}</strong>
                   {onSpeak && <SpeakToggle meeting={meeting} onChange={onSpeak} className="sm:hidden" />}
                 </>
               )}
-              <button type="button" onClick={() => close(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="닫기" title="닫기">
+              <button type="button" onClick={() => close(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("common.close")} title={t("common.close")}>
                 <X size={14} aria-hidden="true" />
               </button>
             </div>
             {editingSeat ? editor(editingSeat) : (
-              <ul className="flex min-h-0 min-w-0 flex-col overflow-y-auto" aria-label={pipeline ? "단계" : "참석자"}>
+              <ul className="flex min-h-0 min-w-0 flex-col overflow-y-auto" aria-label={pipeline ? t("seats.steps") : t("seats.participants")}>
                 {meeting.seats.map((seat, index) => row(seat, index, false))}
                 {facilitatorSeat && row(facilitatorSeat, meeting.seats.length, true)}
               </ul>

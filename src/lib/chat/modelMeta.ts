@@ -1,4 +1,5 @@
 import { CONTEXT_LIMITS, type ChatModelContext, type ChatRun, type ChatTargetInfo, type ChatTargetModel } from "./types.ts";
+import { t } from "./i18n/index.ts";
 
 /**
  * 모델 옆에 붙이는 글: context length 와 생각 수준. 화면과 서버가 함께 쓴다(순수 함수).
@@ -33,15 +34,15 @@ export function parseContextInput(text: string): number | null {
 export function contextText(context: ChatModelContext | undefined | null, options: { markManual?: boolean } = {}): string | null {
   const text = formatContextLength(context?.tokens);
   if (!text) return null;
-  return options.markManual && context?.source === "manual" ? `${text} 직접 입력` : text;
+  return options.markManual && context?.source === "manual" ? t("context.manualMark", { text }) : text;
 }
 
 /** 값의 출처를 풀어 쓴 글(title·aria 용). */
 export function contextSourceText(context: ChatModelContext): string {
-  const tokens = `${context.tokens.toLocaleString("en-US")} 토큰`;
-  if (context.source === "manual") return `context length ${tokens} · 설정에서 직접 넣은 값`;
-  if (context.source === "run") return `context length ${tokens} · 이 모델의 마지막 실행이 알려 준 값`;
-  return `context length ${tokens} · 모델 목록에 적힌 값`;
+  const n = context.tokens.toLocaleString("en-US");
+  if (context.source === "manual") return t("context.source.manual", { n });
+  if (context.source === "run") return t("context.source.run", { n });
+  return t("context.source.list", { n });
 }
 
 /** 모델이 받는 생각 수준의 범위. 하나면 그 값, 여럿이면 "low ~ max". 받지 않으면 null. */

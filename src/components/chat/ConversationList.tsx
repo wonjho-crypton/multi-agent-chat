@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronsRight, Flag, Plus, Search, Trash2, Users, X } from "lucide-react";
 import type { ChatConversationSummary } from "@/lib/chat/types";
 import { ICON_BUTTON, TargetLogo, relativeTime, useTargetNames } from "./agentVisual";
+import { t } from "@/lib/chat/i18n";
 
 const MAX_LOGOS = 4;
 /**
@@ -106,28 +107,28 @@ export function ConversationList({
   };
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return needle ? conversations.filter((item) => (item.title || "새 대화").toLowerCase().includes(needle)) : conversations;
+    return needle ? conversations.filter((item) => (item.title || t("conversation.new")).toLowerCase().includes(needle)) : conversations;
   }, [conversations, query]);
 
   return (
-    <nav className="flex h-full min-h-0 min-w-0 flex-col" aria-label="대화 목록" style={{ background: "var(--chat-surface)", color: "var(--chat-text)" }}>
+    <nav className="flex h-full min-h-0 min-w-0 flex-col" aria-label={t("list.title")} style={{ background: "var(--chat-surface)", color: "var(--chat-text)" }}>
       <div className="@container flex min-w-0 items-center gap-1 border-b px-2.5 py-2" style={{ borderColor: "var(--chat-border)" }}>
         {searchOpen ? (
           <>
             <label className="relative flex min-w-0 flex-1 items-center">
-              <span className="sr-only">대화 제목 검색</span>
+              <span className="sr-only">{t("list.search")}</span>
               <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 h-3.5 w-3.5" style={{ color: "var(--chat-text-muted)" }} />
               <input
                 autoFocus
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setQuery(""); setSearchOpen(false); } }}
-                placeholder="대화 제목 검색"
+                placeholder={t("list.search")}
                 className="min-h-11 w-full min-w-0 rounded-md border pl-8 pr-2 text-[16px] transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--chat-focus)] sm:min-h-8 sm:text-xs"
                 style={{ borderColor: "var(--chat-accent)", background: "var(--chat-surface-muted)", color: "var(--chat-text)" }}
               />
             </label>
-            <button type="button" onClick={() => { setQuery(""); setSearchOpen(false); }} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="검색 닫기" title="검색 닫기">
+            <button type="button" onClick={() => { setQuery(""); setSearchOpen(false); }} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("list.searchClose")} title={t("list.searchClose")}>
               <X aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
           </>
@@ -138,10 +139,10 @@ export function ConversationList({
               onClick={onNew}
               className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition-[filter,opacity] duration-150 hover:brightness-110 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] sm:min-h-8"
               style={{ background: "var(--chat-accent)", color: "var(--chat-bg)" }}
-              title="새 대화 — 모든 모델의 세션을 새로 시작합니다"
+              title={t("list.newTitle")}
             >
               <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-              새 대화
+              {t("conversation.new")}
             </button>
             {/* 목록 폭이 좁을 때(768px 화면의 15rem 목록)는 아이콘만 — 글자까지 넣으면 머리줄이 넘친다. 폭은 화면이 아니라 이 줄의 실제 폭으로 본다.
                 터치 화면(sm 미만)은 버튼이 44px 씩이라 글자를 넣을 수 있는 폭이 더 크다. */}
@@ -150,23 +151,23 @@ export function ConversationList({
               onClick={onMeeting}
               className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-md border px-1 text-xs font-semibold transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] @[19.5rem]:px-2 sm:min-h-8 sm:min-w-7 sm:@[16rem]:px-2"
               style={{ borderColor: "var(--chat-border)", color: "var(--chat-accent)" }}
-              aria-label="회의실"
-              title="회의실"
+              aria-label={t("meeting.room")}
+              title={t("meeting.room")}
             >
               <Users aria-hidden="true" className="h-3.5 w-3.5" />
-              <span className="hidden @[19.5rem]:inline sm:@[16rem]:inline" aria-hidden="true">회의실</span>
+              <span className="hidden @[19.5rem]:inline sm:@[16rem]:inline" aria-hidden="true">{t("meeting.room")}</span>
             </button>
             <span className="min-w-0 flex-1" />
-            <button type="button" onClick={() => setSearchOpen(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="대화 검색 열기" title="대화 검색">
+            <button type="button" onClick={() => setSearchOpen(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("list.searchOpen")} title={t("list.searchShort")}>
               <Search aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
             {onCollapse && (
-              <button type="button" onClick={onCollapse} className={ICON_BUTTON} style={{ color: "var(--chat-text-muted)" }} aria-label="대화 목록 접기" title="목록 접기">
+              <button type="button" onClick={onCollapse} className={ICON_BUTTON} style={{ color: "var(--chat-text-muted)" }} aria-label={t("list.collapse")} title={t("list.collapseShort")}>
                 <ChevronsRight aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
             )}
             {onClose && (
-              <button type="button" onClick={onClose} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="대화 목록 닫기" title="닫기">
+              <button type="button" onClick={onClose} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("list.close")} title={t("common.close")}>
                 <X aria-hidden="true" className="h-4 w-4" />
               </button>
             )}
@@ -180,7 +181,7 @@ export function ConversationList({
           const active = conversation.id === activeId;
           const participants = (conversation.participants ?? []).slice(0, MAX_LOGOS);
           const extra = (conversation.participants?.length ?? 0) - participants.length;
-          const title = conversation.title || "새 대화";
+          const title = conversation.title || t("conversation.new");
           if (confirmId === conversation.id) {
             const busy = deletingId === conversation.id;
             return (
@@ -191,11 +192,11 @@ export function ConversationList({
                 style={{ background: "var(--chat-surface-muted)" }}
               >
                 <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: "var(--chat-text-muted)" }} title={title}>{title}</span>
-                <span className="shrink-0 text-xs font-semibold" style={{ color: "var(--chat-text)" }}>삭제할까요?</span>
-                <button type="button" onClick={() => void confirmDelete(conversation.id)} disabled={busy} className={ICON_BUTTON} style={{ color: "var(--chat-warn)" }} aria-label={`${title} 삭제 확인`} title="삭제">
+                <span className="shrink-0 text-xs font-semibold" style={{ color: "var(--chat-text)" }}>{t("list.deleteAsk")}</span>
+                <button type="button" onClick={() => void confirmDelete(conversation.id)} disabled={busy} className={ICON_BUTTON} style={{ color: "var(--chat-warn)" }} aria-label={t("list.deleteConfirm", { title })} title={t("common.delete")}>
                   <Check aria-hidden="true" className="h-4 w-4" />
                 </button>
-                <button ref={cancelRef} type="button" onClick={closeConfirm} disabled={busy} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="삭제 취소" title="취소">
+                <button ref={cancelRef} type="button" onClick={closeConfirm} disabled={busy} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("list.deleteCancel")} title={t("common.cancel")}>
                   <X aria-hidden="true" className="h-4 w-4" />
                 </button>
               </li>
@@ -215,23 +216,23 @@ export function ConversationList({
                 className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left transition-opacity duration-150 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] md:min-h-9"
               >
                 {participants.length > 0 && (
-                  <span className="flex shrink-0 items-center gap-0.5" aria-label={`답한 모델: ${(conversation.participants ?? []).map((id) => naming.label(id)).join(", ")}`}>
+                  <span className="flex shrink-0 items-center gap-0.5" aria-label={t("list.answeredBy", { names: (conversation.participants ?? []).map((id) => naming.label(id)).join(", ") })}>
                     {participants.map((id) => <TargetLogo key={id} target={id} size={14} />)}
                     {extra > 0 && <span className="text-[9px] tabular-nums" style={{ color: "var(--chat-text-muted)" }}>+{extra}</span>}
                   </span>
                 )}
                 {conversation.kind === "meeting" && (
-                  <span role="img" aria-label="회의실" title="회의실" className="inline-flex shrink-0" style={{ color: "var(--chat-text-muted)" }}>
+                  <span role="img" aria-label={t("meeting.room")} title={t("meeting.room")} className="inline-flex shrink-0" style={{ color: "var(--chat-text-muted)" }}>
                     <Users aria-hidden="true" className="h-3 w-3" />
                   </span>
                 )}
                 <span className={`min-w-0 flex-1 truncate text-[13px] ${active ? "font-semibold" : "font-medium"}`} style={{ color: active ? "var(--chat-accent)" : "var(--chat-text)" }}>{title}</span>
                 {conversation.running && (
-                  <span title="답하는 중" aria-label="답하는 중" className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full bg-current motion-safe:animate-pulse" style={{ color: "var(--chat-ok)" }} />
+                  <span title={t("state.writing")} aria-label={t("state.writing")} className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full bg-current motion-safe:animate-pulse" style={{ color: "var(--chat-ok)" }} />
                 )}
                 {/* 결론이 난 자동 회의: 진행 표시 자리에 결론 표시를 둔다(다시 돌면 진행 표시로 바뀐다). */}
                 {conversation.concluded && !conversation.running && (
-                  <span role="img" title="결론 남" aria-label="결론 남" data-concluded className="inline-flex shrink-0" style={{ color: "var(--chat-accent)" }}>
+                  <span role="img" title={t("list.concluded")} aria-label={t("list.concluded")} data-concluded className="inline-flex shrink-0" style={{ color: "var(--chat-accent)" }}>
                     <Flag aria-hidden="true" className="h-3 w-3" />
                   </span>
                 )}
@@ -243,8 +244,8 @@ export function ConversationList({
                 onClick={() => { setDeleteError(null); setConfirmId(conversation.id); }}
                 className={`${ICON_BUTTON} ${active ? "" : DELETE_REVEAL}`}
                 style={{ color: "var(--chat-text-muted)" }}
-                aria-label={`${title} 삭제`}
-                title="삭제"
+                aria-label={t("list.deleteOne", { title })}
+                title={t("common.delete")}
               >
                 <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
@@ -252,7 +253,7 @@ export function ConversationList({
           );
         })}
         {filtered.length === 0 && !loadError && (
-          <li className="px-3 py-8 text-center text-xs" style={{ color: "var(--chat-text-muted)" }}>{query.trim() ? "맞는 대화가 없습니다." : "아직 대화가 없습니다."}</li>
+          <li className="px-3 py-8 text-center text-xs" style={{ color: "var(--chat-text-muted)" }}>{query.trim() ? t("list.noMatch") : t("list.empty")}</li>
         )}
       </ul>
     </nav>

@@ -14,6 +14,7 @@ import {
   type ChatToolId,
 } from "@/lib/chat/types";
 import { contextSourceText, contextText, pickMeta, runContext } from "@/lib/chat/modelMeta";
+import { messageMap, t } from "@/lib/chat/i18n";
 
 /**
  * 대상 표시. 도구 셋은 그 도구의 로고 그림(public/brands/, 출처는 그 폴더의 SOURCES.md)을 원래 색·비율 그대로 쓴다.
@@ -86,14 +87,14 @@ export function useTargetNames(): TargetNaming {
 
 export type AgentState = "idle" | "thinking" | "writing" | "done" | "error" | "interrupted";
 
-export const AGENT_STATE_LABEL: Record<AgentState, string> = {
-  idle: "대기",
-  thinking: "생각 중",
-  writing: "답하는 중",
-  done: "완료",
-  error: "오류",
-  interrupted: "중단됨",
-};
+export const AGENT_STATE_LABEL: Readonly<Record<AgentState, string>> = messageMap({
+  idle: "state.idle",
+  thinking: "state.thinking",
+  writing: "state.writing",
+  done: "state.done",
+  error: "state.error",
+  interrupted: "state.interrupted",
+});
 
 export const AGENT_STATE_COLOR: Record<AgentState, string> = {
   idle: "var(--chat-text-muted)",
@@ -219,11 +220,11 @@ export function formatTokens(value: number | undefined): string | null {
 
 export function formatElapsed(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}초`;
+  if (seconds < 60) return t("time.seconds", { s: seconds });
   const minutes = Math.floor(seconds / 60);
   const rest = seconds % 60;
-  if (minutes < 60) return rest ? `${minutes}분 ${rest}초` : `${minutes}분`;
-  return `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`;
+  if (minutes < 60) return rest ? t("time.minutesSeconds", { m: minutes, s: rest }) : t("time.minutes", { m: minutes });
+  return t("time.hoursMinutes", { h: Math.floor(minutes / 60), m: minutes % 60 });
 }
 
 export function runElapsed(run: ChatRun, now: number): string | null {
@@ -240,26 +241,26 @@ export function modelLabel(target: ChatTargetInfo | undefined, modelId: string |
 }
 
 /**
- * 답 머리에 보일 "모델 · 강도 · context length". 모델을 비웠으면 도구가 알려 준 실제 모델, 그것도 없으면 "기본".
+ * 답 머리에 보일 "모델 · 강도 · context length". 모델을 비웠으면 도구가 알려 준 실제 모델, 그것도 없으면 t("model.default").
  * 강도는 그 실행에 실제로 보낸 값만, context length 는 근거가 있을 때만 붙는다(그 실행이 알려 준 값이 먼저).
  */
 export function describeRunModel(target: ChatTargetInfo | undefined, run: ChatRun): string {
   const context = contextText(runContext(target, run));
   // 서비스: 고른 이름과 서버가 답했다고 알려 준 이름이 다르면 둘 다 보인다(조용히 바뀌지 않게).
-  if (isServiceId(run.target) && run.model && run.servedModel && run.servedModel !== run.model) return [`${run.servedModel} (요청 ${run.model})`, context].filter(Boolean).join(" · ");
-  const model = modelLabel(target, run.model) ?? run.servedModel ?? "기본";
+  if (isServiceId(run.target) && run.model && run.servedModel && run.servedModel !== run.model) return [t("model.servedRequested", { served: run.servedModel, requested: run.model }), context].filter(Boolean).join(" · ");
+  const model = modelLabel(target, run.model) ?? run.servedModel ?? t("model.default");
   return [model, run.effort, context].filter(Boolean).join(" · ");
 }
 
 /** 답 머리의 모델 글에 붙이는 풀이(title): 실제 모델 이름과 context length 의 출처. */
 export function describeRunModelTitle(target: ChatTargetInfo | undefined, run: ChatRun): string | undefined {
   const context = runContext(target, run);
-  const served = run.servedModel && run.servedModel !== modelLabel(target, run.model) ? `실제 모델: ${run.servedModel}` : null;
+  const served = run.servedModel && run.servedModel !== modelLabel(target, run.model) ? t("model.actual", { model: run.servedModel }) : null;
   return [served, context ? contextSourceText(context) : null].filter(Boolean).join(" · ") || undefined;
 }
 
 export interface PickDetail {
-  /** "모델 · 생각 수준". 모델을 비웠고 기본 모델을 모르면 "기본". */
+  /** "모델 · 생각 수준". 모델을 비웠고 기본 모델을 모르면 t("model.default"). */
   main: string;
   /** context length("1M"). 근거가 없으면 null. */
   context: string | null;
@@ -272,7 +273,7 @@ export interface PickDetail {
 /** 자리·칩처럼 고른 값을 보이는 곳의 "모델 · 생각 수준 · context length". */
 export function pickDetail(target: ChatTargetInfo | undefined, pick: { model?: string; effort?: string }): PickDetail {
   const meta = pickMeta(target, pick);
-  const main = [meta.model ?? "기본", meta.effort].filter(Boolean).join(" · ");
+  const main = [meta.model ?? t("model.default"), meta.effort].filter(Boolean).join(" · ");
   const context = contextText(meta.context);
   return { main, context, text: context ? `${main} · ${context}` : main, ...(meta.context ? { contextTitle: contextSourceText(meta.context) } : {}) };
 }
@@ -281,12 +282,12 @@ export function relativeTime(iso: string, now: number): string {
   const at = Date.parse(iso);
   if (!Number.isFinite(at)) return "";
   const minutes = Math.floor((now - at) / 60_000);
-  if (minutes < 1) return "방금";
-  if (minutes < 60) return `${minutes}분`;
+  if (minutes < 1) return t("time.now");
+  if (minutes < 60) return t("time.minutes", { m: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}시간`;
+  if (hours < 24) return t("time.hours", { h: hours });
   const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}일`;
+  if (days < 7) return t("time.days", { d: days });
   const date = new Date(at);
   return `${date.getMonth() + 1}/${date.getDate()}`;
 }

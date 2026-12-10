@@ -94,3 +94,12 @@ export function withLanguage<T>(lang: Lang, fn: () => T): T {
     globalThis.__mmcLanguageSource = before;
   }
 }
+
+/**
+ * 이름 → 글의 표. 값은 읽을 때마다 지금 언어로 찾는다 — 모듈에 둔 표가 언어를 바꾼 뒤에도 옛 글을 들고 있지 않는다.
+ */
+export function messageMap<K extends string>(keys: Record<K, MessageKey>): Readonly<Record<K, string>> {
+  const out = {} as Record<K, string>;
+  for (const name of Object.keys(keys) as K[]) Object.defineProperty(out, name, { enumerable: true, get: () => t(keys[name]) });
+  return out;
+}

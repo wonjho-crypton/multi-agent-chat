@@ -7,6 +7,7 @@ import type { TargetPreference } from "@/lib/chat/clientState";
 import { TargetPicker } from "./TargetPicker";
 import { ICON_BUTTON, useTargetNames } from "./agentVisual";
 import { AttachButton, AttachmentChips, InputIconButton, StopGlyph, pasteImageInto, type ComposerAttachment } from "./ComposerParts";
+import { t } from "@/lib/chat/i18n";
 
 export type { ComposerAttachment } from "./ComposerParts";
 
@@ -79,8 +80,8 @@ export function Composer({
   const interrupting = interruptTargets.length > 0;
   const naming = useTargetNames();
   const interruptNames = interruptTargets.map((id) => naming.label(id)).join(", ");
-  const sendLabel = sending ? "보내는 중" : retrying ? "다시 보내기" : interrupting ? "개입" : "보내기";
-  const sendTitle = interrupting ? `진행 중인 ${interruptNames} 답을 멈추고 이 지시를 보냅니다` : retrying ? "같은 요청으로 다시 보내기" : "보내기";
+  const sendLabel = sending ? t("send.sending") : retrying ? t("send.retry") : interrupting ? t("send.interrupt") : t("send.send");
+  const sendTitle = interrupting ? t("send.interruptTitle", { names: interruptNames }) : retrying ? t("send.retryTitle") : t("send.send");
   const notice = errorText ?? targetsError;
 
   return (
@@ -90,7 +91,7 @@ export function Composer({
           <div role="alert" className="flex min-w-0 items-start gap-1 text-xs leading-5" style={{ color: "var(--chat-text)" }}>
             <p className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{notice}</p>
             {errorText && (
-              <button type="button" onClick={onDismissError} className={ICON_BUTTON} style={{ color: "var(--chat-text-muted)" }} aria-label="알림 닫기">
+              <button type="button" onClick={onDismissError} className={ICON_BUTTON} style={{ color: "var(--chat-text-muted)" }} aria-label={t("common.dismiss")}>
                 <X size={12} aria-hidden="true" />
               </button>
             )}
@@ -103,7 +104,7 @@ export function Composer({
           style={{ borderColor: interrupting ? "var(--chat-accent)" : "var(--chat-border)", background: "var(--chat-bg)" }}
         >
           <AttachButton onAddFiles={onAddFiles} />
-          <label className="sr-only" htmlFor="chat-input">메시지</label>
+          <label className="sr-only" htmlFor="chat-input">{t("composer.label")}</label>
           <textarea
             id="chat-input"
             ref={textareaRef}
@@ -118,12 +119,12 @@ export function Composer({
                 if (canSend && !sending) onSend();
               }
             }}
-            placeholder={interrupting ? "멈추고 보낼 지시 입력" : "메시지 입력"}
+            placeholder={interrupting ? t("composer.interruptPlaceholder") : t("composer.placeholder")}
             className="min-h-11 min-w-0 flex-1 resize-none bg-transparent px-1 py-2.5 text-[16px] leading-6 outline-none placeholder:text-[var(--chat-text-muted)] sm:min-h-9 sm:py-2 md:text-sm md:leading-5"
             style={{ color: "var(--chat-text)", caretColor: "var(--chat-accent)" }}
           />
           {anyRunning && (
-            <InputIconButton label="진행 중인 답을 모두 중단" onClick={onStopAll} disabled={stoppingAll} data-role="stop-all">
+            <InputIconButton label={t("composer.stopAll")} onClick={onStopAll} disabled={stoppingAll} data-role="stop-all">
               <StopGlyph busy={stoppingAll} />
             </InputIconButton>
           )}
@@ -142,7 +143,7 @@ export function Composer({
         </div>
         {interrupting && (
           <p className="break-words px-1 text-[10px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-accent)" }}>
-            개입: 보내면 {interruptNames}의 진행 중인 답을 멈추고(받은 부분은 남김) 이 지시를 보냅니다.
+            {t("composer.interruptNote", { names: interruptNames })}
           </p>
         )}
       </div>

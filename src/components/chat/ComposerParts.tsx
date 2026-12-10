@@ -5,6 +5,7 @@ import { FileText, ImageIcon, Loader2, Paperclip, Plus, X } from "lucide-react";
 import { CHAT_FILE_EXTENSIONS, CHAT_IMAGE_MIMES, type ChatAttachment } from "@/lib/chat/types";
 import { pickPastedImage } from "@/lib/chat/clientFiles";
 import { ICON_BUTTON, formatBytes } from "./agentVisual";
+import { t } from "@/lib/chat/i18n";
 
 /**
  * 입력 줄의 공용 조각. 일반 채팅(Composer)과 회의실(MeetingBar)이 함께 쓴다:
@@ -120,8 +121,8 @@ export function AttachButton({ onAddFiles }: { onAddFiles: (files: File[]) => vo
           onClick={() => setMenuOpen((open) => !open)}
           aria-expanded={menuOpen}
           aria-haspopup="menu"
-          aria-label="사진·파일 붙이기"
-          title="사진·파일"
+          aria-label={t("attach.add")}
+          title={t("attach.addShort")}
           className="inline-flex h-11 w-11 items-center justify-center rounded-full transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] sm:h-9 sm:w-9"
           style={{ color: "var(--chat-text-secondary)" }}
         >
@@ -129,8 +130,8 @@ export function AttachButton({ onAddFiles }: { onAddFiles: (files: File[]) => vo
         </button>
         {menuOpen && (
           <div role="menu" className="absolute bottom-full left-0 z-40 mb-2 flex w-44 flex-col overflow-hidden rounded-xl border p-1 shadow-[var(--chat-shadow)]" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
-            <MenuItem icon={<ImageIcon size={14} aria-hidden="true" />} label="사진" onSelect={() => { setMenuOpen(false); imageRef.current?.click(); }} />
-            <MenuItem icon={<Paperclip size={14} aria-hidden="true" />} label="파일" onSelect={() => { setMenuOpen(false); fileRef.current?.click(); }} />
+            <MenuItem icon={<ImageIcon size={14} aria-hidden="true" />} label={t("attach.image")} onSelect={() => { setMenuOpen(false); imageRef.current?.click(); }} />
+            <MenuItem icon={<Paperclip size={14} aria-hidden="true" />} label={t("attach.file")} onSelect={() => { setMenuOpen(false); fileRef.current?.click(); }} />
           </div>
         )}
       </div>
@@ -142,7 +143,7 @@ export function AttachButton({ onAddFiles }: { onAddFiles: (files: File[]) => vo
 export function AttachmentChips({ attachments, onRemove }: { attachments: ComposerAttachment[]; onRemove: (localId: string) => void }) {
   if (attachments.length === 0) return null;
   return (
-    <ul className="flex min-w-0 flex-wrap gap-1.5" aria-label="첨부">
+    <ul className="flex min-w-0 flex-wrap gap-1.5" aria-label={t("attach.list")}>
       {attachments.map((item) => (
         <li
           key={item.localId}
@@ -160,11 +161,11 @@ export function AttachmentChips({ attachments, onRemove }: { attachments: Compos
           <span className="flex min-w-0 flex-col">
             <span className="min-w-0 break-words [overflow-wrap:anywhere]">{item.name}</span>
             <span className="text-[10px]" style={{ color: item.status === "error" ? "var(--chat-warn)" : "var(--chat-text-muted)" }}>
-              {item.status === "uploading" ? "올리는 중…" : item.status === "error" ? item.error ?? "올리지 못했습니다" : formatBytes(item.size)}
+              {item.status === "uploading" ? t("attach.uploading") : item.status === "error" ? item.error ?? t("attach.failed") : formatBytes(item.size)}
             </span>
           </span>
           {item.status === "uploading" && <Loader2 size={12} aria-hidden="true" className="shrink-0 motion-safe:animate-spin" style={{ color: "var(--chat-text-muted)" }} />}
-          <button type="button" onClick={() => onRemove(item.localId)} className={ICON_BUTTON} style={{ color: "var(--chat-text-muted)" }} aria-label={`${item.name} 첨부 빼기`}>
+          <button type="button" onClick={() => onRemove(item.localId)} className={ICON_BUTTON} style={{ color: "var(--chat-text-muted)" }} aria-label={t("attach.removeOf", { name: item.name })}>
             <X size={12} aria-hidden="true" />
           </button>
         </li>

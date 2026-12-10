@@ -2,6 +2,7 @@
 
 import type { ChatRun, ChatTargetId } from "@/lib/chat/types";
 import { AGENT_STATE_COLOR, AGENT_STATE_LABEL, AgentAvatar, extraStatusText, runAgentState, runElapsed, useTargetNames } from "./agentVisual";
+import { t } from "@/lib/chat/i18n";
 
 /**
  * 헤더 왼쪽 위의 로고 줄. 이 대화에 참여했거나 지금 고른 대상마다
@@ -21,7 +22,7 @@ export function AgentStrip({
   if (ids.length === 0) return null;
   const compact = ids.length >= 3;
   return (
-    <ul className="flex min-w-0 shrink items-center gap-1.5 sm:gap-3" aria-label="모델 상태">
+    <ul className="flex min-w-0 shrink items-center gap-1.5 sm:gap-3" aria-label={t("strip.label")}>
       {ids.map((id) => {
         const run = latest[id];
         const state = runAgentState(run);

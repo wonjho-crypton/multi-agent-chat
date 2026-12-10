@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { setLanguageSource, type Lang } from "@/lib/chat/i18n";
+import { setLanguageSource, t, type Lang } from "@/lib/chat/i18n";
 import { ChevronsLeft, List, Plus, Settings, Users } from "lucide-react";
 import {
   EMPTY_CHAT_STATE,
@@ -39,7 +39,6 @@ import {
 } from "@/lib/chat/clientState";
 import {
   CHAT_FILE_EXTENSIONS,
-  CHAT_FILE_HINT,
   CHAT_IMAGE_MIMES,
   CHAT_LIMITS,
   CHAT_TOOL_IDS,
@@ -97,7 +96,7 @@ async function readError(response: Response): Promise<string> {
     const body = (await response.json()) as { error?: unknown };
     if (typeof body.error === "string" && body.error) return body.error;
   } catch { /* 본문 없음 */ }
-  return `요청에 실패했습니다 (${response.status})`;
+  return t("error.requestFailed", { status: response.status });
 }
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -259,7 +258,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
       setConversations(data.conversations.map(normalizeConversation));
       setListError(null);
     } catch {
-      setListError("대화 목록을 불러오지 못했습니다.");
+      setListError(t("error.listLoad"));
     }
   }, []);
 
@@ -283,9 +282,9 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
       const data = await getJson<{ targets: ChatTargetInfo[]; defaultTargets?: ChatTargetId[] }>(`${API}/targets`);
       defaultTargetsRef.current = data.defaultTargets ?? [];
       setTargets(data.targets);
-      setTargetsError(data.targets.length === 0 ? "켜 둔 도구나 서비스가 없습니다. 설정에서 켜 주십시오." : null);
+      setTargetsError(data.targets.length === 0 ? t("error.noTargets") : null);
     } catch (error) {
-      setTargetsError(error instanceof HttpError && error.status >= 500 ? error.message : "대상 목록을 불러오지 못했습니다.");
+      setTargetsError(error instanceof HttpError && error.status >= 500 ? error.message : t("error.targetsLoad"));
     }
   }, []);
 
@@ -428,7 +427,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
               if (!isAlive()) return;
               if (kicked) continue;
               if (error instanceof HttpError && error.status === 404) {
-                setLoadError("대화를 찾을 수 없습니다.");
+                setLoadError(t("error.conversationNotFound"));
                 setReconnecting(false);
                 return;
               }
@@ -455,7 +454,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
             if (!isAlive()) return;
             if (kicked) continue;
             if (error instanceof HttpError && error.status === 404) {
-              setLoadError("대화를 찾을 수 없습니다.");
+              setLoadError(t("error.conversationNotFound"));
               setReconnecting(false);
               return;
             }
@@ -628,7 +627,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
       // 404 는 이미 지워진 대화다 — 목록에서만 빼면 된다.
       if (!response.ok && response.status !== 404) return await readError(response);
     } catch {
-      return "대화를 지웠는지 확인하지 못했습니다.";
+      return t("error.deleteUnknown");
     }
     if (cidRef.current === id) {
       goToConversation(null, "replace");
@@ -701,7 +700,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
       const data = (await response.json()) as UploadResponse;
       patchAttachment(localId, (item) => ({ ...item, status: "ready", attachment: data.attachment, size: data.attachment.size }));
     } catch (error) {
-      const message = error instanceof HttpError ? error.message : "올리지 못했습니다(연결 확인)";
+      const message = error instanceof HttpError ? error.message : t("attach.error.upload");
       patchAttachment(localId, (item) => ({ ...item, status: "error", error: message }));
     }
   };
@@ -712,24 +711,24 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
     let room = CHAT_LIMITS.maxAttachments - scopeAttachments(scope).filter((item) => item.status !== "error").length;
     for (const original of files) {
       if (room <= 0) {
-        problems.push(`첨부는 글 하나에 ${CHAT_LIMITS.maxAttachments}개까지입니다.`);
+        problems.push(t("attach.error.tooMany", { max: CHAT_LIMITS.maxAttachments }));
         break;
       }
       const isImage = CHAT_IMAGE_MIMES.includes(original.type);
       if (!isImage && !CHAT_FILE_EXTENSIONS.includes(fileExtension(original.name))) {
-        problems.push(`${original.name}: 올릴 수 없는 형식입니다(사진 ${CHAT_IMAGE_MIMES.map((mime) => mime.replace("image/", "")).join("·")}, ${CHAT_FILE_HINT}).`);
+        problems.push(t("attach.error.type", { name: original.name, images: CHAT_IMAGE_MIMES.map((mime) => mime.replace("image/", "")).join("·"), files: t("attach.fileHint") }));
         continue;
       }
       let file = original;
       if (isImage) {
         try { file = (await compressChatImageIfNeeded(original)).file; } catch (error) {
-          problems.push(`${original.name}: ${error instanceof Error ? error.message : "사진을 줄이지 못했습니다."}`);
+          problems.push(`${original.name}: ${error instanceof Error ? error.message : t("attach.error.shrink")}`);
           continue;
         }
       }
       const limit = isImage ? CHAT_LIMITS.maxImageBytes : CHAT_LIMITS.maxFileBytes;
       if (file.size > limit) {
-        problems.push(`${original.name}: ${Math.round(limit / 1024 / 1024)}MB 를 넘습니다.`);
+        problems.push(t("attach.error.tooLarge", { name: original.name, mb: Math.round(limit / 1024 / 1024) }));
         continue;
       }
       room -= 1;
@@ -780,7 +779,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
       let convId = cidRef.current ?? pending.conversationId;
       let created: ChatConversationSummary | null = cidRef.current ? null : pending.conversation;
       if (!convId) {
-        const title = (text || composing.find((item) => item.status === "ready")?.name || "새 대화").slice(0, 40);
+        const title = (text || composing.find((item) => item.status === "ready")?.name || t("conversation.new")).slice(0, 40);
         const response = await fetch(`${API}/conversations`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -828,7 +827,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
         setRetrying(false);
       } else {
         // 응답을 못 받았다. 입력을 지우지 않고 같은 id 로 다시 보낸다(서버는 한 번만 접수한다).
-        setSendError("전송 결과를 확인하지 못했습니다. 같은 요청으로 다시 보낼 수 있습니다.");
+        setSendError(t("error.sendUnknown"));
         setRetrying(true);
       }
       void refreshList();
@@ -865,7 +864,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
         setMeetingStartError(error.message);
       } else {
         // 응답을 못 받았다. 같은 id 로 다시 열면 서버는 회의실을 하나만 만든다.
-        setMeetingStartError("회의실이 열렸는지 확인하지 못했습니다. 같은 요청으로 다시 열 수 있습니다.");
+        setMeetingStartError(t("error.meetingOpenUnknown"));
       }
       void refreshList();
     } finally {
@@ -899,7 +898,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
     try {
       await postMeeting(convId, request);
     } catch (error) {
-      setSendError(error instanceof HttpError ? error.message : `${isPipelineMeeting(stateRef.current.meeting) ? "요청" : "회의 요청"} 결과를 확인하지 못했습니다.`);
+      setSendError(error instanceof HttpError ? error.message : t(isPipelineMeeting(stateRef.current.meeting) ? "error.pipelineRequestUnknown" : "error.meetingRequestUnknown"));
       kickRef.current?.(true);
     } finally {
       setMeetingBusy(null);
@@ -926,7 +925,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
     try {
       await postMeeting(convId, { action: "seat", seatId, active });
     } catch (error) {
-      setSendError(error instanceof HttpError ? error.message : "자리를 바꿨는지 확인하지 못했습니다.");
+      setSendError(error instanceof HttpError ? error.message : t("error.seatChangeUnknown"));
       kickRef.current?.(true);
     } finally {
       mark(false);
@@ -952,16 +951,16 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
     });
   };
   const reorderSeats = (seatIds: string[]) =>
-    editSeats((current) => withSeatOrder(current, seatIds), { action: "reorder", seatIds }, "순서를 바꿨는지 확인하지 못했습니다.");
+    editSeats((current) => withSeatOrder(current, seatIds), { action: "reorder", seatIds }, t("error.seatOrderUnknown"));
   const changeSeatModel = (seatId: string, choice: { target: ChatTargetId; model?: string; effort?: string }) =>
     editSeats(
       (current) => withSeatSelection(current, seatId, { id: choice.target, ...(choice.model ? { model: choice.model } : {}), ...(choice.effort ? { effort: choice.effort } : {}) }, targets.find((target) => target.id === choice.target)?.label),
       { action: "seatModel", seatId, target: choice.target, ...(choice.model ? { model: choice.model } : {}), ...(choice.effort ? { effort: choice.effort } : {}) },
-      "모델을 바꿨는지 확인하지 못했습니다.",
+      t("error.seatModelUnknown"),
     );
   // 발언 방식(차례로 ↔ 동시에)을 바꾼다. 바꾼 값을 먼저 그리고 보낸다 — 다음에 시작하는 차례부터 적용된다.
   const setSpeak = (mode: MeetingSpeak) =>
-    editSeats((current) => withMeetingSpeak(current, mode), { action: "speak", mode }, "발언 방식을 바꿨는지 확인하지 못했습니다.");
+    editSeats((current) => withMeetingSpeak(current, mode), { action: "speak", mode }, t("error.speakModeUnknown"));
 
   const sendRemark = async (rounds?: number) => {
     const convId = cidRef.current;
@@ -995,8 +994,8 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
       } else {
         // 응답을 못 받았다. 입력을 지우지 않고 같은 id 로 다시 보낸다(서버는 한 번만 접수한다).
         const current = stateRef.current.meeting;
-        const noun = isMeetingReady(current) ? (isPipelineMeeting(current) ? "과제가" : "주제가") : isPipelineMeeting(current) ? "지시가" : isOpenMeeting(current) ? "글이" : "발언이";
-        setSendError(`${noun} 접수됐는지 확인하지 못했습니다. 같은 요청으로 다시 보낼 수 있습니다.`);
+        const what = isMeetingReady(current) ? (isPipelineMeeting(current) ? "task" : "topic") : isPipelineMeeting(current) ? "instruction" : isOpenMeeting(current) ? "message" : "remark";
+        setSendError(t(`error.receivedUnknown.${what}`));
         setRemarkRetrying(true);
         kickRef.current?.(true);
       }
@@ -1016,7 +1015,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
         kickRef.current?.();
       }
     } catch (error) {
-      setSendError(error instanceof Error ? error.message : "중단하지 못했습니다.");
+      setSendError(error instanceof Error ? error.message : t("error.stop"));
     } finally {
       setStoppingIds((current) => {
         const next = new Set(current);
@@ -1060,7 +1059,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
         kickRef.current?.();
       }
     } catch (error) {
-      setSendError(error instanceof Error ? error.message : "종합하지 못했습니다.");
+      setSendError(error instanceof Error ? error.message : t("error.synthesize"));
     } finally {
       setSynthesizing(false);
     }
@@ -1069,7 +1068,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
   const synthTargetsFor = (turn: ChatTurn): ChatTargetId[] =>
     turn.targets.map((item) => item.id).filter((id) => availableIds.has(id) && !busyTargets.has(id));
 
-  const activeTitle = setupOpen ? "회의실" : state.conversation?.title || (cid ? "" : "새 대화");
+  const activeTitle = setupOpen ? t("meeting.room") : state.conversation?.title || (cid ? "" : t("conversation.new"));
   const listProps = {
     conversations,
     activeId: cid,
@@ -1093,9 +1092,9 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
             <h1 className="min-w-0 truncate text-xs font-semibold tracking-[-0.01em] sm:text-sm" title={activeTitle}>{activeTitle}</h1>
             {isMeeting && meeting && <MeetingStatusLine meeting={meeting} />}
           </div>
-          {reconnecting && <span role="status" className="shrink-0 text-[10px]" style={{ color: "var(--chat-text-secondary)" }}>다시 연결 중</span>}
+          {reconnecting && <span role="status" className="shrink-0 text-[10px]" style={{ color: "var(--chat-text-secondary)" }}>{t("status.reconnecting")}</span>}
           {isMeeting && cost && <MeetingCostButton key={cid} cost={cost} pipeline={isPipeline} />}
-          <button type="button" onClick={() => setSettingsOpen(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="설정" title="설정">
+          <button type="button" onClick={() => setSettingsOpen(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("settings.title")} title={t("settings.title")}>
             <Settings size={16} aria-hidden="true" />
           </button>
           <button
@@ -1103,10 +1102,10 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
             onClick={() => setListOpen(true)}
             className={`${ICON_BUTTON} gap-1 px-2 text-[11px] font-semibold md:hidden`}
             style={{ color: "var(--chat-accent)" }}
-            aria-label="대화 목록 열기"
+            aria-label={t("list.open")}
           >
             <List size={14} aria-hidden="true" />
-            대화
+            {t("list.short")}
           </button>
         </header>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -1127,7 +1126,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
             onScroll={onScroll}
             role={setupOpen ? undefined : "log"}
             aria-live={setupOpen ? undefined : "polite"}
-            aria-label={setupOpen ? "회의 준비" : "대화"}
+            aria-label={setupOpen ? t("setup.title") : t("main.label")}
             className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 md:px-5"
           >
             <div className="mx-auto flex w-full min-w-0 max-w-[1200px] flex-col gap-4">
@@ -1145,7 +1144,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
                   onStart={(request, draftText) => void startMeeting(request, draftText)}
                 />
               ) : (
-                <p role="status" className="text-xs" style={{ color: "var(--chat-text-secondary)" }}>{targetsError ?? "모델 목록을 불러오는 중…"}</p>
+                <p role="status" className="text-xs" style={{ color: "var(--chat-text-secondary)" }}>{targetsError ?? t("status.modelsLoading")}</p>
               ))}
               {isMeeting && <MeetingBody key={autoResult?.run.id ?? "transcript"} items={transcript} result={autoResult} cost={cost} targetInfo={targetInfo} now={now} pipeline={isPipeline} />}
               {!setupOpen && !isMeeting && state.turns.map((turn) => (
@@ -1217,14 +1216,14 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
       </div>
 
       {asideCollapsed ? (
-        <aside className="hidden w-10 shrink-0 flex-col items-center gap-1 border-l pt-2 md:flex" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }} aria-label="접힌 대화 목록">
-          <button type="button" onClick={() => setCollapsed(false)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="대화 목록 펼치기" title="대화 목록 펼치기">
+        <aside className="hidden w-10 shrink-0 flex-col items-center gap-1 border-l pt-2 md:flex" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }} aria-label={t("list.collapsed")}>
+          <button type="button" onClick={() => setCollapsed(false)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("list.expand")} title={t("list.expand")}>
             <ChevronsLeft aria-hidden="true" className="h-4 w-4" />
           </button>
-          <button type="button" onClick={startNewConversation} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label="새 대화" title="새 대화">
+          <button type="button" onClick={startNewConversation} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label={t("conversation.new")} title={t("conversation.new")}>
             <Plus aria-hidden="true" className="h-4 w-4" />
           </button>
-          <button type="button" onClick={openMeetingSetup} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label="회의실" title="회의실">
+          <button type="button" onClick={openMeetingSetup} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label={t("meeting.room")} title={t("meeting.room")}>
             <Users aria-hidden="true" className="h-4 w-4" />
           </button>
           <span className="mt-1 text-[9px] tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{conversations.length}</span>
@@ -1242,7 +1241,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
           className="fixed inset-0 z-50 flex flex-col pt-[env(safe-area-inset-top)] md:hidden"
           role="dialog"
           aria-modal="true"
-          aria-label="대화 목록"
+          aria-label={t("list.title")}
           style={{ background: "var(--chat-surface)", color: "var(--chat-text)" }}
           onKeyDown={(event) => { if (event.key === "Escape") setListOpen(false); }}
         >

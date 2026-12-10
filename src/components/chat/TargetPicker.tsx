@@ -12,6 +12,7 @@ import {
 import { sanitizePreference, targetRequiresModel, type TargetPreference } from "@/lib/chat/clientState";
 import { contextSourceText, contextText } from "@/lib/chat/modelMeta";
 import { TargetLogo, modelLabel, pickDetail, useTargetNames } from "./agentVisual";
+import { t } from "@/lib/chat/i18n";
 
 const POPOVER_MAX_PX = 240;
 
@@ -80,7 +81,7 @@ export function ModelPopover({
     <div
       ref={ref}
       role="dialog"
-      aria-label={`${target.label} 모델과 추론 강도`}
+      aria-label={t("picker.dialog", { name: target.label })}
       className={placement === "inline"
         ? "flex min-w-0 flex-col gap-1.5"
         : `absolute z-40 flex max-h-[min(70vh,26rem)] flex-col gap-1.5 overflow-y-auto rounded-lg border p-1.5 shadow-[var(--chat-shadow)] ${placement === "below" ? "top-full mt-1.5" : "bottom-full mb-1.5"}`}
@@ -97,13 +98,13 @@ export function ModelPopover({
       )}
       {searchable && (
         <label className="relative flex min-w-0 shrink-0 items-center">
-          <span className="sr-only">{target.label} 모델 찾기</span>
+          <span className="sr-only">{t("picker.searchOf", { name: target.label })}</span>
           <Search size={12} aria-hidden="true" className="pointer-events-none absolute left-2" style={{ color: "var(--chat-text-muted)" }} />
           <input
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="모델 찾기"
+            placeholder={t("picker.search")}
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
@@ -113,10 +114,10 @@ export function ModelPopover({
           />
         </label>
       )}
-      <div role="radiogroup" aria-label="모델" className="flex min-w-0 flex-col">
+      <div role="radiogroup" aria-label={t("picker.models")} className="flex min-w-0 flex-col">
         {allowDefault && !query.trim() && (
           <button type="button" role="radio" aria-checked={!pref.model} onClick={() => pickModel(undefined)} className={optionClass(!pref.model)}>
-            <span className="min-w-0 flex-1 break-words">기본{defaultLabel ? ` · ${defaultLabel}` : ""}</span>
+            <span className="min-w-0 flex-1 break-words">{t("model.default")}{defaultLabel ? ` · ${defaultLabel}` : ""}</span>
             <ContextTag context={target.defaultContext} />
             {!pref.model && <Check size={12} aria-hidden="true" style={{ color: "var(--chat-accent)" }} />}
           </button>
@@ -132,18 +133,18 @@ export function ModelPopover({
           );
         })}
         {models.length > 0 && matched.length === 0 && (
-          <p className="px-2 py-1 text-[10px]" style={{ color: "var(--chat-text-muted)" }}>맞는 모델이 없습니다.</p>
+          <p className="px-2 py-1 text-[10px]" style={{ color: "var(--chat-text-muted)" }}>{t("picker.noMatch")}</p>
         )}
         {models.length === 0 && (
-          <p className="break-words px-2 py-1 text-[10px] [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>{target.modelsNote ?? "모델 목록 없음"}</p>
+          <p className="break-words px-2 py-1 text-[10px] [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>{target.modelsNote ?? t("picker.noList")}</p>
         )}
       </div>
       {efforts.length > 0 && (
         <div className="flex min-w-0 flex-col gap-1 border-t pt-1.5" style={{ borderColor: "var(--chat-border)" }}>
-          <div role="radiogroup" aria-label="추론 강도" className="flex min-w-0 flex-wrap gap-1 px-1">
+          <div role="radiogroup" aria-label={t("picker.effort")} className="flex min-w-0 flex-wrap gap-1 px-1">
             {[undefined, ...efforts].map((effort) => {
               const on = (pref.effort ?? undefined) === effort;
-              const label = effort ?? `기본${effortModel?.defaultEffort ? ` · ${effortModel.defaultEffort}` : ""}`;
+              const label = effort ?? `${t("model.default")}${effortModel?.defaultEffort ? ` · ${effortModel.defaultEffort}` : ""}`;
               return (
                 <button
                   key={effort ?? "__default"}
@@ -226,7 +227,7 @@ export function TargetPicker({
 
   return (
     <div className="@container relative min-w-0" ref={rowRef}>
-      <div className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5" role="group" aria-label="답할 모델 선택">
+      <div className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5" role="group" aria-label={t("picker.group")}>
         {targets.map((target) => {
           const on = selected.has(target.id);
           const busy = busyTargets.has(target.id);
@@ -249,10 +250,10 @@ export function TargetPicker({
               <button
                 type="button"
                 aria-pressed={on}
-                aria-label={`${name}${meta ? ` (${meta.text})` : ""}${busy ? " · 답하는 중" : ""}`}
+                aria-label={`${name}${meta ? ` (${meta.text})` : ""}${busy ? ` · ${t("state.writing")}` : ""}`}
                 disabled={!target.available}
                 onClick={() => onToggle(target.id)}
-                title={!target.available ? target.reason ?? "쓸 수 없음" : on ? `${name} 선택 해제` : `${name} 선택`}
+                title={!target.available ? target.reason ?? t("target.unavailable") : on ? t("picker.deselect", { name }) : t("picker.select", { name })}
                 className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-l-full py-0.5 pl-1.5 pr-1 text-[11px] font-medium transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] disabled:cursor-not-allowed sm:min-h-7 sm:min-w-8 @sm:justify-start @sm:pr-1.5"
                 style={{ color: on ? "var(--chat-text)" : "var(--chat-text-muted)" }}
               >
@@ -276,8 +277,8 @@ export function TargetPicker({
                   }}
                   aria-expanded={openId === target.id}
                   aria-haspopup="dialog"
-                  aria-label={`${name} 모델·추론 강도 고르기`}
-                  title={meta ? `모델·추론 강도 · ${meta.text}` : "모델·추론 강도"}
+                  aria-label={t("picker.chooseOf", { name })}
+                  title={meta ? `${t("picker.choose")} · ${meta.text}` : t("picker.choose")}
                   className="inline-flex min-h-11 min-w-9 items-center justify-center rounded-r-full border-l pr-0.5 transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:min-w-5"
                   style={{ borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)", color: "var(--chat-text-muted)" }}
                 >
@@ -290,7 +291,7 @@ export function TargetPicker({
       </div>
       {unavailable.length > 0 && (
         <p className="mt-1 break-words text-[10px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>
-          {unavailable.map((target) => `${target.label}: ${target.reason ?? "쓸 수 없음"}`).join(" · ")}
+          {unavailable.map((target) => `${target.label}: ${target.reason ?? t("target.unavailable")}`).join(" · ")}
         </p>
       )}
       {openTarget && (

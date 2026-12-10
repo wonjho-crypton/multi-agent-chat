@@ -2,6 +2,8 @@
  * 서버와 화면이 함께 쓰는 계약. Node 전용 모듈을 import 하지 않는다(브라우저 번들에 들어간다).
  */
 
+import { t } from "./i18n/index.ts";
+
 /** 명령줄 도구. 이 셋은 고정이다. */
 export type ChatToolId = "claude" | "codex" | "agy";
 
@@ -45,7 +47,7 @@ export function isTargetId(value: unknown): value is ChatTargetId {
  */
 export function targetLabel(id: string, names?: Readonly<Record<string, string | undefined>>): string {
   if (isToolId(id)) return CHAT_TOOL_LABEL[id];
-  return names?.[id] || (id === LOCAL_SERVICE_ID ? "Local" : "서비스");
+  return names?.[id] || (id === LOCAL_SERVICE_ID ? "Local" : t("service.unnamed"));
 }
 
 /**
@@ -95,10 +97,10 @@ export function serviceBadgeLetter(name: string): string {
 /** 출발점의 묶음: 내 컴퓨터에서 도는 서버 / 인터넷의 서비스 / 직접 입력. */
 export type ServicePresetGroup = "local" | "cloud" | "custom";
 
-export const SERVICE_PRESET_GROUPS: readonly { key: ServicePresetGroup; label: string }[] = [
-  { key: "local", label: "로컬 서버" },
-  { key: "cloud", label: "클라우드 서비스" },
-  { key: "custom", label: "직접 입력" },
+export const SERVICE_PRESET_GROUPS: readonly { key: ServicePresetGroup; readonly label: string }[] = [
+  { key: "local", get label() { return t("service.group.local"); } },
+  { key: "cloud", get label() { return t("service.group.cloud"); } },
+  { key: "custom", get label() { return t("service.group.custom"); } },
 ];
 
 /**
@@ -772,7 +774,6 @@ export const CHAT_TEXT_EXTENSIONS: readonly string[] = [
 ];
 export const CHAT_FILE_EXTENSIONS: readonly string[] = [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ...CHAT_TEXT_EXTENSIONS];
 /** 올릴 수 있는 파일을 한 줄로 알릴 때 쓰는 글(확장자를 다 늘어놓지 않는다). */
-export const CHAT_FILE_HINT = "PDF·오피스 문서, 글 파일(txt·md·csv·json·코드 등)";
 
 /** 실행 중인 답 하나가 지금 하는 일. 정리 중(compacting)은 도구가 그렇게 알린 때만이다. */
 export type ChatRunPhase = "thinking" | "working" | "compacting";

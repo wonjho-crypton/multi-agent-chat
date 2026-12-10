@@ -24,6 +24,7 @@ import {
 } from "@/lib/chat/clientState";
 import { ModelPopover, SOFT_ACCENT_BORDER } from "./TargetPicker";
 import { ICON_BUTTON, TargetLogo, pickDetail, useTargetNames } from "./agentVisual";
+import { t } from "@/lib/chat/i18n";
 
 const STORAGE_KEY = "mmc:meetingSetup";
 
@@ -73,7 +74,7 @@ const LABEL_CLASS = "text-[11px] font-semibold";
 // 글자 크기: 좁은 화면은 16px(iOS 가 입력칸을 확대하지 않는 최소), sm 부터 12px.
 const FIELD_CLASS =
   "min-h-11 w-full min-w-0 rounded-md border border-[color:var(--chat-border)] bg-transparent px-2 text-[16px] transition-colors duration-150 placeholder:text-[var(--chat-text-muted)] hover:border-[color:var(--chat-text-muted)] focus-visible:border-[color:var(--chat-accent)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8 sm:text-xs";
-// "단계를 글로 적기" 칸. FIELD_CLASS 와 같은 모양에 두 줄 높이(높이 클래스가 겹치지 않게 따로 적는다).
+// t("setup.stepText") 칸. FIELD_CLASS 와 같은 모양에 두 줄 높이(높이 클래스가 겹치지 않게 따로 적는다).
 const STEP_TEXT_CLASS =
   "min-h-16 w-full min-w-0 resize-none rounded-md border border-[color:var(--chat-border)] bg-transparent px-2 py-2 text-[16px] leading-6 transition-colors duration-150 placeholder:text-[var(--chat-text-muted)] hover:border-[color:var(--chat-text-muted)] focus-visible:border-[color:var(--chat-accent)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--chat-focus)] sm:min-h-12 sm:text-xs sm:leading-5";
 const PILL_CLASS =
@@ -81,7 +82,7 @@ const PILL_CLASS =
 const STEP_CLASS =
   "inline-flex min-h-11 min-w-11 items-center justify-center transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:min-h-8 sm:min-w-8";
 
-/** − 값 + 로 고르는 작은 숫자 칸. 바퀴를 정해 둔 옛 회의의 "더 돌릴 바퀴"와 자동 회의 준비의 "최대 바퀴"가 쓴다. */
+/** − 값 + 로 고르는 작은 숫자 칸. 바퀴를 정해 둔 옛 회의의 "더 돌릴 바퀴"와 자동 회의 준비의 t("setup.maxRounds")가 쓴다. */
 export function RoundStepper({
   value,
   min,
@@ -99,11 +100,11 @@ export function RoundStepper({
 }) {
   return (
     <div role="group" aria-label={label} className="inline-flex shrink-0 items-center overflow-hidden rounded-md border" style={{ borderColor: "var(--chat-border)", color: "var(--chat-text-secondary)" }}>
-      <button type="button" onClick={() => onChange(Math.max(min, value - 1))} disabled={disabled || value <= min} className={STEP_CLASS} aria-label={`${label} 줄이기`}>
+      <button type="button" onClick={() => onChange(Math.max(min, value - 1))} disabled={disabled || value <= min} className={STEP_CLASS} aria-label={t("stepper.decrease", { label })}>
         <Minus size={12} aria-hidden="true" />
       </button>
       <output aria-live="polite" className="min-w-8 px-1 text-center text-xs font-semibold tabular-nums" style={{ color: "var(--chat-text)" }}>{value}</output>
-      <button type="button" onClick={() => onChange(Math.min(max, value + 1))} disabled={disabled || value >= max} className={STEP_CLASS} aria-label={`${label} 늘리기`}>
+      <button type="button" onClick={() => onChange(Math.min(max, value + 1))} disabled={disabled || value >= max} className={STEP_CLASS} aria-label={t("stepper.increase", { label })}>
         <Plus size={12} aria-hidden="true" />
       </button>
     </div>
@@ -128,7 +129,7 @@ export function TargetRadios({
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-1 px-1 pt-1">
-      <div role="radiogroup" aria-label="대상" className="flex min-w-0 flex-wrap gap-1">
+      <div role="radiogroup" aria-label={t("setup.target")} className="flex min-w-0 flex-wrap gap-1">
         {targets.map((target) => {
           const on = target.id === value;
           const targetName = target.label;
@@ -141,7 +142,7 @@ export function TargetRadios({
               aria-label={targetName}
               disabled={!target.available}
               onClick={() => onPick(target.id)}
-              title={target.available ? targetName : `${targetName}: ${target.reason ?? "쓸 수 없음"}`}
+              title={target.available ? targetName : `${targetName}: ${target.reason ?? t("target.unavailable")}`}
               className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-7 sm:min-w-7"
               style={{ borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)", background: on ? "var(--chat-accent-soft)" : "transparent" }}
             >
@@ -200,7 +201,7 @@ function SeatModelPicker({
   const name = known?.label ?? naming.label(value.target);
   const info: ChatTargetInfo = known ?? { id: value.target, label: name, available: false };
   const pref = sanitizePreference(info, value);
-  const reason = info.available ? null : info.reason ?? "쓸 수 없음";
+  const reason = info.available ? null : info.reason ?? t("target.unavailable");
   const meta = reason ? null : pickDetail(info, pref);
   const detail = reason ?? meta?.text ?? "";
 
@@ -222,8 +223,8 @@ function SeatModelPicker({
         }}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={`${label}: ${name}${detail ? ` (${detail})` : ""} · 모델 고르기`}
-        title={reason ?? `모델·추론 강도 · ${detail}`}
+        aria-label={`${label}: ${name}${detail ? ` (${detail})` : ""} · ${t("setup.chooseModel")}`}
+        title={reason ?? `${t("picker.choose")} · ${detail}`}
         className={`inline-flex min-h-11 min-w-0 items-center gap-1 rounded-md border px-2 text-left text-[11px] font-medium transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8 ${className}`}
         style={{ borderColor: open ? SOFT_ACCENT_BORDER : "var(--chat-border)", color: "var(--chat-text)" }}
       >
@@ -274,10 +275,10 @@ function loadSetup(
 
 /** 방식 고르기의 칸. "자동 회의"는 회의(mode: "meeting")에 간사 모델과 자동 진행을 더한 것이다. */
 type ModeChoice = "meeting" | "auto" | "pipeline";
-const MODE_OPTIONS: readonly { choice: ModeChoice; label: string }[] = [
-  { choice: "meeting", label: "회의" },
-  { choice: "auto", label: "자동 회의" },
-  { choice: "pipeline", label: "단계 진행" },
+const MODE_OPTIONS: readonly { choice: ModeChoice; readonly label: string }[] = [
+  { choice: "meeting", get label() { return t("mode.meeting"); } },
+  { choice: "auto", get label() { return t("mode.auto"); } },
+  { choice: "pipeline", get label() { return t("mode.pipeline"); } },
 ];
 
 // 단계 줄. 폭은 화면이 아니라 이 목록의 실제 폭으로 본다(768px 화면도 옆 목록이 열려 있으면 좁다):
@@ -314,7 +315,7 @@ export function MeetingSetup({
   onOpenModels?: (id: ChatTargetId) => void;
   starting: boolean;
   errorText: string | null;
-  /** draftText: "단계를 글로 적기"에서 첫 이름 앞에 적힌 글. 방에 들어가면 입력창에 채워 둔다(보내지는 않는다). */
+  /** draftText: t("setup.stepText")에서 첫 이름 앞에 적힌 글. 방에 들어가면 입력창에 채워 둔다(보내지는 않는다). */
   onStart: (request: MeetingStartRequest, draftText?: string) => void;
   /** 주소(?mode=pipeline)가 정한 방식. 없으면 마지막으로 고른 방식. */
   initialMode?: MeetingMode;
@@ -324,7 +325,7 @@ export function MeetingSetup({
   const [setup, setSetupState] = useState<SetupState>(initial.setup);
   const [kept, setKept] = useState(initial.kept);
   const [touched, setTouched] = useState(false);
-  // "단계를 글로 적기"에서 첫 이름 앞에 적힌 글(과제로 볼 수 있는 부분). 방을 열 때 입력창 초안으로 넘긴다.
+  // t("setup.stepText")에서 첫 이름 앞에 적힌 글(과제로 볼 수 있는 부분). 방을 열 때 입력창 초안으로 넘긴다.
   const [lead, setLead] = useState("");
   const [stepText, setStepText] = useState("");
   const [parseNote, setParseNote] = useState<{ tone: keyof typeof NOTE_COLOR; text: string } | null>(null);
@@ -412,15 +413,15 @@ export function MeetingSetup({
   const splitSteps = () => {
     const result = pipelineStepsFromText(stepText, targets, prefs);
     if (result.steps.length === 0) {
-      setParseNote({ tone: "error", text: "모델 이름을 찾지 못했습니다. 예: 클로드는 조사, 코덱스는 작성" });
+      setParseNote({ tone: "error", text: t("setup.parse.none") });
       return;
     }
     setSteps(() => result.steps.map(withKey));
     setRoleCheck(false);
     // 단계 줄을 통째로 바꿨으니 앞머리 글도 이번 글의 것으로 바꾼다.
     setLead(result.lead.trim().slice(0, CHAT_LIMITS.maxTextChars));
-    if (result.found > result.steps.length) setParseNote({ tone: "info", text: `${result.found}단계를 찾았습니다. 앞 ${result.steps.length}단계만 넣었습니다.` });
-    else if (result.steps.length < MEETING_LIMITS.minSeats) setParseNote({ tone: "error", text: `한 단계만 찾았습니다. 단계는 ${MEETING_LIMITS.minSeats}개부터입니다.` });
+    if (result.found > result.steps.length) setParseNote({ tone: "info", text: t("setup.parse.tooMany", { found: result.found, used: result.steps.length }) });
+    else if (result.steps.length < MEETING_LIMITS.minSeats) setParseNote({ tone: "error", text: t("setup.parse.one", { min: MEETING_LIMITS.minSeats }) });
     else setParseNote(null);
   };
 
@@ -462,10 +463,10 @@ export function MeetingSetup({
   };
 
   return (
-    <section className="mx-auto flex w-full min-w-0 max-w-[720px] flex-col gap-4" aria-label={pipeline ? "단계 진행 준비" : autoOn ? "자동 회의 준비" : "회의 준비"} style={{ color: "var(--chat-text)" }}>
+    <section className="mx-auto flex w-full min-w-0 max-w-[720px] flex-col gap-4" aria-label={pipeline ? t("setup.title.pipeline") : autoOn ? t("setup.title.auto") : t("setup.title")} style={{ color: "var(--chat-text)" }}>
       <div className="flex min-w-0 flex-col gap-2">
-        <h2 className={LABEL_CLASS} style={{ color: "var(--chat-text-secondary)" }}>방식</h2>
-        <div role="radiogroup" aria-label="방식" className="flex min-w-0 flex-wrap items-center gap-1">
+        <h2 className={LABEL_CLASS} style={{ color: "var(--chat-text-secondary)" }}>{t("setup.mode")}</h2>
+        <div role="radiogroup" aria-label={t("setup.mode")} className="flex min-w-0 flex-wrap items-center gap-1">
           {MODE_OPTIONS.map((option) => {
             const on = choice === option.choice;
             return (
@@ -493,7 +494,7 @@ export function MeetingSetup({
       {pipeline && (
         <>
           <div className="flex min-w-0 flex-col gap-2">
-            <label htmlFor="chat-pipeline-text" className={LABEL_CLASS} style={{ color: "var(--chat-text-secondary)" }}>단계를 글로 적기</label>
+            <label htmlFor="chat-pipeline-text" className={LABEL_CLASS} style={{ color: "var(--chat-text-secondary)" }}>{t("setup.stepText")}</label>
             <textarea
               id="chat-pipeline-text"
               value={stepText}
@@ -506,7 +507,7 @@ export function MeetingSetup({
                   splitSteps();
                 }
               }}
-              placeholder="클로드는 기획, 코덱스는 대본 작성, Agy는 검토"
+              placeholder={t("setup.stepTextExample")}
               aria-describedby={parseNote ? "chat-pipeline-note" : undefined}
               className={STEP_TEXT_CLASS}
               style={{ color: "var(--chat-text)", caretColor: "var(--chat-accent)" }}
@@ -520,7 +521,7 @@ export function MeetingSetup({
                 style={{ borderColor: "var(--chat-border)", color: "var(--chat-accent)" }}
               >
                 <ListOrdered size={12} aria-hidden="true" />
-                단계로 나누기
+                {t("setup.split")}
               </button>
               {parseNote && (
                 <p
@@ -538,13 +539,13 @@ export function MeetingSetup({
           <div className="flex min-w-0 flex-col gap-2">
             <h2 className={`${LABEL_CLASS} flex items-center gap-1`} style={{ color: "var(--chat-text-secondary)" }}>
               <ListOrdered size={12} aria-hidden="true" />
-              단계
+              {t("seats.steps")}
               <span className="font-normal tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{steps.length}/{MEETING_LIMITS.maxSeats}</span>
             </h2>
             <div className="@container min-w-0">
               <ul className="flex min-w-0 flex-col gap-1">
                 {steps.map((step, index) => {
-                  const order = `${index + 1}단계`;
+                  const order = t("run.step", { step: index + 1 });
                   const roleMissing = roleCheck && !step.role?.trim();
                   const errorId = `chat-step-role-error-${step.key}`;
                   return (
@@ -574,8 +575,8 @@ export function MeetingSetup({
                             value={step.name ?? ""}
                             onChange={(event) => patchStep(step.key, { name: event.target.value })}
                             maxLength={MEETING_LIMITS.maxNameChars}
-                            placeholder="이름"
-                            aria-label={`${order} 이름`}
+                            placeholder={t("setup.name")}
+                            aria-label={t("setup.nameOf", { order })}
                             className={FIELD_CLASS}
                             style={{ color: "var(--chat-text)" }}
                           />
@@ -587,8 +588,8 @@ export function MeetingSetup({
                             value={step.role ?? ""}
                             onChange={(event) => patchStep(step.key, { role: event.target.value })}
                             maxLength={MEETING_LIMITS.maxRoleChars}
-                            placeholder="맡을 일"
-                            aria-label={`${order} 맡을 일`}
+                            placeholder={t("setup.work")}
+                            aria-label={t("setup.workOf", { order })}
                             aria-required="true"
                             aria-invalid={roleMissing || undefined}
                             aria-describedby={roleMissing ? errorId : undefined}
@@ -597,7 +598,7 @@ export function MeetingSetup({
                           />
                           {roleMissing && (
                             <p id={errorId} className="col-start-2 text-[11px] leading-4 @[38rem]:col-start-4 @[38rem]:row-start-2" style={{ color: NOTE_COLOR.error }}>
-                              맡을 일을 적어 주세요
+                              {t("setup.workMissing")}
                             </p>
                           )}
                         </div>
@@ -607,8 +608,8 @@ export function MeetingSetup({
                           disabled={index === 0}
                           className={`${ICON_BUTTON} col-start-3 row-start-1 ${STEP_CELL_RESET}`}
                           style={{ color: "var(--chat-text-muted)" }}
-                          aria-label={`${order} 위로`}
-                          title="위로"
+                          aria-label={t("seat.moveUpOf", { name: order })}
+                          title={t("seat.moveUp")}
                         >
                           <ArrowUp size={12} aria-hidden="true" />
                         </button>
@@ -618,8 +619,8 @@ export function MeetingSetup({
                           disabled={index === steps.length - 1}
                           className={`${ICON_BUTTON} col-start-4 row-start-1 ${STEP_CELL_RESET}`}
                           style={{ color: "var(--chat-text-muted)" }}
-                          aria-label={`${order} 아래로`}
-                          title="아래로"
+                          aria-label={t("seat.moveDownOf", { name: order })}
+                          title={t("seat.moveDown")}
                         >
                           <ArrowDown size={12} aria-hidden="true" />
                         </button>
@@ -629,8 +630,8 @@ export function MeetingSetup({
                           disabled={steps.length <= MEETING_LIMITS.minSeats}
                           className={`${ICON_BUTTON} col-start-5 row-start-1 ${STEP_CELL_RESET}`}
                           style={{ color: "var(--chat-text-muted)" }}
-                          aria-label={`${order} 빼기`}
-                          title="빼기"
+                          aria-label={t("setup.removeOf", { name: order })}
+                          title={t("setup.remove")}
                         >
                           <X size={12} aria-hidden="true" />
                         </button>
@@ -640,10 +641,10 @@ export function MeetingSetup({
                 })}
               </ul>
             </div>
-            <div role="group" aria-label="단계 추가" className="flex min-w-0 flex-wrap items-center gap-1">
+            <div role="group" aria-label={t("setup.addStep")} className="flex min-w-0 flex-wrap items-center gap-1">
               <span className="inline-flex items-center gap-1 pr-1 text-[11px] font-semibold" style={{ color: "var(--chat-text-secondary)" }}>
                 <Plus size={12} aria-hidden="true" />
-                단계
+                {t("seats.steps")}
               </span>
               {targets.map((target) => {
                 const targetName = target.label;
@@ -653,8 +654,8 @@ export function MeetingSetup({
                     type="button"
                     onClick={() => addStep(target)}
                     disabled={!target.available || stepsFull}
-                    aria-label={`${targetName} 단계 추가`}
-                    title={!target.available ? `${targetName}: ${target.reason ?? "쓸 수 없음"}` : stepsFull ? `단계는 ${MEETING_LIMITS.maxSeats}개까지` : `${targetName} 추가`}
+                    aria-label={t("setup.addStepOf", { name: targetName })}
+                    title={!target.available ? `${targetName}: ${target.reason ?? t("target.unavailable")}` : stepsFull ? t("setup.stepsMax", { max: MEETING_LIMITS.maxSeats }) : t("setup.addOf", { name: targetName })}
                     className={PILL_CLASS}
                     style={{ borderColor: "var(--chat-border)", color: "var(--chat-text-secondary)" }}
                   >
@@ -666,7 +667,7 @@ export function MeetingSetup({
             </div>
             {unavailable.length > 0 && (
               <p className="break-words text-[10px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>
-                {unavailable.map((target) => `${target.label}: ${target.reason ?? "쓸 수 없음"}`).join(" · ")}
+                {unavailable.map((target) => `${target.label}: ${target.reason ?? t("target.unavailable")}`).join(" · ")}
               </p>
             )}
           </div>
@@ -674,50 +675,50 @@ export function MeetingSetup({
       )}
 
       {autoOn && (
-        <div className="flex min-w-0 flex-col gap-2" role="group" aria-label="자동 진행">
+        <div className="flex min-w-0 flex-col gap-2" role="group" aria-label={t("setup.auto")}>
           {/* 최대 바퀴는 제목 줄 오른쪽에 둔다 — 숫자 칸 하나를 위한 줄을 만들지 않는다(375px 에서도 한 줄). */}
           <div className="flex min-w-0 items-center gap-2">
             <h2 className={`${LABEL_CLASS} flex min-w-0 flex-1 items-center gap-1`} style={{ color: "var(--chat-text-secondary)" }}>
               <Bot size={12} aria-hidden="true" />
-              자동 진행
+              {t("setup.auto")}
             </h2>
-            <span className={`${LABEL_CLASS} shrink-0`} style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">최대 바퀴</span>
-            <RoundStepper value={maxRounds} min={1} max={MEETING_LIMITS.autoMaxRounds} onChange={setMaxRounds} label="최대 바퀴" />
+            <span className={`${LABEL_CLASS} shrink-0`} style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">{t("setup.maxRounds")}</span>
+            <RoundStepper value={maxRounds} min={1} max={MEETING_LIMITS.autoMaxRounds} onChange={setMaxRounds} label={t("setup.maxRounds")} />
           </div>
           <input
             ref={goalRef}
             value={goal}
             onChange={(event) => setGoal(event.target.value)}
             maxLength={MEETING_LIMITS.maxGoalChars}
-            placeholder="목표 — 예: 출시 여부와 시기를 정한다"
-            aria-label="목표"
+            placeholder={t("setup.goalExample")}
+            aria-label={t("meeting.goal")}
             aria-required="true"
             aria-invalid={goalMissing || undefined}
             aria-describedby={goalMissing ? "mmc-auto-goal-error" : undefined}
             className={FIELD_CLASS}
             style={{ color: "var(--chat-text)", ...(goalMissing ? { borderColor: NOTE_COLOR.error } : {}) }}
           />
-          {goalMissing && <p id="mmc-auto-goal-error" className="text-[11px] leading-4" style={{ color: NOTE_COLOR.error }}>목표를 적어 주세요</p>}
+          {goalMissing && <p id="mmc-auto-goal-error" className="text-[11px] leading-4" style={{ color: NOTE_COLOR.error }}>{t("setup.goalMissing")}</p>}
           <textarea
             value={rules}
             rows={2}
             onChange={(event) => setRules(event.target.value)}
             maxLength={MEETING_LIMITS.maxRulesChars}
-            placeholder="규칙(선택) — 예: 숫자로 말한다. 반대 의견을 하나 이상 낸다"
-            aria-label="규칙"
+            placeholder={t("setup.rulesExample")}
+            aria-label={t("setup.rules")}
             className={STEP_TEXT_CLASS}
             style={{ color: "var(--chat-text)", caretColor: "var(--chat-accent)" }}
           />
           {/* relative: 간사 모델 목록이 이 줄 폭 안에 놓인다. */}
           <div className="relative flex min-w-0 items-center gap-2">
-            <span className={`${LABEL_CLASS} shrink-0`} style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">간사</span>
+            <span className={`${LABEL_CLASS} shrink-0`} style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">{t("meeting.facilitator")}</span>
             <SeatModelPicker
               targets={targets}
               value={facilitator}
               onChange={setFacilitator}
               prefs={prefs}
               onOpenModels={onOpenModels}
-              label="간사"
+              label={t("meeting.facilitator")}
               className="flex-1 sm:max-w-48 sm:flex-none sm:basis-48"
             />
           </div>
@@ -728,13 +729,13 @@ export function MeetingSetup({
       <div className="flex min-w-0 flex-col gap-2">
         <h2 className={`${LABEL_CLASS} flex items-center gap-1`} style={{ color: "var(--chat-text-secondary)" }}>
           <Users size={12} aria-hidden="true" />
-          참석자
+          {t("seats.participants")}
           <span className="font-normal tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{seats.length}/{MEETING_LIMITS.maxSeats}</span>
         </h2>
         {/* 좁은 화면에서는 한 자리가 두 줄이라, 자리 사이를 줄 사이보다 넓게 띄워 묶음이 보이게 한다. */}
         <ul className="flex min-w-0 flex-col gap-3 sm:gap-2">
           {seats.map((seat, index) => {
-            const order = `${index + 1}번 참석자`;
+            const order = t("setup.participantNo", { n: index + 1 });
             return (
               <li
                 key={seat.key}
@@ -753,8 +754,8 @@ export function MeetingSetup({
                   value={seat.name ?? ""}
                   onChange={(event) => patchSeat(seat.key, { name: event.target.value })}
                   maxLength={MEETING_LIMITS.maxNameChars}
-                  placeholder="이름"
-                  aria-label={`${order} 이름`}
+                  placeholder={t("setup.name")}
+                  aria-label={t("setup.nameOf", { order })}
                   className={`${FIELD_CLASS} col-start-1 row-start-2 sm:col-start-auto sm:row-start-auto`}
                   style={{ color: "var(--chat-text)" }}
                 />
@@ -762,8 +763,8 @@ export function MeetingSetup({
                   value={seat.role ?? ""}
                   onChange={(event) => patchSeat(seat.key, { role: event.target.value })}
                   maxLength={MEETING_LIMITS.maxRoleChars}
-                  placeholder="역할·관점"
-                  aria-label={`${order} 역할·관점`}
+                  placeholder={t("setup.role")}
+                  aria-label={t("setup.roleOf", { order })}
                   className={`${FIELD_CLASS} col-span-2 col-start-2 row-start-2 sm:col-span-1 sm:col-start-auto sm:row-start-auto`}
                   style={{ color: "var(--chat-text)" }}
                 />
@@ -773,8 +774,8 @@ export function MeetingSetup({
                   disabled={seats.length <= MEETING_LIMITS.minSeats}
                   className={`${ICON_BUTTON} col-start-3 row-start-1 sm:col-start-auto sm:row-start-auto`}
                   style={{ color: "var(--chat-text-muted)" }}
-                  aria-label={`${order} 빼기`}
-                  title="빼기"
+                  aria-label={t("setup.removeOf", { name: order })}
+                  title={t("setup.remove")}
                 >
                   <X size={12} aria-hidden="true" />
                 </button>
@@ -782,10 +783,10 @@ export function MeetingSetup({
             );
           })}
         </ul>
-        <div role="group" aria-label="참석자 추가" className="flex min-w-0 flex-wrap items-center gap-1">
+        <div role="group" aria-label={t("setup.addParticipant")} className="flex min-w-0 flex-wrap items-center gap-1">
           <span className="inline-flex items-center gap-1 pr-1 text-[11px] font-semibold" style={{ color: "var(--chat-text-secondary)" }}>
             <Plus size={12} aria-hidden="true" />
-            참석자
+            {t("seats.participants")}
           </span>
           {targets.map((target) => {
             const targetName = target.label;
@@ -795,8 +796,8 @@ export function MeetingSetup({
                 type="button"
                 onClick={() => addSeat(target)}
                 disabled={!target.available || full}
-                aria-label={`${targetName} 참석자 추가`}
-                title={!target.available ? `${targetName}: ${target.reason ?? "쓸 수 없음"}` : full ? `참석자는 ${MEETING_LIMITS.maxSeats}명까지` : `${targetName} 추가`}
+                aria-label={t("setup.addParticipantOf", { name: targetName })}
+                title={!target.available ? `${targetName}: ${target.reason ?? t("target.unavailable")}` : full ? t("setup.participantsMax", { max: MEETING_LIMITS.maxSeats }) : t("setup.addOf", { name: targetName })}
                 className={PILL_CLASS}
                 style={{ borderColor: "var(--chat-border)", color: "var(--chat-text-secondary)" }}
               >
@@ -808,7 +809,7 @@ export function MeetingSetup({
         </div>
         {unavailable.length > 0 && (
           <p className="break-words text-[10px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>
-            {unavailable.map((target) => `${target.label}: ${target.reason ?? "쓸 수 없음"}`).join(" · ")}
+            {unavailable.map((target) => `${target.label}: ${target.reason ?? t("target.unavailable")}`).join(" · ")}
           </p>
         )}
       </div>
@@ -825,7 +826,7 @@ export function MeetingSetup({
           style={{ background: "var(--chat-accent)", color: "var(--chat-bg)" }}
         >
           {starting ? <Loader2 size={14} aria-hidden="true" className="motion-safe:animate-spin" /> : pipeline ? <Workflow size={14} aria-hidden="true" /> : autoOn ? <Bot size={14} aria-hidden="true" /> : <Users size={14} aria-hidden="true" />}
-          {starting ? "여는 중" : "회의실 열기"}
+          {starting ? t("setup.opening") : t("setup.open")}
         </button>
       </div>
     </section>

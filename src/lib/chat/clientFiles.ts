@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 /**
  * 브라우저에서만 쓰는 첨부 도우미: 붙여넣은 그림 고르기, 큰 사진 줄이기.
  */
@@ -44,7 +45,7 @@ function loadImage(file: File) {
     };
     image.onerror = () => {
       URL.revokeObjectURL(source);
-      reject(new Error("이미지를 읽을 수 없습니다."));
+      reject(new Error(t("image.error.read")));
     };
     image.src = source;
   });
@@ -57,11 +58,11 @@ function canvasBlob(canvas: HTMLCanvasElement, quality: number) {
 export async function compressChatImageIfNeeded(file: File) {
   if (!file.type.startsWith("image/")) return { file, compressed: false };
   if (file.size <= CHAT_IMAGE_TARGET_BYTES) return { file, compressed: false };
-  if (file.size > MAX_SOURCE_IMAGE_BYTES) throw new Error("40MB를 넘는 이미지는 원본 크기를 줄인 뒤 첨부해 주세요.");
+  if (file.size > MAX_SOURCE_IMAGE_BYTES) throw new Error(t("image.error.sourceTooLarge"));
 
   const image = await loadImage(file);
   const maxSide = Math.max(image.naturalWidth, image.naturalHeight);
-  if (!maxSide) throw new Error("이미지 크기를 확인할 수 없습니다.");
+  if (!maxSide) throw new Error(t("image.error.size"));
 
   // 목표 크기에 닿지 못했을 때 쓰는, 한도 안에 드는 가장 좋은 결과.
   let fallback: Blob | null = null;
@@ -73,7 +74,7 @@ export async function compressChatImageIfNeeded(file: File) {
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d");
-    if (!context) throw new Error("이미지 압축을 시작할 수 없습니다.");
+    if (!context) throw new Error(t("image.error.compress"));
     // JPEG 에는 투명이 없다. 밝은 바탕을 깔아 투명한 화면 사진이 읽히게 한다.
     context.fillStyle = "rgb(250 250 249)";
     context.fillRect(0, 0, width, height);
@@ -86,5 +87,5 @@ export async function compressChatImageIfNeeded(file: File) {
     }
   }
   if (fallback) return { file: asJpeg(fallback, file), compressed: true };
-  throw new Error("압축 후에도 8MB 이하로 만들 수 없습니다. 더 작은 원본을 선택해 주세요.");
+  throw new Error(t("image.error.stillTooLarge"));
 }
