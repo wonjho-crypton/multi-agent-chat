@@ -28,6 +28,7 @@ export async function getAppStatus(): Promise<ChatAppStatus> {
           title: titles.get(run.conversationId) ?? "",
           target: run.target,
           label: run.meta?.seatName ?? run.targetLabel ?? (isToolId(run.target) ? CHAT_TOOL_LABEL[run.target] : run.target),
+          ...(run.targetLabel ? { targetLabel: run.targetLabel } : {}),
           phase: runPhase({ text: run.text, phase: run.runtime.phase }),
           startedAt: run.startedAt,
         };

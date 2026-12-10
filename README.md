@@ -38,6 +38,8 @@ MMC_OPENAI_BASE_URL=http://localhost:11434/v1 MMC_OPENAI_MODEL=<모델 이름> n
 
 왼쪽 위 그림은 이 앱의 마스코트입니다. 앱 전체에서 실행 중인 답을 보고 쉼·생각 중·작업 중·대화 정리 중·일이 많음(동시에 도는 답 셋 이상)·일이 너무 많음(다섯 이상)을 보여 주며, 누르면 실행 중인 답의 목록이 열립니다. "대화 정리 중"은 Claude Code 가 긴 대화를 줄이는 중이라고 알릴 때만 나옵니다. `public/mascot/` 의 그림(`rest`·`thinking`·`working`·`compress`·`busy`·`tired`·`done`.png)을 바꿔 넣으면 다른 그림을 쓸 수 있습니다.
 
+도구 이름 옆의 그림은 그 도구를 가리키는 로고입니다(Claude Code, Codex, Antigravity). 이 앱의 상표가 아니며 상표는 각 소유자의 것입니다. 출처는 [public/brands/SOURCES.md](public/brands/SOURCES.md)에 있습니다. 모델 서비스는 로고 대신 이름의 첫 글자와 이름에서 정해지는 색으로 만든 배지로 보입니다.
+
 ### 일반 채팅
 
 - 입력칸 위에서 답할 도구를 하나 또는 여럿 고르고 글을 보냅니다. 답은 도구별 칸에 나란히 나옵니다.

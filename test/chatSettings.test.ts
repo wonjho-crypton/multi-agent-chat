@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AddressInfo } from "node:net";
-import { MODEL_SEARCH_OVER, SERVICE_LIMITS, SERVICE_PRESET_GROUPS, SERVICE_PRESETS, matchesModelQuery, serviceColorSlot, targetLabel, type ChatMeeting, type ChatSnapshot, type ChatTargetInfo, type MeetingState } from "../src/lib/chat/types.ts";
+import { MODEL_SEARCH_OVER, SERVICE_LIMITS, SERVICE_PRESET_GROUPS, SERVICE_PRESETS, matchesModelQuery, serviceBadgeHue, serviceBadgeLetter, serviceColorSlot, SERVICE_BADGE_HUES, targetLabel, type ChatMeeting, type ChatSnapshot, type ChatTargetInfo, type MeetingState } from "../src/lib/chat/types.ts";
 import { applySettingsPatch, applyToolSettings, emptySettings, hiddenModelTest, parseSettingsFile, picksModels, resolveServices, serviceConfig, SettingsError, type Settings } from "../src/lib/chat/settings.ts";
 import { NO_MODEL_LIST_NOTE, normalizeBaseUrl } from "../src/lib/chat/openaiCompat.ts";
 import { estimateServiceCostUsd, withServiceCost } from "../src/lib/chat/pricing.ts";
@@ -54,11 +54,26 @@ describe("설정 — 입력 검증(순수 함수)", () => {
     let many = emptySettings();
     for (let i = 0; i < 20; i += 1) many = add(`s${i}`, "http://a.test/v1", many);
     rejects({ addService: { name: "하나 더", baseUrl: "http://a.test/v1" } }, /20개까지/, many);
-    // 여섯 개까지는 배지 색 자리가 서로 다르다. id 만으로 색이 정해진다.
+    // 여섯 개까지는 id 앞 숫자가 서로 다르다(예전의 배지 색 자리 — 지금 배지 색은 이름에서 정한다).
     assert.equal(new Set(many.services.slice(0, 6).map((s) => serviceColorSlot(s.id))).size, 6);
     assert.equal(serviceColorSlot("local"), 0);
     // 환경변수의 Local 이 첫 색 자리를 쓰고 있으면 새 서비스는 다른 자리부터 받는다.
     assert.notEqual(serviceColorSlot(applySettingsPatch(emptySettings(), { addService: { name: "x", baseUrl: "http://a.test/v1" } }, { MMC_OPENAI_BASE_URL: "http://env.test/v1" }).services[0].id), 0);
+  });
+
+  it("서비스 배지: 글자와 색은 이름에서 정해지고, 같은 이름이면 늘 같다", () => {
+    assert.equal(serviceBadgeLetter("  ollama "), "O");
+    assert.equal(serviceBadgeLetter("로컬 서버"), "로");
+    assert.equal(serviceBadgeLetter(""), "?");
+    // 대소문자·앞뒤 공백이 달라도 같은 색. 서비스를 지웠다 다시 넣어 id 가 달라져도 이름이 같으면 같다.
+    assert.equal(serviceBadgeHue("OpenRouter"), serviceBadgeHue("  openrouter "));
+    for (const name of ["Ollama", "LM Studio", "OpenRouter", "로컬 서버", "A", ""]) {
+      const hue = serviceBadgeHue(name);
+      assert.equal(hue, serviceBadgeHue(name));
+      assert.ok(Number.isInteger(hue) && hue >= 0 && hue < 360 && hue % (360 / SERVICE_BADGE_HUES) === 0, `${name}: ${hue}`);
+    }
+    // 이름이 다르면 대개 색이 다르다(가짓수 안에서). 흔한 이름 넷은 서로 다른 색이다.
+    assert.equal(new Set(["Ollama", "LM Studio", "OpenRouter", "OpenAI"].map(serviceBadgeHue)).size, 4);
   });
 
   it("서버 주소는 http/https 만 받는다", () => {

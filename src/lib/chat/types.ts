@@ -48,13 +48,48 @@ export function targetLabel(id: string, names?: Readonly<Record<string, string |
   return names?.[id] || (id === LOCAL_SERVICE_ID ? "Local" : "서비스");
 }
 
-/** 서비스 배지 색의 가짓수. `svc:` 뒤 첫 글자(숫자)가 색 자리다 — id 만으로 색이 정해져 서비스를 지운 뒤에도 옛 답의 색이 같다. */
+/**
+ * 새 서비스 id 의 `svc:` 뒤 첫 글자(숫자)를 고르게 나누는 가짓수. 예전에는 이 숫자가 배지 색 자리였다.
+ * 지금 배지 색은 서비스 이름에서 정한다(serviceBadgeHue) — id 의 모양은 그대로 둔다.
+ */
 export const SERVICE_COLOR_SLOTS = 6;
 
 export function serviceColorSlot(id: string): number {
   if (id === LOCAL_SERVICE_ID) return 0;
   const digit = Number.parseInt(id.slice(4, 5), 36);
   return Number.isFinite(digit) ? digit % SERVICE_COLOR_SLOTS : 0;
+}
+
+/** 서비스 배지 색의 가짓수(색상환을 이만큼으로 나눈다). */
+export const SERVICE_BADGE_HUES = 12;
+
+/** 배지에 쓰는 이름의 모양: 앞뒤 공백을 떼고 대소문자를 가리지 않는다. */
+function badgeKey(name: string): string {
+  return name.normalize("NFC").trim().toLowerCase();
+}
+
+/**
+ * 서비스 이름 → 배지 색의 색상(0~359, 30도 간격). 같은 이름이면 늘 같은 값이다(대소문자·앞뒤 공백 무시).
+ * 서비스를 지웠다가 같은 이름으로 다시 넣어도, 지운 서비스의 옛 답에서도 같은 색이 된다.
+ */
+export function serviceBadgeHue(name: string): number {
+  let hash = 0x811c9dc5;
+  for (const char of badgeKey(name)) {
+    hash ^= char.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  // 마지막에 한 번 더 섞는다 — 그대로 나누면 비슷한 이름이 같은 색으로 몰린다.
+  hash ^= hash >>> 16;
+  hash = Math.imul(hash, 0x85ebca6b) >>> 0;
+  hash ^= hash >>> 13;
+  hash = Math.imul(hash, 0xc2b2ae35) >>> 0;
+  hash = (hash ^ (hash >>> 16)) >>> 0;
+  return (hash % SERVICE_BADGE_HUES) * (360 / SERVICE_BADGE_HUES);
+}
+
+/** 서비스 배지의 글자: 이름의 첫 글자(영문은 대문자). 이름이 비면 "?". */
+export function serviceBadgeLetter(name: string): string {
+  return (Array.from(name.normalize("NFC").trim())[0] ?? "?").toUpperCase();
 }
 
 /** 출발점의 묶음: 내 컴퓨터에서 도는 서버 / 인터넷의 서비스 / 직접 입력. */
@@ -712,6 +747,8 @@ export interface ChatAppStatusRun {
   target: ChatTargetId;
   /** 답하는 쪽의 이름(회의면 자리 이름). */
   label: string;
+  /** target 이 서비스일 때 그 서비스의 이름(보낼 때의 글). 배지는 이 이름으로 그린다. */
+  targetLabel?: string;
   phase: ChatRunPhase;
   startedAt: string;
 }

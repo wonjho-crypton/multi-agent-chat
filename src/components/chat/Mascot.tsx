@@ -108,7 +108,7 @@ export function Mascot({ runs, justFinished, onOpenConversation }: { runs: ChatA
                     }}
                     className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-9"
                   >
-                    <TargetLogo target={run.target} size={18} name={run.label} />
+                    <TargetLogo target={run.target} size={18} name={run.targetLabel} label={run.label} />
                     <span className="min-w-0 flex-1 truncate text-xs font-semibold" style={{ color: "var(--chat-text)" }}>{run.title || "제목 없는 대화"}</span>
                     <span className="max-w-[9ch] shrink-0 truncate text-[11px]" style={{ color: "var(--chat-text-secondary)" }}>{run.label}</span>
                     <span className="shrink-0 text-[11px] font-semibold" style={{ color: "var(--chat-accent)" }}>{RUN_PHASE_LABEL[run.phase]}</span>

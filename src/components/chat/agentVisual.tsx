@@ -1,11 +1,12 @@
 "use client";
 
-import { createContext, useContext, useMemo } from "react";
+import { createContext, useContext, useMemo, type CSSProperties } from "react";
 import {
   CHAT_TOOL_IDS,
   isServiceId,
   isToolId,
-  serviceColorSlot,
+  serviceBadgeHue,
+  serviceBadgeLetter,
   targetLabel,
   type ChatRun,
   type ChatTargetId,
@@ -14,25 +15,28 @@ import {
 } from "@/lib/chat/types";
 
 /**
- * 대상 표시. 로고 그림을 쓰지 않고 둥근 사각 안에 글자 하나를 토큰 색으로 그린다.
- * 도구는 정해진 글자(C / X / A), 서비스는 이름의 첫 글자와 서비스마다 다른 색이다.
+ * 대상 표시. 도구 셋은 그 도구의 로고 그림(public/brands/, 출처는 그 폴더의 SOURCES.md)을 원래 색·비율 그대로 쓴다.
+ * 서비스는 로고 파일이 없어 이름으로 만든 배지를 쓴다: 이름의 첫 글자 + 이름에서 정해지는 색(같은 이름이면 늘 같은 색).
  * 진행 상태는 그 위에 입힌다: 생각 중은 테두리가 돌고, 답하는 중은 테두리가 깜빡이고, 끝나면 모서리 점(완료·오류·중단).
  */
-const TOOL_BADGE: Record<ChatToolId, { letter: string; color: string }> = {
-  claude: { letter: "C", color: "var(--chat-tool-claude)" },
-  codex: { letter: "X", color: "var(--chat-tool-codex)" },
-  agy: { letter: "A", color: "var(--chat-tool-agy)" },
+export interface ToolLogo {
+  src: string;
+  /** 그림 안에서 표시가 차지하는 몫에 맞춘 확대(앱 아이콘 PNG 는 둘레에 그림자 여백이 있다). */
+  scale: number;
+  /** true 면 옅은 바탕판 위에 놓는다(바탕이 투명한 그림 — 어두운 화면과 밝은 화면 모두에서 묻히지 않게). */
+  plate: boolean;
+}
+
+export const TOOL_LOGO: Record<ChatToolId, ToolLogo> = {
+  claude: { src: "/brands/claude.png", scale: 1.25, plate: false },
+  codex: { src: "/brands/chatgpt.png", scale: 1.25, plate: false },
+  agy: { src: "/brands/antigravity.svg", scale: 1, plate: true },
 };
 
-/** 서비스 배지 색. 기존 토큰과 그 혼합만 쓴다. 자리 번호는 서비스 id 에서 나온다(serviceColorSlot). */
-const SERVICE_COLORS: readonly string[] = [
-  "var(--chat-tool-local)",
-  "var(--chat-ok)",
-  "color-mix(in srgb, var(--chat-tool-local) 50%, var(--chat-warn))",
-  "var(--chat-text-secondary)",
-  "color-mix(in srgb, var(--chat-ok) 50%, var(--chat-tool-claude))",
-  "color-mix(in srgb, var(--chat-tool-agy) 50%, var(--chat-tool-codex))",
-];
+/** 서비스 배지의 글자와 색(이름에서 정해진다). 색은 globals.css 의 .chat-svc-badge 가 --svc-hue 로 만든다. */
+export function serviceBadge(name: string): { letter: string; hue: number } {
+  return { letter: serviceBadgeLetter(name), hue: serviceBadgeHue(name) };
+}
 
 /** 칩처럼 좁은 자리에 쓰는 도구의 짧은 이름(전체 이름은 title·aria-label 로). 서비스는 이름을 그대로 쓴다. */
 const TOOL_SHORT_LABEL: Record<ChatToolId, string> = {
@@ -40,13 +44,6 @@ const TOOL_SHORT_LABEL: Record<ChatToolId, string> = {
   codex: "Codex",
   agy: "Agy",
 };
-
-/** 배지의 글자와 색. 서비스는 이름의 첫 글자(영문은 대문자). */
-export function targetBadge(id: ChatTargetId, name: string): { letter: string; color: string } {
-  if (isToolId(id)) return TOOL_BADGE[id];
-  const first = Array.from(name.trim())[0] ?? "?";
-  return { letter: first.toUpperCase(), color: SERVICE_COLORS[serviceColorSlot(id)] ?? SERVICE_COLORS[0] };
-}
 
 /**
  * 서비스 이름과 순서. 이름은 지금 설정의 이름과 기록에 남은 이름(지운 서비스의 옛 답)을 합친 것이고,
@@ -114,21 +111,45 @@ export function runAgentState(run: ChatRun | undefined): AgentState {
   return "interrupted";
 }
 
-/** 글자 배지의 안쪽(둥근 사각 + 글자). 접근성 이름은 바깥에서 붙인다. */
+const LOGO_RING = "0 0 0 1px color-mix(in srgb, var(--chat-text-muted) 32%, transparent)";
+
+/** 표시의 안쪽: 도구는 로고 그림, 서비스는 이름 배지. 접근성 이름은 바깥에서 붙인다. */
 function BadgeFace({ target, name, size }: { target: ChatTargetId; name: string; size: number }) {
-  const badge = targetBadge(target, name);
+  if (isToolId(target)) {
+    const logo = TOOL_LOGO[target];
+    return (
+      <span
+        aria-hidden="true"
+        data-logo={target}
+        className="relative inline-flex shrink-0 select-none items-center justify-center rounded-[22%]"
+        style={{
+          width: size,
+          height: size,
+          // 밝은 바탕의 로고가 밝은 화면에, 투명한 로고가 어두운 화면에 묻히지 않게 가는 테두리와(필요하면) 옅은 바탕판을 둔다.
+          boxShadow: LOGO_RING,
+          ...(logo.plate ? { background: "color-mix(in srgb, var(--chat-text) 8%, var(--chat-surface))" } : {}),
+        }}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element -- 작은 고정 그림이라 최적화 경로를 거치지 않는다 */}
+        <img
+          src={logo.src}
+          alt=""
+          draggable={false}
+          width={size}
+          height={size}
+          className="pointer-events-none block max-w-none object-contain"
+          style={{ width: Math.round(size * logo.scale), height: Math.round(size * logo.scale) }}
+        />
+      </span>
+    );
+  }
+  const badge = serviceBadge(name);
   return (
     <span
       aria-hidden="true"
-      className="inline-flex shrink-0 select-none items-center justify-center rounded-[28%] font-bold leading-none"
-      style={{
-        width: size,
-        height: size,
-        fontSize: Math.max(8, Math.round(size * 0.58)),
-        color: badge.color,
-        background: `color-mix(in srgb, ${badge.color} 16%, var(--chat-surface))`,
-        boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${badge.color} 45%, transparent)`,
-      }}
+      data-badge-hue={badge.hue}
+      className="chat-svc-badge inline-flex shrink-0 select-none items-center justify-center rounded-[28%] font-bold leading-none"
+      style={{ width: size, height: size, fontSize: Math.max(8, Math.round(size * 0.58)), "--svc-hue": badge.hue } as CSSProperties}
     >
       {badge.letter}
     </span>
@@ -173,13 +194,16 @@ export function AgentAvatar({ target, state, size = 28, className = "", name }: 
   );
 }
 
-/** 상태 없이 대상만 가리키는 작은 배지(목록·칩·버튼 안). name 을 주면 그 이름으로, 없으면 알려진 이름으로 그린다. */
-export function TargetLogo({ target, size = 16, className = "", name }: { target: ChatTargetId; size?: number; className?: string; name?: string }) {
+/**
+ * 상태 없이 대상만 가리키는 작은 표시(목록·칩·버튼 안). name 은 서비스의 이름이다 — 주면 그 이름으로, 없으면 알려진 이름으로 그린다.
+ * label 은 접근성 이름만 바꾼다(회의 자리 이름처럼 서비스 이름과 다른 글을 읽어 줄 때).
+ */
+export function TargetLogo({ target, size = 16, className = "", name, label }: { target: ChatTargetId; size?: number; className?: string; name?: string; label?: string }) {
   const naming = useTargetNames();
-  const label = name ?? naming.label(target);
+  const known = name ?? naming.label(target);
   return (
-    <span role="img" aria-label={label} className={`inline-flex shrink-0 ${className}`}>
-      <BadgeFace target={target} name={label} size={size} />
+    <span role="img" aria-label={label ?? known} className={`inline-flex shrink-0 ${className}`}>
+      <BadgeFace target={target} name={known} size={size} />
     </span>
   );
 }
