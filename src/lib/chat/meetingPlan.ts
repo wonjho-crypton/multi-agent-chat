@@ -2,10 +2,12 @@ import {
   targetLabel,
   type ChatCarryInfo,
   type ChatMeeting,
+  type ChatRunMeta,
   type MeetingFacilitator,
   type MeetingMode,
   type MeetingPart,
   type MeetingSeat,
+  type MeetingSpeak,
   type MeetingState,
 } from "./types.ts";
 
@@ -19,6 +21,9 @@ import {
  *  - 간사 없음: 바로 다음 바퀴로.
  * 발언은 매번 새 세션으로 보낸다 — 같은 모델이 두 자리에 앉아도 기억이 섞이지 않게,
  * 필요한 맥락(주제·참석자·지금까지의 발언)을 요청문에 전부 넣는다.
+ *
+ * 발언 방식: 차례마다 "차례로"(위와 같다) 또는 "동시에"(그 차례에 말할 자리가 한꺼번에 답한다 — settleSteps 가 여러 발언을 돌려준다).
+ * 방식은 그 차례의 첫 발언을 시작할 때 굳힌다(roundPlan) — 도중에 바꿔도 지금 차례는 그대로 끝난다.
  */
 
 export const FACILITATOR_SEAT_ID = "f";
@@ -27,6 +32,10 @@ export interface MeetingStep {
   seatId: string;
   part: MeetingPart;
   round: number;
+  /** 동시 차례의 발언(settleSteps 만 붙인다). */
+  parallel?: boolean;
+  /** 동시 차례에서 발언록에 놓이는 순서(0부터). */
+  slot?: number;
 }
 
 /** DB 에 저장하는 회의 상태. 화면에는 publicMeeting 으로 줄여 보낸다. */
@@ -56,6 +65,14 @@ export interface StoredMeeting {
   conclude?: string;
   /** 지금 진행 중인 발언. 끝난 것을 확인하면 지우고 차례를 넘긴다. */
   pending?: { runId: string; step: MeetingStep };
+  /** 다음에 시작하는 차례의 발언 방식. 없으면 차례로(옛 계획도 그렇다). */
+  speak?: MeetingSpeak;
+  /** 지금 바퀴(round)의 방식과 말할 순서. 그 바퀴의 첫 발언을 시작할 때 굳힌다 — 도중에 방식·순서를 바꿔도 이 바퀴는 그대로다. */
+  roundPlan?: { round: number; mode: MeetingSpeak; order: string[] };
+  /** 동시 차례에서 지금 도는 발언들. 끝난 것은 하나씩 passed 로 옮기고 뺀다. */
+  pendings?: { runId: string; step: MeetingStep }[];
+  /** 동시 차례에서 이번에 실패하거나 끊긴 자리. 차례의 답이 모두 끝나면 이것으로 멈춘다(그때 지운다). */
+  failed?: { seatId: string; name: string; text: string; interrupted: boolean }[];
 }
 
 export function seatOf(plan: Pick<StoredMeeting, "seats" | "facilitator">, seatId: string): MeetingSeat | null {
@@ -148,6 +165,68 @@ export function afterStep(input: StoredMeeting, step: MeetingStep): StoredMeetin
   return plan;
 }
 
+/** 이번 바퀴에 말할 자리(켜진 자리)와 말할 순서. */
+export function roundSeats(plan: Pick<StoredMeeting, "seats">): MeetingSeat[] {
+  return plan.seats.filter((s) => !s.off);
+}
+
+/**
+ * 다음에 시작할 발언들. 차례로 도는 바퀴는 하나, 동시에 도는 바퀴는 아직 차례가 지나지 않은 켜진 자리 전부(자리 순서).
+ * 바퀴의 첫 발언을 정할 때 그 바퀴의 방식과 순서를 굳힌다(roundPlan). 동시 차례는 그때 켜진 자리가 함께 답한다 —
+ * 그때 쉬던 자리는 이번 바퀴를 지나간 것으로 적는다(도중에 켜도 다음 차례부터 말한다). 단계 진행은 늘 하나씩이다.
+ */
+export function settleSteps(input: StoredMeeting): { plan: StoredMeeting; steps: MeetingStep[] } {
+  const settled = settle(input);
+  const step = settled.step;
+  let plan = settled.plan;
+  if (!step) return { plan, steps: [] };
+  if (step.part !== "speak" || plan.mode === "pipeline") return { plan, steps: [step] };
+  if (plan.roundPlan?.round !== step.round) {
+    const mode: MeetingSpeak = plan.speak === "parallel" ? "parallel" : "sequential";
+    const passed = passedSeatIds(plan);
+    plan = { ...plan, roundPlan: { round: step.round, mode, order: roundSeats(plan).filter((s) => !passed.includes(s.id)).map((s) => s.id) } };
+    if (mode === "parallel") {
+      for (const s of plan.seats) if (s.off && !passed.includes(s.id)) passed.push(s.id);
+      plan.cursor = { ...plan.cursor };
+      setPassed(plan, step.round, passed);
+    }
+  }
+  const round = plan.roundPlan!;
+  if (round.mode !== "parallel") return { plan, steps: [step] };
+  const passed = passedSeatIds(plan);
+  // 굳힌 순서에 없는 자리는 그 뒤에, 지금 앉은 순서로.
+  const slotOf = (id: string) => {
+    const at = round.order.indexOf(id);
+    return at >= 0 ? at : round.order.length + plan.seats.findIndex((s) => s.id === id);
+  };
+  const steps = roundSeats(plan)
+    .filter((s) => !passed.includes(s.id))
+    .map((s): MeetingStep => ({ seatId: s.id, part: "speak", round: step.round, parallel: true, slot: slotOf(s.id) }))
+    .sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0));
+  return { plan, steps };
+}
+
+/**
+ * 같은 동시 차례의 발언을 자리 순서(slot)로 놓는다. 그 발언들이 차지한 자리끼리만 바꾸고 나머지 순서는 그대로 둔다 —
+ * 발언록은 끝난 순서나 시작한 순서가 아니라 자리 순서로 적힌다.
+ */
+export function orderParallel<T extends { meta?: ChatRunMeta }>(runs: readonly T[]): T[] {
+  const out = [...runs];
+  const groups = new Map<number, number[]>();
+  out.forEach((run, index) => {
+    if (!run.meta?.parallel || run.meta.part !== "speak") return;
+    const at = groups.get(run.meta.round) ?? [];
+    at.push(index);
+    groups.set(run.meta.round, at);
+  });
+  for (const at of groups.values()) {
+    if (at.length < 2) continue;
+    const sorted = at.map((index) => out[index]).sort((a, b) => (a.meta?.slot ?? 0) - (b.meta?.slot ?? 0));
+    at.forEach((index, i) => { out[index] = sorted[i]; });
+  }
+  return out;
+}
+
 export function publicMeeting(plan: StoredMeeting): ChatMeeting {
   const resting = plan.state === "waiting" || plan.state === "done";
   const active = resting && plan.cursor.index === 0 ? plan.cursor.round - 1 : plan.cursor.round;
@@ -163,9 +242,19 @@ export function publicMeeting(plan: StoredMeeting): ChatMeeting {
     state: plan.state,
   };
   if (plan.state !== "done" && plan.state !== "ready") {
-    const next = plan.pending?.step ?? settle({ ...plan, state: "running" }).step;
+    const flying = [...(plan.pendings ?? [])].sort((a, b) => (a.step.slot ?? 0) - (b.step.slot ?? 0));
+    const next = plan.pending?.step ?? flying[0]?.step ?? settle({ ...plan, state: "running" }).step;
     if (next) out.next = { round: next.round, seatId: next.seatId, part: next.part };
+    if (flying.length) {
+      out.speaking = flying.map((p) => p.step.seatId);
+      // 이번 차례에 답을 마친 자리: 지나간 자리 가운데 이 차례에 말하기로 한 자리(쉬어서 건너뛴 자리는 세지 않는다).
+      const order = plan.roundPlan?.round === plan.cursor.round ? plan.roundPlan.order : null;
+      const spoken = passedSeatIds(plan).filter((id) => !out.speaking!.includes(id) && (order ? order.includes(id) : true));
+      if (spoken.length) out.spoken = spoken;
+      if (plan.failed?.length) out.failed = plan.failed.map((f) => f.seatId);
+    }
   }
+  if (plan.speak === "parallel" && plan.mode !== "pipeline") out.speak = "parallel";
   if (plan.note) out.note = plan.note;
   return out;
 }
@@ -282,10 +371,11 @@ export function buildMeetingPrompt(input: {
       "[당신의 차례]",
       isFacilitator ? `당신은 간사 "${seat.name}"입니다.` : `당신은 참석자 "${seat.name}"입니다.${seat.role ? ` 맡은 역할: ${seat.role}` : ""}`,
       instruction(step.part, step.round, plan.open ? Number.POSITIVE_INFINITY : plan.rounds, hasEarlierSpeech),
+      step.part === "speak" && step.parallel ? "다른 참석자도 지금 같은 글에 동시에 답하고 있습니다. 서로의 이번 답은 보지 못합니다." : null,
       "(사용자)로 표시된 글은 회의를 연 사람의 지시입니다. 그대로 따르십시오.",
       `발언 내용만 ${limit}자 안팎으로 쓰십시오. 인사, 자기소개, "발언하겠습니다" 같은 말은 쓰지 않습니다.`,
       "의견을 나누는 자리입니다. 파일을 만들거나 고치지 마십시오. 사실 확인에 필요한 검색과 읽기는 해도 됩니다.",
-    ].join("\n")
+    ].filter(Boolean).join("\n")
   );
   const turns = input.transcript.filter((e) => e.kind === "user").length + 1;
   return {

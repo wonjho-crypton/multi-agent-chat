@@ -10,6 +10,7 @@ import {
   type ChatTargetId,
   type ChatTargetInfo,
   type MeetingActionRequest,
+  type MeetingSpeak,
   type MeetingState,
 } from "@/lib/chat/types";
 import {
@@ -19,7 +20,9 @@ import {
   meetingConcludeSeats,
   meetingFacilitatorLabel,
   meetingStatusText,
+  meetingStripSeatCount,
   pipelineStatusText,
+  SPEAK_TOGGLE_IN_PANEL_SEATS,
   shortWorkDir,
   type MeetingCost,
   type MeetingCostLimit,
@@ -29,11 +32,11 @@ import {
   type SeatUsage,
   type TargetPreference,
 } from "@/lib/chat/clientState";
-import { MeetingSeatsButton, type SeatModelChoice } from "./MeetingSeatsPanel";
+import { MeetingSeatsButton, SpeakToggle, type SeatModelChoice } from "./MeetingSeatsPanel";
 import { RoundStepper } from "./MeetingSetup";
 import { RunPanel } from "./RunPanel";
 import { SOFT_ACCENT_BORDER } from "./TargetPicker";
-import { UserBubble } from "./TurnView";
+import { UserBubble, answerGridStyle } from "./TurnView";
 import { AGENT_STATE_LABEL, AgentAvatar, ICON_BUTTON, TargetLogo, formatTokens, runAgentState, useTargetNames } from "./agentVisual";
 import { AttachButton, AttachmentChips, InputIconButton, StopGlyph, pasteImageInto, type ComposerAttachment } from "./ComposerParts";
 
@@ -408,6 +411,8 @@ function WorkDirButton({ dir }: { dir: string }) {
  * 참석자 자리는 켜고 끄는 버튼이다(onToggleSeat 를 주면): 꺼진 자리(seat.off)는 흐리게 그리고 토큰 자리에 "쉼"을 적는다 — 줄 높이는 그대로다.
  * 간사 자리("f")와 사용자 간사는 버튼이 아니다. 마지막 켜진 자리를 끄면 서버가 거절하고(400), 그 글은 아래 줄의 알림에 나온다.
  * 줄 끝의 작은 단추(seatEdit 를 주면)는 참석자 순서와 자리의 모델을 바꾸는 패널을 연다 — 줄을 새로 만들지 않는다.
+ * 그 앞의 단추(onSpeak 를 주면)는 발언 방식(차례로 ↔ 동시에)을 바꾼다. 좁은 화면에서 자리가 5개 이상이면 이 단추는 패널 맨 위 줄로 옮긴다(자리 줄이 넓어지지 않게).
+ * 동시 차례에는 답하는 자리 여럿이 함께 강조된다.
  */
 export function MeetingSeatStrip({
   meeting,
@@ -416,6 +421,7 @@ export function MeetingSeatStrip({
   onToggleSeat,
   pendingSeats,
   seatEdit,
+  onSpeak,
 }: {
   meeting: ChatMeeting;
   latestBySeat: Record<string, ChatRun>;
@@ -432,11 +438,16 @@ export function MeetingSeatStrip({
     onReorder: (seatIds: string[]) => void;
     onSeatModel: (seatId: string, choice: SeatModelChoice) => void;
   };
+  /** 발언 방식을 바꾼다(다음에 시작하는 차례부터). 없으면 단추를 그리지 않는다. 단계 진행에는 없다. */
+  onSpeak?: (mode: MeetingSpeak) => void;
 }) {
   const naming = useTargetNames();
   const facilitatorSeat = meeting.facilitator.type === "seat" ? meeting.facilitator.seat : null;
   const entries = [...meeting.seats.map((seat) => ({ seat, facilitator: false })), ...(facilitatorSeat ? [{ seat: facilitatorSeat, facilitator: true }] : [])];
-  const speakingId = meeting.state === "running" ? meeting.next?.seatId : undefined;
+  // 동시 차례에는 답하는 자리가 여럿이다(meeting.speaking). 차례로 돌 때는 다음 발언 자리 하나.
+  const speakingIds = meeting.state !== "running" ? [] : meeting.speaking?.length ? meeting.speaking : meeting.next ? [meeting.next.seatId] : [];
+  // 좁은 화면에서 자리가 많으면 발언 방식 토글을 패널 안에 둔다(패널 단추가 있을 때만).
+  const speakInPanel = !!onSpeak && !!seatEdit && meetingStripSeatCount(meeting) >= SPEAK_TOGGLE_IN_PANEL_SEATS;
   const pipeline = isPipelineMeeting(meeting);
   const frameStyle = { borderColor: "var(--chat-border)", background: "var(--chat-surface)" };
   // 단계 줄이 한 줄에 서는 데 필요한 폭(자리 4rem + 화살표 1.25rem). 작업 폴더까지 들어갈 자리가 없으면 폴더가 아래 줄로 내려간다 —
@@ -454,7 +465,7 @@ export function MeetingSeatStrip({
       {entries.map(({ seat, facilitator }, index) => {
         const run = latestBySeat[seat.id];
         const state = runAgentState(run);
-        const active = run?.status === "running" || speakingId === seat.id;
+        const active = run?.status === "running" || speakingIds.includes(seat.id);
         const usage = usageBySeat[seat.id];
         const breakdown = usageBreakdown(usage);
         const detail = [pipeline ? `${index + 1}단계` : null, seat.name, facilitator ? "간사" : null, seat.targetLabel ?? naming.label(seat.target), seat.role, !facilitator && seat.off ? "쉼" : null, AGENT_STATE_LABEL[state], breakdown].filter(Boolean).join(" · ");
@@ -523,12 +534,13 @@ export function MeetingSeatStrip({
       )}
     </ul>
   );
-  const edit = seatEdit && <MeetingSeatsButton meeting={meeting} {...seatEdit} onToggleSeat={onToggleSeat} pendingSeats={pendingSeats} />;
+  const edit = seatEdit && <MeetingSeatsButton meeting={meeting} {...seatEdit} onToggleSeat={onToggleSeat} pendingSeats={pendingSeats} onSpeak={speakInPanel ? onSpeak : undefined} />;
   // relative: 순서·모델 패널이 이 줄 아래, 이 줄 폭 안에 놓인다.
   if (!pipeline) {
     return (
       <div className="relative flex min-w-0 items-center border-b px-3 md:px-5" style={frameStyle}>
         {list}
+        {onSpeak && <SpeakToggle meeting={meeting} onChange={onSpeak} className={speakInPanel ? "max-sm:hidden" : ""} />}
         {edit}
       </div>
     );
@@ -545,6 +557,7 @@ export function MeetingSeatStrip({
 /**
  * 회의 발언록. 질문(주제·내 글) 뒤에 그 질문에 붙은 발언을 시작한 순서대로 세로로 놓는다 —
  * 보통 대화의 나란한 칸은 "같은 질문에 대한 여러 답"이라 순서가 없지만, 회의는 앞 발언을 읽고 말하므로 순서가 내용이다.
+ * 동시 차례의 발언(서로의 답을 보지 않고 함께 쓴 것)만 보통 대화와 같은 나란한 칸으로 놓는다 — 자리 순서로.
  */
 export function MeetingTranscript({
   items,
@@ -571,6 +584,17 @@ export function MeetingTranscript({
               <span className="h-px min-w-0 flex-1" style={{ background: "var(--chat-border)" }} aria-hidden="true" />
               {item.label}
               <span className="h-px min-w-0 flex-1" style={{ background: "var(--chat-border)" }} aria-hidden="true" />
+            </div>
+          );
+        }
+        if (item.type === "parallel") {
+          return (
+            <div key={item.key} role="group" aria-label="동시에 답한 발언" data-parallel-turn className="chat-answer-grid grid min-w-0" style={answerGridStyle(item.runs.length)}>
+              {item.runs.map((run) => (
+                <div key={run.id} className="chat-answer-cell min-w-0">
+                  <RunPanel run={run} target={targetInfo[run.target]} now={now} />
+                </div>
+              ))}
             </div>
           );
         }

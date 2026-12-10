@@ -16,7 +16,9 @@ import {
   isMeetingReady,
   isOpenMeeting,
   meetingCost,
+  meetingSpeakToggle,
   meetingStatusText,
+  meetingStripSeatCount,
   meetingTranscript,
   movedSeatOrder,
   parseStoredMeetingSetup,
@@ -32,6 +34,7 @@ import {
   stateFromMeetingCreated,
   stateFromSnapshot,
   toMeetingSeatInput,
+  withMeetingSpeak,
   toSelection,
   usageCostLabel,
   withSeatOrder,
@@ -401,7 +404,7 @@ test("회의: 발언록은 질문마다 시작 순서로 놓고 바퀴가 바뀔
     ]),
     turns: [remark, { ...turn, text: "주제", targets: [] }],
   });
-  const keys = meetingTranscript(state).map((item) => (item.type === "turn" ? `turn:${item.turn.id}:${item.first}` : item.type === "round" ? `round:${item.round}` : `run:${item.run.id}`));
+  const keys = meetingTranscript(state).map((item) => (item.type === "turn" ? `turn:${item.turn.id}:${item.first}` : item.type === "round" ? `round:${item.round}` : item.type === "run" ? `run:${item.run.id}` : `parallel:${item.runs.map((r) => r.id).join("+")}`));
   assert.deepEqual(keys, ["turn:t1:true", "round:1", "run:a", "run:b", "round:2", "run:c", "turn:t2:false", "run:d", "run:e"]);
   const conclusionFirst = stateFromSnapshot(meetingSnapshot(0, [run("z", { target: "codex", startedAt: at(1), meta: seatMeta("s1", 3, { part: "conclude" }) })]));
   assert.deepEqual(meetingTranscript(conclusionFirst).map((item) => item.type), ["turn", "run"]);
@@ -510,7 +513,7 @@ test("열린 회의: 발언록에 바퀴 구분선이 없고, 글 없이 이어 
     ], openMeetingOf()),
     turns: [{ ...turn, text: "주제", targets: [] }, second, third],
   });
-  const keys = meetingTranscript(state).map((item) => (item.type === "turn" ? `turn:${item.turn.id}` : item.type === "round" ? `round:${item.label}` : `run:${item.run.id}`));
+  const keys = meetingTranscript(state).map((item) => (item.type === "turn" ? `turn:${item.turn.id}` : item.type === "round" ? `round:${item.label}` : item.type === "run" ? `run:${item.run.id}` : `parallel:${item.runs.map((r) => r.id).join("+")}`));
   assert.deepEqual(keys, ["turn:t1", "run:a", "run:b", "round:이어서", "run:c", "run:d", "run:e", "turn:t2", "run:f", "turn:t3", "run:g", "round:이어서", "run:h"]);
   // 같은 실행을 바퀴를 정해 둔 옛 회의로 보면 "N바퀴" 구분선 그대로다.
   const closed = stateFromSnapshot({ ...meetingSnapshot(0, Object.values(state.runs)), turns: state.turns });
@@ -831,7 +834,7 @@ test("단계 진행: 머리줄 상태 문구", () => {
 
 test("단계 진행: 발언록은 1회차에 구분선이 없고 2회차부터 넣는다, 발언마다 단계 번호가 붙는다", () => {
   const keysOf = (state: ReturnType<typeof stateFromSnapshot>) =>
-    meetingTranscript(state).map((item) => (item.type === "turn" ? `turn:${item.turn.id}:${item.first}` : item.type === "round" ? `round:${item.label}` : `run:${item.run.id}:${item.step ?? "-"}`));
+    meetingTranscript(state).map((item) => (item.type === "turn" ? `turn:${item.turn.id}:${item.first}` : item.type === "round" ? `round:${item.label}` : item.type === "run" ? `run:${item.run.id}:${item.step ?? "-"}` : "parallel"));
   const stepMeta = (seatId: string, round: number): ChatRunMeta => ({ seatId, seatName: seatId, round, part: "speak" });
   const first = [
     run("a", { target: "claude", status: "done", startedAt: at(1), meta: stepMeta("s1", 1) }),
@@ -984,4 +987,67 @@ test("회의 자리 먼저 그리기: 순서를 한 칸 옮기고, 한 자리의
   assert.equal(fac.seats, meeting.seats);
   assert.equal(withSeatSelection(meeting, "s9", { id: "claude" }), meeting);
   assert.equal(withSeatSelection({ ...meeting, facilitator: { type: "user" } }, "f", { id: "claude" }).facilitator.type, "user");
+});
+
+/* ---------- 동시에 답하기 ---------- */
+
+test("동시 차례: 머리줄은 답하는 자리 수와 마친 자리/전체를 적는다", () => {
+  const together = openMeetingOf({ speak: "parallel", next: { round: 1, seatId: "s1", part: "speak" }, speaking: ["s1", "s2", "s3"] });
+  assert.equal(meetingStatusText(together), "3명 답하는 중 · 0/3");
+  assert.equal(meetingStatusText({ ...together, speaking: ["s1", "s3"], spoken: ["s2"] }), "2명 답하는 중 · 1/3");
+  // 실패한 자리도 이번 차례의 전체에 든다.
+  assert.equal(meetingStatusText({ ...together, speaking: ["s1"], spoken: ["s2"], failed: ["s3"] }), "1명 답하는 중 · 1/3");
+  // 이번 차례에 말할 자리가 하나뿐이면 차례로와 같은 글이다.
+  assert.equal(meetingStatusText({ ...together, speaking: ["s1"] }), "Claude Code 답하는 중 · 1/3");
+  // 바퀴를 정해 둔 회의.
+  assert.equal(meetingStatusText(meetingOf({ speak: "parallel", speaking: ["s1", "s2"] })), "1/2바퀴 · 2명 발언 중 · 0/2");
+  // 멈춘 뒤에는 보통 글.
+  assert.equal(meetingStatusText({ ...together, state: "stopped", speaking: undefined }), "멈춤");
+});
+
+test("동시 차례: 발언록은 같은 차례의 발언을 자리 순서로 한 묶음에 놓는다", () => {
+  const keysOf = (state: ReturnType<typeof stateFromSnapshot>) =>
+    meetingTranscript(state).map((item) => (item.type === "turn" ? `turn:${item.turn.id}` : item.type === "round" ? `round:${item.label}` : item.type === "run" ? `run:${item.run.id}` : `parallel:${item.runs.map((r) => r.id).join("+")}`));
+  const second: ChatTurn = { ...turn, id: "t2", seq: 2, text: "두 번째 글", targets: [] };
+  const state = stateFromSnapshot({
+    ...meetingSnapshot(0, [
+      // 끝난 순서·시작 순서와 상관없이 자리 순서(slot)로 놓는다.
+      run("c", { target: "agy", status: "done", startedAt: at(1), meta: seatMeta("s3", 1, { parallel: true, slot: 2 }) }),
+      run("a", { target: "claude", status: "done", startedAt: at(2), meta: seatMeta("s1", 1, { parallel: true, slot: 0 }) }),
+      run("b", { target: "codex", status: "error", startedAt: at(3), meta: seatMeta("s2", 1, { parallel: true, slot: 1 }) }),
+      // 실패한 자리를 다시 돌린 발언도 같은 묶음에 든다.
+      run("b2", { target: "codex", status: "done", startedAt: at(4), meta: seatMeta("s2", 1, { parallel: true, slot: 1 }) }),
+      // 다음 차례는 차례로.
+      run("d", { target: "claude", status: "done", startedAt: at(5), turnId: "t2", meta: seatMeta("s1", 2) }),
+      run("e", { target: "codex", status: "running", startedAt: at(6), turnId: "t2", meta: seatMeta("s2", 2) }),
+    ], openMeetingOf({ round: 2, rounds: 2 })),
+    turns: [{ ...turn, text: "주제", targets: [] }, second],
+  });
+  assert.deepEqual(keysOf(state), ["turn:t1", "parallel:a+b+b2+c", "turn:t2", "run:d", "run:e"]);
+  // 한 자리만 말한 동시 차례는 보통 발언으로 낸다.
+  const single = stateFromSnapshot(meetingSnapshot(0, [run("a", { target: "claude", status: "done", startedAt: at(1), meta: seatMeta("s1", 1, { parallel: true, slot: 0 }) })], openMeetingOf()));
+  assert.deepEqual(keysOf(single), ["turn:t1", "run:a"]);
+  // 바퀴를 정해 둔 회의: 구분선은 묶음 앞에 한 번.
+  const rounds = stateFromSnapshot(meetingSnapshot(0, [
+    run("a", { target: "codex", status: "done", startedAt: at(1), meta: seatMeta("s1", 1, { parallel: true, slot: 0 }) }),
+    run("b", { target: "codex", status: "done", startedAt: at(2), meta: seatMeta("s2", 1, { parallel: true, slot: 1 }) }),
+    run("f", { target: "claude", status: "done", startedAt: at(3), meta: seatMeta("f", 1, { part: "facilitate" }) }),
+  ]));
+  assert.deepEqual(keysOf(rounds), ["turn:t1", "round:1바퀴", "parallel:a+b", "run:f"]);
+});
+
+test("발언 방식 토글: 먼저 그릴 값과 토글이 보일 값. 자리가 5개 이상이면 좁은 화면에서 패널로 옮긴다", () => {
+  const base = openMeetingOf();
+  assert.deepEqual(meetingSpeakToggle(base), { mode: "sequential", locked: false });
+  const parallel = withMeetingSpeak(base, "parallel");
+  assert.equal(parallel.speak, "parallel");
+  assert.deepEqual(meetingSpeakToggle(parallel), { mode: "parallel", locked: false });
+  assert.equal(withMeetingSpeak(parallel, "parallel"), parallel);
+  const back = withMeetingSpeak(parallel, "sequential");
+  assert.equal("speak" in back, false);
+  assert.equal(withMeetingSpeak(base, "sequential"), base);
+  assert.equal(meetingSpeakToggle(pipelineOf()), null);
+  assert.equal(meetingStripSeatCount(base), 3);
+  assert.equal(meetingStripSeatCount({ ...base, facilitator: { type: "user" } }), 4);
+  assert.equal(meetingStripSeatCount({ ...base, facilitator: { type: "seat", seat: { id: "f", target: "claude", name: "간사" } } }), 4);
 });

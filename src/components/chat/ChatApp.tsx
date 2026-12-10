@@ -17,6 +17,7 @@ import {
   latestRunBySeat,
   latestRunByTarget,
   meetingCost,
+  meetingSpeakToggle,
   meetingTranscript,
   normalizeConversation,
   parseStoredSelection,
@@ -26,6 +27,7 @@ import {
   stateFromMeetingCreated,
   stateFromSnapshot,
   toSelection,
+  withMeetingSpeak,
   withSeatOrder,
   withSeatSelection,
   type ChatClientState,
@@ -53,6 +55,7 @@ import {
   type MeetingMode,
   type MeetingActionRequest,
   type MeetingActionResponse,
+  type MeetingSpeak,
   type SendTurnRequest,
   type SendTurnResponse,
   type SynthesizeRequest,
@@ -911,6 +914,9 @@ export function ChatApp() {
       { action: "seatModel", seatId, target: choice.target, ...(choice.model ? { model: choice.model } : {}), ...(choice.effort ? { effort: choice.effort } : {}) },
       "모델을 바꿨는지 확인하지 못했습니다.",
     );
+  // 발언 방식(차례로 ↔ 동시에)을 바꾼다. 바꾼 값을 먼저 그리고 보낸다 — 다음에 시작하는 차례부터 적용된다.
+  const setSpeak = (mode: MeetingSpeak) =>
+    editSeats((current) => withMeetingSpeak(current, mode), { action: "speak", mode }, "발언 방식을 바꿨는지 확인하지 못했습니다.");
 
   const sendRemark = async (rounds?: number) => {
     const convId = cidRef.current;
@@ -919,14 +925,19 @@ export function ChatApp() {
     const attachmentIds = attached.flatMap((item) => (item.status === "ready" && item.attachment ? [item.attachment.id] : []));
     if (!convId || (!text && attachmentIds.length === 0) || remarkSending || meetingBusy) return;
     if (attached.some((item) => item.status === "uploading")) return;
-    const sig = JSON.stringify([convId, text, rounds ?? null, attachmentIds]);
+    // 이 글로 시작하는 차례의 방식을 함께 싣는다 — 토글 요청이 늦거나 잃어도 화면에 보이는 방식으로 돈다.
+    // 단계 진행에는 방식이 없고, 잠긴 동안에는 싣지 않는다.
+    const meetingNow = stateRef.current.meeting;
+    const speakNow = meetingNow ? meetingSpeakToggle(meetingNow) : null;
+    const speak = speakNow && !speakNow.locked ? speakNow.mode : undefined;
+    const sig = JSON.stringify([convId, text, rounds ?? null, attachmentIds, speak ?? null]);
     let pending = remarkPendingRef.current;
     if (!pending || pending.sig !== sig) pending = { sig, clientRequestId: newId() };
     remarkPendingRef.current = pending;
     setRemarkSending(true);
     setSendError(null);
     try {
-      await postMeeting(convId, { action: "remark", text, clientRequestId: pending.clientRequestId, ...(rounds ? { rounds } : {}), ...(attachmentIds.length > 0 ? { attachmentIds } : {}) });
+      await postMeeting(convId, { action: "remark", text, clientRequestId: pending.clientRequestId, ...(rounds ? { rounds } : {}), ...(attachmentIds.length > 0 ? { attachmentIds } : {}), ...(speak ? { speak } : {}) });
       remarkPendingRef.current = null;
       setRemarkRetrying(false);
       setRemarkDraft(convId, "");
@@ -1066,6 +1077,7 @@ export function ChatApp() {
               onToggleSeat={(seatId, active) => void toggleSeat(seatId, active)}
               pendingSeats={pendingSeats}
               seatEdit={{ targets, prefs, onOpenModels, onReorder: reorderSeats, onSeatModel: changeSeatModel }}
+              onSpeak={setSpeak}
             />
           )}
           <div

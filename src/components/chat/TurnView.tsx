@@ -21,7 +21,7 @@ import { ICON_BUTTON, TargetLogo, formatBytes, useTargetNames } from "./agentVis
  */
 const COLUMN_MIN = "20rem";
 
-function answerGridStyle(count: number): React.CSSProperties | undefined {
+export function answerGridStyle(count: number): React.CSSProperties | undefined {
   return count >= 2 ? { gridTemplateColumns: `repeat(auto-fit, minmax(min(${COLUMN_MIN}, 100%), 1fr))` } : undefined;
 }
 

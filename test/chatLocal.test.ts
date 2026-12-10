@@ -719,4 +719,37 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     assert.equal(review.length, 1);
     assert.ok(review[0].content.includes("코덱스의 답") && review[0].content.includes("검토"));
   });
+
+  it("동시 차례: 도구 자리와 서비스 자리가 함께 답하고, 같은 서비스에 요청이 동시에 간다. 서로의 이번 답은 요청문에 없다", async () => {
+    mode = "slow";
+    const created = await meetings.createMeeting({
+      topic: "점심 메뉴",
+      seats: [{ target: "codex", name: "도구" }, { target: "local", name: "가" }, { target: "local", name: "나", model: "fake-large" }],
+      facilitator: { type: "none" },
+      rounds: 1,
+      speak: "parallel",
+      clientRequestId: rid(),
+    });
+    const id = created.conversation.id;
+    // 두 서비스 요청이 모두 도착했는데 아직 둘 다 답하는 중이다.
+    const start = Date.now();
+    let snap = await service.getSnapshot(id);
+    while (chats().length < 2 && Date.now() - start < 10_000) {
+      await sleep(20);
+      snap = await service.getSnapshot(id);
+    }
+    assert.equal(chats().length, 2);
+    snap = await service.getSnapshot(id);
+    assert.deepEqual(snap.runs.filter((r) => r.target === "local").map((r) => r.status), ["running", "running"]);
+    assert.deepEqual(snap.meeting!.speaking?.filter((seatId) => seatId !== "s1"), ["s2", "s3"]);
+    mode = "normal";
+    snap = await waitMeetingDone(id);
+    assert.deepEqual(snap.runs.map((r) => `${r.meta?.seatName}:${r.status}:${r.meta?.parallel}:${r.meta?.slot}`), ["도구:done:true:0", "가:done:true:1", "나:done:true:2"]);
+    const sent = [...chats().map((call) => call.body!.messages![0].content), ...codexPrompts()];
+    assert.equal(sent.length, 3);
+    for (const prompt of sent) {
+      assert.match(prompt, /서로의 이번 답은 보지 못합니다/);
+      assert.doesNotMatch(prompt, /\(1바퀴 · /);
+    }
+  });
 });

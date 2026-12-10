@@ -329,6 +329,9 @@ export type MeetingFacilitatorInput = { type: "none" } | { type: "user" } | { ty
 /** speak: 참석자 발언 / facilitate: 간사의 바퀴 정리 / conclude: 결론. */
 export type MeetingPart = "speak" | "facilitate" | "conclude";
 
+/** 한 차례(바퀴)의 발언 방식. sequential: 앉은 순서대로 앞 발언을 읽고 말한다 / parallel: 켜진 자리가 한꺼번에 답한다(서로의 이번 답은 못 본다). */
+export type MeetingSpeak = "parallel" | "sequential";
+
 /**
  * running: 진행 중(발언 중이거나 다음 발언을 곧 시작) / waiting: 사용자(간사)를 기다림 /
  * done: 정한 바퀴를 다 돌았음 / stopped: 멈춤 / error: 발언 하나가 실패해 멈춤 /
@@ -363,6 +366,15 @@ export interface ChatMeeting {
   state: MeetingState;
   /** 다음 차례(진행 중이면 지금 말하는 자리). done 이면 없다. */
   next?: { round: number; seatId: string; part: MeetingPart };
+  /** 다음에 시작하는 차례의 발언 방식. 없으면 sequential(차례로). "speak" 조작이나 글을 보낼 때의 speak 로 바꾼다. */
+  speak?: MeetingSpeak;
+  /**
+   * 동시 차례가 도는 중일 때만: 지금 답하고 있는 자리 id(자리 순서). 이때 next 는 그 가운데 맨 앞 자리다.
+   * spoken 은 이번 차례에 답을 마친 자리, failed 는 이번 차례에 실패하거나 끊긴 자리다(나머지가 끝나면 회의가 멈춘다).
+   */
+  speaking?: string[];
+  spoken?: string[];
+  failed?: string[];
   /** stopped·error 의 사유 등 화면에 그대로 보여 줄 한 줄. */
   note?: string;
 }
@@ -374,6 +386,10 @@ export interface ChatRunMeta {
   role?: string;
   round: number;
   part: MeetingPart;
+  /** 동시 차례의 발언이면 true. 같은 차례의 다른 발언을 보지 못하고 답했다. */
+  parallel?: boolean;
+  /** 동시 차례에서 이 발언이 놓이는 자리 순서(0부터). 발언록은 끝난 순서가 아니라 이 순서로 적는다. */
+  slot?: number;
 }
 
 export const MEETING_LIMITS = {
@@ -397,6 +413,8 @@ export interface CreateMeetingRequest {
   facilitator?: MeetingFacilitatorInput;
   /** 1 ~ MEETING_LIMITS.maxRounds. facilitator 와 함께 비우면 열린 회의(ChatMeeting.open)다. */
   rounds?: number;
+  /** 처음 차례의 발언 방식. 없으면 sequential. pipeline 은 무시한다. */
+  speak?: MeetingSpeak;
   clientRequestId: string;
   attachmentIds?: string[];
 }
@@ -429,13 +447,18 @@ export interface CreateMeetingResponse {
  *   어느 상태에서나 된다. 지금 발언은 시작할 때의 설정으로 끝나고, 그 자리의 다음 발언부터 새 설정을 쓴다.
  *   실패해 멈춘(error) 자리를 바꾸고 resume 하면 그 차례를 새 설정으로 다시 한다. 지난 발언의 도구·모델 표시는 그대로다.
  *   대상이 바뀌면 자동으로 붙은 자리 이름("Codex", "Codex 2")만 새 대상 이름으로 바뀐다(겹치면 번호). 직접 적은 이름·역할은 그대로다.
+ * speak: 발언 방식을 바꾼다(parallel 동시에 / sequential 차례로). 어느 상태에서나 되고, 다음에 시작하는 차례부터 적용한다 — 지금 도는 차례는 그대로 끝난다.
+ *   단계 진행(pipeline)은 400. remark 에 speak 를 함께 실으면 그 글로 시작하는 차례가 그 방식으로 돈다(보낼 때 화면에 보이던 방식).
+ * 동시 차례: 시작할 때 켜진 자리가 한꺼번에 답한다(그때 쉬던 자리는 그 차례를 건너뛴다). stop 은 도는 답을 모두 멈춘다.
+ *   일부 자리만 실패하면 나머지는 끝까지 가고 차례가 끝난 뒤 error 로 멈춘다 — resume 은 실패하거나 멈춘 자리만 다시 돌린다.
  */
 export type MeetingActionRequest =
   | { action: "stop" }
   | { action: "resume" }
   | { action: "next" }
   | { action: "more"; rounds?: number }
-  | { action: "remark"; text: string; clientRequestId: string; rounds?: number; attachmentIds?: string[] }
+  | { action: "remark"; text: string; clientRequestId: string; rounds?: number; attachmentIds?: string[]; speak?: MeetingSpeak }
+  | { action: "speak"; mode: MeetingSpeak }
   | { action: "conclude"; seatId: string }
   | { action: "seat"; seatId: string; active: boolean }
   | { action: "reorder"; seatIds: string[] }

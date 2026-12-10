@@ -31,6 +31,7 @@ import {
   type MeetingActionResponse,
   type MeetingFacilitator,
   type MeetingSeat,
+  type MeetingSpeak,
 } from "./types.ts";
 
 /**
@@ -56,6 +57,13 @@ function parseRounds(value: unknown, what = "바퀴 수"): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > MEETING_LIMITS.maxRounds) {
     throw new ChatError(400, `${what}는 1~${MEETING_LIMITS.maxRounds} 사이여야 합니다.`);
   }
+  return value;
+}
+
+/** 발언 방식. 없으면 undefined, 모르는 값은 400. */
+function parseSpeak(value: unknown): MeetingSpeak | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (value !== "parallel" && value !== "sequential") throw new ChatError(400, "발언 방식을 다시 골라 주세요.");
   return value;
 }
 
@@ -115,6 +123,7 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
   const pipeline = raw.mode === "pipeline";
   // 바퀴 수와 간사를 모두 비우면 열린 회의다 — 채팅처럼 사용자 글마다 한 번씩 돈다.
   const open = !pipeline && (raw.rounds === undefined || raw.rounds === null) && (raw.facilitator === undefined || raw.facilitator === null);
+  const speak = parseSpeak(raw.speak);
   const rounds = pipeline || open ? 1 : parseRounds(raw.rounds ?? 1);
   if (!Array.isArray(raw.seats) || raw.seats.length < MEETING_LIMITS.minSeats || raw.seats.length > MEETING_LIMITS.maxSeats) {
     throw new ChatError(400, `참석자는 ${MEETING_LIMITS.minSeats}~${MEETING_LIMITS.maxSeats}명이어야 합니다.`);
@@ -142,7 +151,7 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
   } else throw new ChatError(400, "간사 형식이 올바르지 않습니다.");
 
   const conversationId = randomUUID();
-  const base = { ...(pipeline ? { mode: "pipeline" as const, workDir: path.join(pipelineWorkRoot(), conversationId.slice(0, 8)) } : {}), ...(open ? { open: true } : {}), seats, facilitator, rounds, cursor: { round: 1, index: 0 } };
+  const base = { ...(pipeline ? { mode: "pipeline" as const, workDir: path.join(pipelineWorkRoot(), conversationId.slice(0, 8)) } : {}), ...(open ? { open: true } : {}), seats, facilitator, rounds, cursor: { round: 1, index: 0 }, ...(speak === "parallel" && !pipeline ? { speak } : {}) };
   const makeWorkDir = (dir: string | undefined) => {
     // 단계들이 함께 쓰는 작업 폴더. 만들지 못해도 진행은 한다 — 폴더가 필요한 단계가 스스로 만들거나 실패를 적는다.
     if (!dir) return;
@@ -186,6 +195,13 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
   return created;
 }
 
+/** 다음에 시작하는 차례의 발언 방식을 적은 계획. 차례로(기본)는 칸을 두지 않는다. */
+function withSpeak(plan: StoredMeeting, mode: MeetingSpeak): StoredMeeting {
+  const { speak: _speak, ...rest } = plan;
+  void _speak;
+  return mode === "parallel" ? { ...rest, speak: mode } : rest;
+}
+
 function insertRemark(db: Parameters<Parameters<typeof tx>[0]>[0], conversationId: string, text: string, clientRequestId: string, attachments: ChatTurn["attachments"]): ChatTurn {
   const seqRow = db.prepare(`SELECT COALESCE(MAX(seq), 0) AS seq FROM chat_turns WHERE conversation_id = ?`).get(conversationId) as Row;
   const turnId = randomUUID();
@@ -217,8 +233,8 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     const running = tx((db) => {
       const plan = getMeetingPlan(db, conversationId)!;
       if (plan.state !== "running" && plan.state !== "waiting") return null;
-      // 지금 도는 발언. 그 사이에 끝났으면 지나간 것으로 적어 둔다 — "이어서"는 끝나지 않은 자리만 다시 돌린다.
-      const flying = plan.pending ? [plan.pending] : [];
+      // 지금 도는 발언(차례로는 하나, 동시에는 여럿). 그 사이에 끝났으면 지나간 것으로 적어 둔다 — "이어서"는 끝나지 않은 자리만 다시 돌린다.
+      const flying = [...(plan.pending ? [plan.pending] : []), ...(plan.pendings ?? [])];
       let kept: StoredMeeting = { ...plan };
       delete kept.pending;
       const live: typeof flying = [];
@@ -231,6 +247,8 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
       const next: StoredMeeting = kept.state === "done" ? { ...kept } : { ...kept, state: "stopped", note: "멈췄습니다." };
       if (next.state === "done") delete next.note;
       delete next.pending;
+      delete next.pendings;
+      delete next.failed;
       writeMeeting(db, conversationId, next);
       return { runs: listRunningRuns(db, conversationId), flying: live };
     });
@@ -257,6 +275,19 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
       });
       notifyConversation(conversationId);
     }
+    return respond();
+  }
+
+  if (action === "speak") {
+    // 발언 방식을 바꾼다. 상태는 바꾸지 않는다 — 지금 도는 차례는 그대로 끝나고, 다음에 시작하는 차례부터 새 방식이다.
+    if (current.mode === "pipeline") throw new ChatError(400, "단계 진행은 단계 순서대로만 돕니다.");
+    const mode = parseSpeak(raw.mode);
+    if (!mode) throw new ChatError(400, "발언 방식을 다시 골라 주세요.");
+    tx((db) => {
+      const plan = getMeetingPlan(db, conversationId)!;
+      writeMeeting(db, conversationId, withSpeak(plan, mode));
+    });
+    notifyConversation(conversationId);
     return respond();
   }
 
@@ -338,6 +369,8 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     if (!text && !attachments.length) throw new ChatError(400, "보낼 내용을 입력해 주세요.");
     if (text.length > CHAT_LIMITS.maxTextChars) throw new ChatError(400, `한 번에 ${CHAT_LIMITS.maxTextChars.toLocaleString()}자까지 보낼 수 있습니다.`);
     const extra = raw.rounds === undefined || raw.rounds === null ? 1 : parseRounds(raw.rounds, "더할 바퀴 수");
+    // 글과 함께 온 발언 방식: 이 글로 시작하는 차례가 그 방식으로 돈다(보낼 때 화면에 보이던 방식). 단계 진행에는 쓰지 않는다.
+    const speak = parseSpeak(raw.speak);
     const turn = tx((db) => {
       const again = db.prepare(`SELECT * FROM chat_turns WHERE client_request_id = ?`).get(clientRequestId) as Row | undefined;
       if (again) {
@@ -345,15 +378,19 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
         if (found.conversationId !== conversationId) throw new ChatError(409, "다른 대화에서 이미 쓴 접수 번호입니다.");
         return found;
       }
-      const plan = getMeetingPlan(db, conversationId)!;
+      const stored = getMeetingPlan(db, conversationId)!;
+      const plan = speak && stored.mode !== "pipeline" ? withSpeak(stored, speak) : stored;
       if (plan.state === "ready") {
         // 방에서 보낸 첫 글이 주제(과제)다. 정해 둔 바퀴 수 그대로 시작한다.
         if (!text) throw new ChatError(400, plan.mode === "pipeline" ? "과제를 입력해 주세요." : "주제를 입력해 주세요.");
         const created = insertRemark(db, conversationId, text, clientRequestId, attachments);
         const next: StoredMeeting = { ...plan, topic: text, state: "running", cursor: { round: 1, index: 0 } };
         delete next.passed;
+        delete next.roundPlan;
         delete next.note;
         delete next.pending;
+        delete next.pendings;
+        delete next.failed;
         writeMeeting(db, conversationId, next);
         db.prepare(`UPDATE chat_conversations SET title = ? WHERE id = ?`).run(firstLineTitle(text, attachments), conversationId);
         return created;
@@ -368,8 +405,11 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
         const next: StoredMeeting = { ...plan, state: "running", ...(plan.state === "done" ? { rounds: plan.rounds + extra } : {}) };
         delete next.note;
         delete next.pending;
+        delete next.pendings;
+        delete next.failed;
         writeMeeting(db, conversationId, next);
-      } else touchConversation(db, conversationId);
+      } else if (plan !== stored) writeMeeting(db, conversationId, plan);
+      else touchConversation(db, conversationId);
       return created;
     });
     notifyConversation(conversationId);
@@ -383,6 +423,8 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     const next: StoredMeeting = { ...plan, state: "running" };
     delete next.note;
     delete next.pending;
+    delete next.pendings;
+    delete next.failed;
     if (action === "resume") {
       if (plan.state !== "stopped" && plan.state !== "error") throw wrongState("멈춘 회의에서만");
     } else if (action === "next") {

@@ -2,6 +2,7 @@
  * 화면 상태. 스냅샷과 순번 기록(ChatEvent)을 합치는 순수 함수만 둔다.
  * 같은 기록이 두 번 와도, 순서가 섞여 와도 결과가 같다(id 가 lastEventId 보다 큰 것만 id 순으로 반영).
  */
+import { orderParallel } from "./meetingPlan.ts";
 import { parsePipelineText } from "./pipelineParse.ts";
 import { CHAT_LIMITS, MEETING_LIMITS, isServiceId, isTargetId } from "./types.ts";
 import type {
@@ -20,6 +21,7 @@ import type {
   MeetingMode,
   MeetingSeat,
   MeetingSeatInput,
+  MeetingSpeak,
   SendTurnResponse,
 } from "./types.ts";
 
@@ -263,6 +265,28 @@ export function withSeatSelection(meeting: ChatMeeting, seatId: string, selectio
   return { ...meeting, seats: meeting.seats.map((seat) => (seat.id === seatId ? change(seat) : seat)) };
 }
 
+/** 발언 방식을 바꾼 회의 — 응답을 기다리는 동안 먼저 그릴 값이다. 차례로(기본)는 칸을 비운다(서버와 같은 모양). */
+export function withMeetingSpeak(meeting: ChatMeeting, mode: MeetingSpeak): ChatMeeting {
+  if ((meeting.speak ?? "sequential") === mode) return meeting;
+  const { speak: _speak, ...rest } = meeting;
+  void _speak;
+  return mode === "parallel" ? { ...rest, speak: "parallel" } : rest;
+}
+
+/** 자리 줄의 발언 방식 토글이 보일 값. 단계 진행에는 토글이 없다(null). */
+export function meetingSpeakToggle(meeting: ChatMeeting): { mode: MeetingSpeak; locked: boolean } | null {
+  if (isPipelineMeeting(meeting)) return null;
+  return { mode: meeting.speak ?? "sequential", locked: false };
+}
+
+/** 좁은 화면에서 발언 방식 토글을 자리 줄 끝이 아니라 "참석자 순서·모델" 패널에 두는 자리 수(간사 자리 포함). 자리 줄이 넓어지지 않게 한다. */
+export const SPEAK_TOGGLE_IN_PANEL_SEATS = 5;
+
+/** 자리 줄에 그리는 자리 수: 참석자 + 간사(모델이든 사용자든). */
+export function meetingStripSeatCount(meeting: ChatMeeting): number {
+  return meeting.seats.length + (meeting.facilitator.type === "none" ? 0 : 1);
+}
+
 /** 결론을 맡길 수 있는 자리. 모델 간사가 있으면 맨 앞. */
 export function meetingConcludeSeats(meeting: ChatMeeting): MeetingSeat[] {
   return meeting.facilitator.type === "seat" ? [meeting.facilitator.seat, ...meeting.seats] : meeting.seats;
@@ -299,6 +323,8 @@ export function activeSeatCount(meeting: ChatMeeting): number {
 function openMeetingStatusText(meeting: ChatMeeting): string {
   switch (meeting.state) {
     case "running": {
+      const together = parallelStatusText(meeting, "답하는 중");
+      if (together) return together;
       const next = meeting.next;
       const name = next ? meetingSeat(meeting, next.seatId)?.name : undefined;
       if (!next || !name) return "진행 중";
@@ -318,7 +344,20 @@ function openMeetingStatusText(meeting: ChatMeeting): string {
 }
 
 /**
- * 머리줄 한 줄 상태. 열린 회의: "Codex 답하는 중 · 2/3", "내 차례".
+ * 동시 차례가 도는 중이면 "3명 답하는 중 · 1/3"(지금 답하는 자리 수 · 답을 마친 자리/이번 차례에 말하는 자리 전체). 아니면 null.
+ * 서버가 알려 주는 speaking(답하는 중)·spoken(마침)·failed(실패하거나 끊김)로 센다.
+ * 이번 차례에 말할 자리가 하나뿐이면 차례로와 같은 글("Codex 답하는 중 · 1/1")을 쓴다.
+ */
+function parallelStatusText(meeting: ChatMeeting, doing: string): string | null {
+  const speaking = meeting.speaking;
+  if (meeting.state !== "running" || !speaking?.length || meeting.next?.part !== "speak") return null;
+  const done = (meeting.spoken ?? []).filter((id) => !speaking.includes(id)).length;
+  const total = done + speaking.length + (meeting.failed ?? []).filter((id) => !speaking.includes(id)).length;
+  return total > 1 ? `${speaking.length}명 ${doing} · ${done}/${total}` : null;
+}
+
+/**
+ * 머리줄 한 줄 상태. 열린 회의: "Codex 답하는 중 · 2/3", 동시 차례면 "3명 답하는 중 · 1/3", "내 차례".
  * 바퀴를 정해 둔 옛 회의: "2/3바퀴 · Codex 발언 중", "2/3바퀴 · 내 차례". 주제를 받기 전에는 바퀴를 쓰지 않는다.
  */
 export function meetingStatusText(meeting: ChatMeeting): string {
@@ -328,6 +367,8 @@ export function meetingStatusText(meeting: ChatMeeting): string {
   const progress = `${Math.max(1, round)}/${Math.max(meeting.rounds, round, 1)}바퀴`;
   switch (meeting.state) {
     case "running": {
+      const together = parallelStatusText(meeting, "발언 중");
+      if (together) return `${progress} · ${together}`;
       const next = meeting.next;
       const name = next ? meetingSeat(meeting, next.seatId)?.name : undefined;
       return next && name ? `${progress} · ${name} ${MEETING_PART_DOING[next.part]}` : `${progress} · 진행 중`;
@@ -588,7 +629,9 @@ export type MeetingTranscriptItem =
   /** label: 구분선에 쓰는 글("2바퀴", 단계 진행은 "2회차", 열린 회의는 "이어서"). */
   | { type: "round"; key: string; round: number; label: string }
   /** step: 단계 진행에서 이 발언의 단계 번호(1부터). 회의에서는 없다. */
-  | { type: "run"; key: string; run: ChatRun; step?: number };
+  | { type: "run"; key: string; run: ChatRun; step?: number }
+  /** 동시 차례의 발언 묶음(둘 이상). 자리 순서로 놓여 있다 — 보통 대화의 나란한 답 칸으로 그린다. */
+  | { type: "parallel"; key: string; runs: ChatRun[] };
 
 /**
  * 발언록 순서. 질문(첫 질문 = 주제, 그 뒤 = 사용자 발언)마다 그 질문에 붙은 발언을 시작한 순서대로 놓는다 —
@@ -596,6 +639,7 @@ export type MeetingTranscriptItem =
  * 바퀴 번호가 바뀌는 첫 발언 앞에 구분선을 넣는다(결론은 바퀴가 아니라 넣지 않는다).
  * 단계 진행은 보통 한 번만 돌므로 1회차에는 구분선을 넣지 않고, 다시 돌린 2회차부터 "N회차"를 넣는다. 발언마다 단계 번호를 붙인다.
  * 열린 회의는 바퀴 구분선이 없다. 사용자 글 없이 다음 차례가 시작됐을 때("한 번 더": 같은 질문 아래에서 차례 번호가 바뀐다)만 "이어서"를 넣는다.
+ * 동시 차례의 발언은 끝난 순서가 아니라 자리 순서로 놓고(orderParallel), 둘 이상이면 한 묶음(parallel)으로 낸다.
  */
 export function meetingTranscript(state: ChatClientState): MeetingTranscriptItem[] {
   const items: MeetingTranscriptItem[] = [];
@@ -606,8 +650,17 @@ export function meetingTranscript(state: ChatClientState): MeetingTranscriptItem
     items.push({ type: "turn", key: `turn:${turn.id}`, turn, first: index === 0 });
     // 이 질문 아래에서 이미 발언이 나온 차례. 질문 바로 뒤의 첫 차례에는 구분선이 필요 없다.
     let roundInTurn: number | undefined;
-    for (const run of runsOfTurn(state, turn.id)) {
+    let group: Extract<MeetingTranscriptItem, { type: "parallel" }> | null = null;
+    let groupRound: number | undefined;
+    for (const run of orderParallel(runsOfTurn(state, turn.id))) {
       const runRound = run.meta?.round;
+      const together = run.meta?.parallel === true && run.meta.part === "speak" && !pipeline;
+      // 같은 동시 차례의 둘째 발언부터는 앞 묶음에 넣는다(구분선은 첫 발언 앞에 이미 놓였다).
+      if (together && group && groupRound === runRound) {
+        group.runs.push(run);
+        continue;
+      }
+      group = null;
       if (typeof runRound === "number" && run.meta?.part !== "conclude" && runRound !== round) {
         round = runRound;
         if (open) {
@@ -616,11 +669,18 @@ export function meetingTranscript(state: ChatClientState): MeetingTranscriptItem
         else if (runRound >= 2) items.push({ type: "round", key: `round:${runRound}:${run.id}`, round: runRound, label: `${runRound}회차` });
       }
       if (typeof runRound === "number" && run.meta?.part !== "conclude") roundInTurn = runRound;
+      if (together) {
+        group = { type: "parallel", key: `parallel:${run.id}`, runs: [run] };
+        groupRound = runRound;
+        items.push(group);
+        continue;
+      }
       const step = pipeline ? pipelineStepNumber(pipeline, run.meta?.seatId) : 0;
       items.push({ type: "run", key: `run:${run.id}`, run, ...(step > 0 ? { step } : {}) });
     }
   });
-  return items;
+  // 발언이 하나뿐인 묶음은 보통 발언으로 낸다(나란히 놓을 것이 없다).
+  return items.map((item) => (item.type === "parallel" && item.runs.length === 1 ? { type: "run", key: `run:${item.runs[0].id}`, run: item.runs[0] } : item));
 }
 
 /* ---------- 단계 진행 ---------- */

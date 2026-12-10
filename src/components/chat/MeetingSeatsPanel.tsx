@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, SlidersHorizontal, X } from "lucide-react";
-import type { ChatMeeting, ChatTargetId, ChatTargetInfo, MeetingSeat } from "@/lib/chat/types";
-import { isPipelineMeeting, movedSeatOrder, sanitizePreference, type TargetPreference } from "@/lib/chat/clientState";
+import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Columns3, ListOrdered, SlidersHorizontal, X } from "lucide-react";
+import type { ChatMeeting, ChatTargetId, ChatTargetInfo, MeetingSeat, MeetingSpeak } from "@/lib/chat/types";
+import { isPipelineMeeting, meetingSpeakToggle, movedSeatOrder, sanitizePreference, type TargetPreference } from "@/lib/chat/clientState";
 import { TargetRadios } from "./MeetingSetup";
 import { ModelPopover, SOFT_ACCENT_BORDER, chipDetail } from "./TargetPicker";
 import { ICON_BUTTON, TargetLogo, useTargetNames } from "./agentVisual";
@@ -18,11 +18,38 @@ export interface SeatModelChoice {
 const SLOT = "inline-block min-w-11 shrink-0 sm:min-w-7";
 
 /**
+ * 발언 방식 토글. 글자 없는 단추 하나: 차례로(번호 목록 그림) ↔ 동시에(나란한 칸 그림, 강조색).
+ * 누르면 다음에 시작하는 차례부터 바뀐다(지금 도는 차례는 그대로). 잠긴 동안에는 지금 값을 보이기만 한다.
+ */
+export function SpeakToggle({ meeting, onChange, className = "" }: { meeting: ChatMeeting; onChange: (mode: MeetingSpeak) => void; className?: string }) {
+  const toggle = meetingSpeakToggle(meeting);
+  if (!toggle) return null;
+  const parallel = toggle.mode === "parallel";
+  const label = `발언 방식: ${parallel ? "동시에" : "차례로"}`;
+  return (
+    <button
+      type="button"
+      aria-pressed={parallel}
+      aria-label={label}
+      title={label}
+      data-speak={toggle.mode}
+      disabled={toggle.locked}
+      onClick={() => onChange(parallel ? "sequential" : "parallel")}
+      className={`${ICON_BUTTON} self-center disabled:cursor-not-allowed ${className}`}
+      style={{ color: parallel ? "var(--chat-accent)" : "var(--chat-text-secondary)", background: parallel ? "var(--chat-accent-soft)" : undefined }}
+    >
+      {parallel ? <Columns3 size={16} aria-hidden="true" /> : <ListOrdered size={16} aria-hidden="true" />}
+    </button>
+  );
+}
+
+/**
  * 회의 중에 참석자 순서와 자리의 대상·모델·강도를 바꾸는 패널. 자리 줄 끝의 작은 단추로 연다.
  * 640px 이상은 자리 줄 아래에 뜨고, 그보다 좁으면 화면 아래에서 올라오는 시트다. Esc·바깥 누름으로 닫는다.
  * 줄마다: 배지·이름 / 위·아래 / 모델 / 켜짐·쉼. 간사 자리와 단계 진행에는 순서 단추가 없다.
  * 모델 칸을 누르면 같은 패널 안에서 그 자리의 대상·모델 목록으로 바뀐다(패널 위에 또 띄우지 않는다).
  * 바꾼 것은 곧바로 보낸다 — 화면은 먼저 바뀌고, 서버가 거절하면 되돌아가며 이유가 아래 입력 줄 알림에 나온다.
+ * onSpeak 를 주면 좁은 화면(640px 미만)에서만 패널 맨 위 줄에 발언 방식 토글을 둔다 — 자리가 많아 자리 줄 끝에 둘 자리가 없을 때 쓴다.
  */
 export function MeetingSeatsButton({
   meeting,
@@ -33,6 +60,7 @@ export function MeetingSeatsButton({
   onSeatModel,
   onToggleSeat,
   pendingSeats,
+  onSpeak,
 }: {
   meeting: ChatMeeting;
   targets: ChatTargetInfo[];
@@ -44,6 +72,8 @@ export function MeetingSeatsButton({
   onSeatModel: (seatId: string, choice: SeatModelChoice) => void;
   onToggleSeat?: (seatId: string, active: boolean) => void;
   pendingSeats?: ReadonlySet<string>;
+  /** 좁은 화면에서 패널 맨 위 줄에 둘 발언 방식 토글. 없으면 그리지 않는다. */
+  onSpeak?: (mode: MeetingSpeak) => void;
 }) {
   const naming = useTargetNames();
   const pipeline = isPipelineMeeting(meeting);
@@ -259,7 +289,10 @@ export function MeetingSeatsButton({
                   <strong className="min-w-0 flex-1 truncate text-xs font-semibold">{editingSeat.id === facilitatorSeat?.id ? `간사 ${editingSeat.name}` : editingSeat.name}</strong>
                 </>
               ) : (
-                <strong className="min-w-0 flex-1 truncate pl-1 text-xs font-semibold">{pipeline ? "단계" : "참석자"}</strong>
+                <>
+                  <strong className="min-w-0 flex-1 truncate pl-1 text-xs font-semibold">{pipeline ? "단계" : "참석자"}</strong>
+                  {onSpeak && <SpeakToggle meeting={meeting} onChange={onSpeak} className="sm:hidden" />}
+                </>
               )}
               <button type="button" onClick={() => close(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="닫기" title="닫기">
                 <X size={14} aria-hidden="true" />

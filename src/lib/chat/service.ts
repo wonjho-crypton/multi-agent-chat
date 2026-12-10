@@ -31,7 +31,7 @@ import {
   type Row,
   type RunRow,
 } from "./db.ts";
-import { afterStep, buildMeetingPrompt, buildPipelinePrompt, passedSeatIds, publicMeeting, seatOf, settle, type MeetingStep, type StoredMeeting, type TranscriptEntry } from "./meetingPlan.ts";
+import { afterStep, buildMeetingPrompt, buildPipelinePrompt, orderParallel, passedSeatIds, publicMeeting, seatOf, settleSteps, type MeetingStep, type StoredMeeting, type TranscriptEntry } from "./meetingPlan.ts";
 import { agyModels, claudeModels, codexModels, runAgyModelsCommand, type ModelList } from "./models.ts";
 import {
   catchUp,
@@ -623,17 +623,21 @@ async function launch(runId: string): Promise<void> {
       const attachLines = (t: ChatTurn) => t.attachments.map(attachLine).join("\n");
       const first = ctx.turns[0];
       const transcript: TranscriptEntry[] = [];
+      const mine = meeting.meta;
       for (const t of ctx.turns) {
         if (t.id !== first.id) transcript.push({ kind: "user", text: [t.text, attachLines(t)].filter(Boolean).join("\n") });
-        for (const r of ctx.runs) {
-          if (r.turnId !== t.id || r.id === runId || r.status !== "done" || !r.meta || !r.text.trim()) continue;
+        // 동시 차례의 발언은 끝난 순서가 아니라 자리 순서로 적는다.
+        for (const r of orderParallel(ctx.runs.filter((run) => run.turnId === t.id))) {
+          if (r.id === runId || r.status !== "done" || !r.meta || !r.text.trim()) continue;
+          // 동시 차례: 같은 차례의 다른 답은 보지 못한다(실패 뒤 다시 도는 자리도 같다).
+          if (mine.parallel && r.meta.parallel && r.meta.part === "speak" && r.meta.round === mine.round) continue;
           transcript.push({ kind: "speech", name: r.meta.seatName, round: r.meta.round, part: r.meta.part, text: r.text, seatId: r.meta.seatId });
         }
       }
       const built = (meeting.plan.mode === "pipeline" ? buildPipelinePrompt : buildMeetingPrompt)({
         plan: meeting.plan,
         seat,
-        step: { seatId: meeting.meta.seatId, part: meeting.meta.part, round: meeting.meta.round },
+        step: { seatId: mine.seatId, part: mine.part, round: mine.round, ...(mine.parallel ? { parallel: true } : {}) },
         transcript,
         topicExtra: attachLines(first),
         ...(materials.block ? { materials: materials.block } : {}),
@@ -758,40 +762,91 @@ export function withFinishedSpeeches(db: ReturnType<typeof chatDb>, conversation
  * 진행 상태인 회의에서, 끝난 발언을 반영하고 다음 발언을 시작한다. 발언 중이면 아무것도 하지 않는다.
  * 진행 타이머와 회의 조작(시작·다음 바퀴·이어서)이 부른다. 여러 번 불러도 발언이 겹치지 않는다(트랜잭션 안에서 확인).
  * launch: false 면 끝난 발언을 반영하기만 하고 새 발언은 시작하지 않는다(회의 조작이 계획을 읽기 전에 쓴다 — settleMeeting).
+ *
+ * 차례로 도는 바퀴는 발언 하나(pending)씩, 동시에 도는 바퀴는 아직 차례가 지나지 않은 자리를 한꺼번에(pendings) 시작한다 —
+ * 실행 자체는 보통 대화와 같은 경로(insertRun → launch)다. 같은 서비스에 요청이 여럿 동시에 갈 수 있다.
+ * 동시 차례에서 끝난 자리는 바로 지나간 자리로 옮긴다. 실패·중단된 자리가 있으면 나머지가 끝난 뒤에 멈춘다 — "이어서"는 지나가지 않은 자리만 다시 돌린다.
  */
 export function advanceMeeting(conversationId: string, options: { launch?: boolean } = {}): void {
   const launching = options.launch !== false;
   let changed = false;
-  const started = tx((db) => {
+  const started = tx((db): RunRow[] => {
     let plan = getMeetingPlan(db, conversationId);
-    if (!plan || plan.state !== "running") return null;
-    if (listRunningRuns(db, conversationId).length) return null;
+    if (!plan || plan.state !== "running") return [];
+    const running = listRunningRuns(db, conversationId);
+    const live = new Set(running.map((r) => r.id));
+    const pipeline = plan.mode === "pipeline";
+    /** 저장할 계획을 다듬는다: 빈 목록은 두지 않는다. */
+    const tidy = (next: StoredMeeting): StoredMeeting => {
+      if (!next.pendings?.length) delete next.pendings;
+      if (!next.failed?.length) delete next.failed;
+      return next;
+    };
     const save = (next: StoredMeeting) => {
-      writeMeeting(db, conversationId, next);
+      writeMeeting(db, conversationId, tidy(next));
       changed = true;
     };
+    // 지운 서비스의 자리: 다시 해도 보낼 곳이 없다. 실패 이유는 그 발언 칸에 남기고 회의는 다음 차례로 넘어간다.
+    // 단계 진행은 넘기지 않고 멈춘다 — 빠진 단계의 결과 없이 다음 단계를 돌리지 않는다.
+    const gone = (run: RunRow | null | undefined) => run?.status === "error" && !pipeline && isServiceId(run.target) && !findService(run.target);
     let dirty = false;
+
     if (plan.pending) {
+      if (live.has(plan.pending.runId)) return [];
       const last = getRun(db, plan.pending.runId);
       const step = plan.pending.step;
       if (last?.status === "done" && last.text.trim()) {
         plan = applyFinishedStep(plan, step);
         dirty = true;
-      } else if (last?.status === "error" && plan.mode !== "pipeline" && isServiceId(last.target) && !findService(last.target)) {
-        // 지운 서비스의 자리: 다시 해도 보낼 곳이 없다. 실패 이유는 그 발언 칸에 남기고 회의는 다음 차례로 넘어간다.
-        // 단계 진행은 넘기지 않고 멈춘다 — 빠진 단계의 결과 없이 다음 단계를 돌리지 않는다.
+      } else if (gone(last)) {
         plan = afterStep(plan, step);
         dirty = true;
       } else {
         // 실패·중단: 차례를 넘기지 않고 멈춘다. "이어서"는 같은 자리부터 다시 한다.
         const who = last?.meta?.seatName ?? "발언";
         const failed = last?.status !== "interrupted";
-        const next: StoredMeeting = { ...plan, state: failed ? "error" : "stopped", note: failed ? `${who}: ${last?.errorText || "답을 받지 못했습니다."}` : `${who} ${plan.mode === "pipeline" ? "단계" : "발언"}에서 멈췄습니다.` };
+        const next: StoredMeeting = { ...plan, state: failed ? "error" : "stopped", note: failed ? `${who}: ${last?.errorText || "답을 받지 못했습니다."}` : `${who} ${pipeline ? "단계" : "발언"}에서 멈췄습니다.` };
         delete next.pending;
         save(next);
-        return null;
+        return [];
       }
     }
+
+    // 동시 차례: 끝난 답을 하나씩 반영한다. 실패·중단은 적어 두고 나머지를 기다린다.
+    if (plan.pendings?.length) {
+      const keep: NonNullable<StoredMeeting["pendings"]> = [];
+      const failed = [...(plan.failed ?? [])];
+      for (const pending of plan.pendings) {
+        if (live.has(pending.runId)) {
+          keep.push(pending);
+          continue;
+        }
+        const run = getRun(db, pending.runId);
+        if (run?.status === "done" && run.text.trim()) plan = applyFinishedStep(plan, pending.step);
+        else if (gone(run)) plan = afterStep(plan, pending.step);
+        else failed.push({ seatId: pending.step.seatId, name: run?.meta?.seatName ?? "발언", text: run?.errorText || "답을 받지 못했습니다.", interrupted: run?.status === "interrupted" });
+        dirty = true;
+      }
+      plan = { ...plan, pendings: keep, failed };
+    }
+    const flying = plan.pendings ?? [];
+    const failed = plan.failed ?? [];
+    // 동시 차례의 답이 아직 돈다(또는 이 회의가 모르는 실행이 돌고 있다): 끝날 때까지 기다린다.
+    if (flying.length || running.length) {
+      if (dirty) save(plan);
+      return [];
+    }
+    if (failed.length) {
+      // 차례의 답이 모두 끝났고 실패·중단된 자리가 있다: 멈춘다. 끝난 자리는 지나간 자리로 남아 "이어서" 때 다시 말하지 않는다.
+      const hard = failed.filter((f) => !f.interrupted);
+      const names = (hard.length ? hard : failed).map((f) => f.name).join(", ");
+      const next: StoredMeeting = { ...plan, state: hard.length ? "error" : "stopped", note: hard.length ? `${names}: ${hard[0].text}` : `${names} 발언에서 멈췄습니다.` };
+      delete next.pendings;
+      delete next.failed;
+      save(next);
+      return [];
+    }
+
     // 방어: 이번 바퀴에 끝난 발언이 있는데 계획이 모르는 자리는 지나간 자리로 적는다 — 같은 발언을 두 번 돌리지 않는다.
     const known = withFinishedSpeeches(db, conversationId, plan);
     if (known !== plan) {
@@ -799,48 +854,62 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
       dirty = true;
     }
     const reflected = plan;
-    const settled = settle(plan);
+    const settled = settleSteps(plan);
     plan = settled.plan;
-    if (!settled.step) {
+    const steps = settled.steps;
+    if (!steps.length) {
       delete plan.note;
       save(plan);
-      return null;
+      return [];
     }
     if (!launching) {
-      // 반영만 한다: 다음 발언은 시작하지 않는다.
+      // 반영만 한다: 다음 발언은 시작하지 않고, 그 바퀴의 방식·순서(roundPlan)도 아직 굳히지 않는다.
       if (dirty) save(reflected);
-      return null;
+      return [];
     }
-    const seat = seatOf(plan, settled.step.seatId);
-    if (!seat) {
+    if (steps.some((step) => !seatOf(plan!, step.seatId))) {
       save({ ...plan, state: "error", note: "회의 자리를 찾지 못했습니다." });
-      return null;
+      return [];
     }
     const turns = listTurns(db, conversationId);
     const turn = turns[turns.length - 1];
-    if (!turn) return null;
-    const meta: ChatRunMeta = { seatId: seat.id, seatName: seat.name, ...(seat.role ? { role: seat.role } : {}), round: settled.step.round, part: settled.step.part };
-    const run = insertRun(db, {
-      conversationId,
-      turnId: turn.id,
-      turnSeq: turn.seq,
-      selection: { id: seat.target, ...(seat.model ? { model: seat.model } : {}) },
-      effort: seat.effort,
-      kind: "answer",
-      clientRequestId: null,
-      meta,
-      targetLabel: seat.targetLabel ?? currentTargetLabel(seat.target),
-    });
-    const next: StoredMeeting = { ...plan, pending: { runId: run.id, step: settled.step } };
+    if (!turn) return [];
+    const runs: RunRow[] = [];
+    const pendings: NonNullable<StoredMeeting["pendings"]> = [];
+    let single: StoredMeeting["pending"];
+    for (const step of steps) {
+      const seat = seatOf(plan, step.seatId)!;
+      const meta: ChatRunMeta = {
+        seatId: seat.id,
+        seatName: seat.name,
+        ...(seat.role ? { role: seat.role } : {}),
+        round: step.round,
+        part: step.part,
+        ...(step.parallel ? { parallel: true, slot: step.slot ?? 0 } : {}),
+      };
+      const run = insertRun(db, {
+        conversationId,
+        turnId: turn.id,
+        turnSeq: turn.seq,
+        selection: { id: seat.target, ...(seat.model ? { model: seat.model } : {}) },
+        effort: seat.effort,
+        kind: "answer",
+        clientRequestId: null,
+        meta,
+        targetLabel: seat.targetLabel ?? currentTargetLabel(seat.target),
+      });
+      appendEvent(db, conversationId, run.id, { type: "run.started", run: publicRun(run) });
+      if (step.parallel) pendings.push({ runId: run.id, step });
+      else single = { runId: run.id, step };
+      runs.push(run);
+    }
+    const next: StoredMeeting = { ...plan, ...(single ? { pending: single } : { pendings }) };
     delete next.note;
-    appendEvent(db, conversationId, run.id, { type: "run.started", run: publicRun(run) });
     save(next);
-    return run;
+    return runs;
   });
-  if (started) {
-    markPreparing(started.id, true);
-    void launch(started.id);
-  }
+  for (const run of started) markPreparing(run.id, true);
+  for (const run of started) void launch(run.id);
   if (changed) notifyConversation(conversationId);
   ensureTicker();
 }
