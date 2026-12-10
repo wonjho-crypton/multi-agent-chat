@@ -133,11 +133,11 @@ export function Composer({
             disabled={!canSend || sending}
             title={sendTitle}
             aria-label={sendTitle}
-            className="inline-flex h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-xl px-2.5 text-xs font-semibold transition-[filter,opacity] duration-150 hover:brightness-110 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:h-9"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-[filter,opacity] duration-150 hover:brightness-110 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:h-9 sm:w-9"
             style={{ background: "var(--chat-accent)", color: "var(--chat-bg)" }}
           >
             {sending ? <Loader2 size={14} aria-hidden="true" className="motion-safe:animate-spin" /> : interrupting ? <Zap size={14} aria-hidden="true" /> : <SendHorizontal size={14} aria-hidden="true" />}
-            <span className={interrupting || retrying ? "" : "sr-only sm:not-sr-only"}>{sendLabel}</span>
+            <span className="sr-only">{sendLabel}</span>
           </button>
         </div>
         {interrupting && (

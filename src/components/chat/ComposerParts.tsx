@@ -122,8 +122,8 @@ export function AttachButton({ onAddFiles }: { onAddFiles: (files: File[]) => vo
           aria-haspopup="menu"
           aria-label="사진·파일 붙이기"
           title="사진·파일"
-          className="inline-flex h-11 w-11 items-center justify-center rounded-xl border transition-colors duration-150 hover:brightness-110 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] sm:h-9 sm:w-9"
-          style={{ borderColor: "var(--chat-accent)", background: "var(--chat-accent-soft)", color: "var(--chat-accent)" }}
+          className="inline-flex h-11 w-11 items-center justify-center rounded-full transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] sm:h-9 sm:w-9"
+          style={{ color: "var(--chat-text-secondary)" }}
         >
           <Plus size={16} aria-hidden="true" className={`transition-transform duration-150 ${menuOpen ? "rotate-45" : ""}`} />
         </button>
