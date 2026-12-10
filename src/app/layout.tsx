@@ -1,8 +1,9 @@
 import type { Metadata, Viewport } from "next";
+import { APP_NAME } from "@/lib/chat/appInfo";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Multi Model Chat",
+  title: APP_NAME,
   description: "여러 모델에 같은 글을 보내고 답을 나란히 보는 채팅",
 };
 
