@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  ChatRunPhase,
   ChatAttachment,
   ChatCarryInfo,
   ChatConversationKind,
@@ -207,6 +208,8 @@ export interface RunRuntimeState {
   local?: { prompt: string };
   /** local: 붙인 자료 가운데 그대로 전하지 못한 것. 화면에는 ChatRun.delivery 로 나간다. */
   delivery?: ChatRunDelivery;
+  /** 도구가 마지막으로 알린 일(생각·단계 작업·대화 정리). 앱 상태 표시가 읽는다. */
+  phase?: ChatRunPhase;
 }
 
 export interface RunRow extends ChatRun {

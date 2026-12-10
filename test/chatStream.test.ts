@@ -71,11 +71,11 @@ describe("채팅 — CLI 진행 출력 파서 (실제 출력 fixtures)", () => {
 
   it("도구 사용·thinking·모르는 줄·JSON 아닌 줄", () => {
     assert.deepEqual(parseCliLine("claude", JSON.stringify({ type: "stream_event", event: { type: "content_block_start", index: 1, content_block: { type: "tool_use", name: "WebSearch" } } })), [
-      { kind: "status", text: "도구: WebSearch", step: true },
+      { kind: "status", text: "도구: WebSearch", step: true, phase: "working" },
     ]);
     assert.deepEqual(parseCliLine("claude", JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "속생각" } } })), []);
     assert.deepEqual(parseCliLine("codex", JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "ls -la", exit_code: 0 } })), [
-      { kind: "status", text: "명령 실행: ls -la (종료 0)", step: true },
+      { kind: "status", text: "명령 실행: ls -la (종료 0)", step: true, phase: "working" },
     ]);
     assert.deepEqual(parseCliLine("codex", JSON.stringify({ type: "turn.failed", error: { message: "quota" } })), [{ kind: "error", text: "quota" }]);
     for (const t of ["claude", "codex", "agy"] as const) {
@@ -128,7 +128,7 @@ describe("채팅 — CLI 진행 출력 파서 (실제 출력 fixtures)", () => {
       { kind: "model", model: "gemini-4-neon-low" },
     ]);
     assert.deepEqual(parseCliLine("agy", JSON.stringify({ event: "step_update", step_update: { step_type: "tool", tool_name: "read_file", state: "DONE" } })), [
-      { kind: "status", text: "도구: read_file", step: true },
+      { kind: "status", text: "도구: read_file", step: true, phase: "working" },
     ]);
   });
 

@@ -374,6 +374,7 @@ function applyRecords(db: DatabaseSync, run: RunRow, records: StreamRecord[], pa
       }
     } else if (rec.kind === "status") {
       statusText = rec.text;
+      if (rec.phase) runtime.phase = rec.phase;
       if (rec.step) steps = pushStep(steps, rec.text);
       appendEvent(db, run.conversationId, run.id, { type: "run.status", runId: run.id, text: rec.text, ...(rec.step ? { step: true } : {}) });
       wrote = true;

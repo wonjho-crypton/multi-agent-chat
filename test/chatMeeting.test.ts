@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ChatMeeting, ChatSnapshot, MeetingState } from "../src/lib/chat/types.ts";
+import { mascotState } from "../src/lib/chat/appStatus.ts";
 import { parsePipelineText } from "../src/lib/chat/pipelineParse.ts";
 import { afterStep, autoSeatName, buildMeetingPrompt, buildPipelinePrompt, fitTranscript, isAutoSeatName, nameSeats, passedSeatIds, publicMeeting, reorderSeats, settle, type MeetingStep, type StoredMeeting, type TranscriptEntry } from "../src/lib/chat/meetingPlan.ts";
 
@@ -188,6 +189,16 @@ case "$mode" in
   fail) echo "boom: 실패했습니다" >&2; exit 3;;
   slow) sleep 30; exit 0;;
   hold) while [ ! -f "$D/go" ]; do sleep 0.03; done;;
+  status)
+    # 앱 상태 확인용: claude 는 대화를 정리하는 중이라고 알리고, codex 는 글에 "명령"이 있으면 명령을 실행하는 중에, 아니면 아무것도 내지 않고 기다린다.
+    p=""; for a in "$@"; do p="$a"; done
+    if [ "$name" = "claude" ]; then
+      printf '{"type":"system","subtype":"init","session_id":"c-%s"}\n{"type":"system","subtype":"status","session_id":"c-%s","status":"compacting"}\n' "$n" "$n"
+    else
+      case "$p" in *명령*) printf '{"type":"thread.started","thread_id":"t-%s"}\n{"type":"turn.started"}\n{"type":"item.started","item":{"id":"c","type":"command_execution","command":"ls"}}\n' "$n";; esac
+    fi
+    while [ ! -f "$D/go" ]; do sleep 0.03; done
+    [ "$name" = "claude" ] && printf '{"type":"system","subtype":"compact_boundary","session_id":"c-%s","compact_metadata":{"trigger":"auto","pre_tokens":1000}}\n' "$n";;
 esac
 if [ "$name" = "codex" ]; then
   printf '{"type":"thread.started","thread_id":"t-%s"}\\n{"type":"turn.started"}\\n{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"발언-%s"}}\\n{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}\\n' "$n" "$n"
@@ -202,6 +213,8 @@ type Service = typeof import("../src/lib/chat/service.ts");
 type Meetings = typeof import("../src/lib/chat/meetingService.ts");
 type Runner = typeof import("../src/lib/chat/runner.ts");
 type Db = typeof import("../src/lib/chat/db.ts");
+type Status = typeof import("../src/lib/chat/statusService.ts");
+let status: Status;
 let service: Service;
 let meetings: Meetings;
 let runner: Runner;
@@ -262,6 +275,7 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     meetings = await import("../src/lib/chat/meetingService.ts");
     runner = await import("../src/lib/chat/runner.ts");
     db = await import("../src/lib/chat/db.ts");
+    status = await import("../src/lib/chat/statusService.ts");
   });
 
   beforeEach(() => {
@@ -885,6 +899,61 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     assert.equal(fs.existsSync(path.join(root, "work")), true, "작업 폴더의 뿌리는 남는다");
     await assert.rejects(meetings.meetingAction(pid, { action: "resume" }), (e: unknown) => service.toHttpError(e).status === 404);
     assert.deepEqual(service.listConversations(), []);
+  });
+
+  it("앱 상태: 실행 중인 답마다 지금 하는 일을 알려 주고, 넷 이상이면 일이 많음이다", async () => {
+    const waitPhases = async (want: string) => {
+      const start = Date.now();
+      let got = "";
+      while (Date.now() - start < 10_000) {
+        got = (await status.getAppStatus()).running.map((r) => r.phase).join(",");
+        if (got === want) return;
+        await sleep(40);
+      }
+      throw new Error(`timeout: ${got} (want ${want})`);
+    };
+    const stateNow = async () => mascotState((await status.getAppStatus()).running.map((r) => r.phase));
+    assert.deepEqual(await status.getAppStatus(), { running: [] });
+    assert.equal(await stateNow(), "rest");
+
+    // 생각 중: 아직 아무것도 내지 않은 답.
+    fs.writeFileSync(path.join(fakeDir, "mode"), "status");
+    const a = service.createConversation();
+    await service.sendTurn(a.id, { text: "첫 질문", targets: [{ id: "codex" }], clientRequestId: rid() });
+    const first = await status.getAppStatus();
+    const titleA = (await service.getSnapshot(a.id)).conversation.title;
+    assert.deepEqual(first.running.map((r) => [r.conversationId, r.title, r.target, r.label, r.phase]), [[a.id, titleA, "codex", "Codex", "thinking"]]);
+    assert.ok(first.running[0].runId && first.running[0].startedAt);
+    assert.equal(await stateNow(), "thinking");
+
+    // 작업 중: 도구가 명령을 실행하는 중(다른 대화의 답도 함께 센다).
+    const b = service.createConversation();
+    await service.sendTurn(b.id, { text: "명령을 실행하는 질문", targets: [{ id: "codex" }], clientRequestId: rid() });
+    await waitPhases("thinking,working");
+    assert.equal(await stateNow(), "working");
+
+    // 대화 정리 중: 도구가 그렇게 알린 때만이다.
+    const c = service.createConversation();
+    await service.sendTurn(c.id, { text: "셋째 질문", targets: [{ id: "claude" }], clientRequestId: rid() });
+    await waitPhases("thinking,working,compacting");
+    assert.equal(await stateNow(), "compacting");
+
+    // 회의의 발언은 자리 이름으로 알린다. 넷이 함께 돌면 일이 많음.
+    const meeting = await meetings.createMeeting({ topic: "주제", seats: [{ target: "codex", name: "가" }, { target: "codex", name: "나" }], facilitator: { type: "none" }, rounds: 1, clientRequestId: rid() });
+    await waitPhases("thinking,working,compacting,thinking");
+    const four = await status.getAppStatus();
+    assert.deepEqual([four.running[3].conversationId, four.running[3].label, four.running[3].title], [meeting.conversation.id, "가", "주제"]);
+    assert.equal(await stateNow(), "busy");
+
+    // 풀어 주면 모두 끝나고 쉼으로 돌아간다. 정리했다는 줄은 그 답의 작업 내역에 남는다.
+    release();
+    await waitState(meeting.conversation.id, "done");
+    await waitPhases("");
+    assert.equal(await stateNow(), "rest");
+    const compacted = (await service.getSnapshot(c.id)).runs[0];
+    assert.equal(compacted.status, "done");
+    assert.deepEqual(compacted.steps.map((step) => step.text).filter((text) => text.startsWith("대화 정리")), ["대화 정리 중", "대화 정리함"]);
+    assert.equal((await service.getSnapshot(b.id)).runs[0].status, "done");
   });
 });
 

@@ -636,3 +636,24 @@ export const CHAT_TEXT_EXTENSIONS: readonly string[] = [
 export const CHAT_FILE_EXTENSIONS: readonly string[] = [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ...CHAT_TEXT_EXTENSIONS];
 /** 올릴 수 있는 파일을 한 줄로 알릴 때 쓰는 글(확장자를 다 늘어놓지 않는다). */
 export const CHAT_FILE_HINT = "PDF·오피스 문서, 글 파일(txt·md·csv·json·코드 등)";
+
+/** 실행 중인 답 하나가 지금 하는 일. 정리 중(compacting)은 도구가 그렇게 알린 때만이다. */
+export type ChatRunPhase = "thinking" | "working" | "compacting";
+
+/** GET /api/chat/status 의 한 줄: 앱 전체에서 실행 중인 답 하나. */
+export interface ChatAppStatusRun {
+  runId: string;
+  conversationId: string;
+  /** 대화 제목. */
+  title: string;
+  target: ChatTargetId;
+  /** 답하는 쪽의 이름(회의면 자리 이름). */
+  label: string;
+  phase: ChatRunPhase;
+  startedAt: string;
+}
+
+/** GET /api/chat/status 응답. */
+export interface ChatAppStatus {
+  running: ChatAppStatusRun[];
+}

@@ -1,4 +1,4 @@
-import type { ChatRunUsage, ChatUsageLimit } from "./types.ts";
+import type { ChatRunPhase, ChatRunUsage, ChatUsageLimit } from "./types.ts";
 import { claudeLimitsFromEvent } from "./usageLimits.ts";
 
 /**
@@ -16,8 +16,8 @@ export type StreamRecord =
   | { kind: "delta"; text: string }
   /** codex 의 완성된 답 한 덩어리(여러 개면 빈 줄로 이어 붙인다). */
   | { kind: "answer"; text: string }
-  /** 진행 상태. step 이면 작업 상세에도 남긴다. */
-  | { kind: "status"; text: string; step: boolean }
+  /** 진행 상태. step 이면 작업 상세에도 남긴다. phase 가 있으면 그 실행이 지금 하는 일을 바꾼다. */
+  | { kind: "status"; text: string; step: boolean; phase?: ChatRunPhase }
   /** 구독 한도 사용률(claude rate_limit_event). 같은 실행 안에서 여러 번 올 수 있다. */
   | { kind: "limits"; limits: ChatUsageLimit[] }
   /** 최종 결과 줄(claude result / agy result). */
@@ -89,7 +89,10 @@ function parseClaude(obj: Obj): StreamRecord[] {
       if (str(obj.model)) out.push({ kind: "model", model: String(obj.model) });
       return out;
     }
-    if (obj.subtype === "status" && obj.status === "requesting") return [{ kind: "status", text: "응답 요청 중", step: false }];
+    if (obj.subtype === "status" && obj.status === "requesting") return [{ kind: "status", text: "응답 요청 중", step: false, phase: "thinking" }];
+    // 긴 대화를 줄이는 중. status 줄의 모양은 fixture(requesting)로, "compacting" 값과 compact_boundary 는 Agent SDK 문서로 확인했다.
+    if (obj.subtype === "status" && obj.status === "compacting") return [{ kind: "status", text: "대화 정리 중", step: true, phase: "compacting" }];
+    if (obj.subtype === "compact_boundary") return [{ kind: "status", text: "대화 정리함", step: true, phase: "thinking" }];
     return [];
   }
   if (type === "stream_event") {
@@ -104,9 +107,9 @@ function parseClaude(obj: Obj): StreamRecord[] {
       const block = asObj(ev.content_block);
       if (block?.type === "tool_use" || block?.type === "server_tool_use") {
         const name = str(block.name) || "도구";
-        return [{ kind: "status", text: `도구: ${name}`, step: true }];
+        return [{ kind: "status", text: `도구: ${name}`, step: true, phase: "working" }];
       }
-      if (block?.type === "thinking") return [{ kind: "status", text: "생각 중", step: false }];
+      if (block?.type === "thinking") return [{ kind: "status", text: "생각 중", step: false, phase: "thinking" }];
       return [];
     }
     return [];
@@ -190,14 +193,25 @@ function codexItemSummary(item: Obj): string {
   return type;
 }
 
+/** codex 항목이 뜻하는 일: 생각(reasoning)은 생각 중, 명령·파일·검색·도구는 작업 중, 경고(error)는 바꾸지 않는다. */
+function codexItemPhase(item: Obj): ChatRunPhase | undefined {
+  if (item.type === "reasoning") return "thinking";
+  if (item.type === "error") return undefined;
+  return "working";
+}
+
+function withPhase(record: { kind: "status"; text: string; step: boolean }, phase: ChatRunPhase | undefined): StreamRecord {
+  return phase ? { ...record, phase } : record;
+}
+
 function parseCodex(obj: Obj): StreamRecord[] {
   const type = str(obj.type);
   if (type === "thread.started" && str(obj.thread_id)) return [{ kind: "session", sessionId: String(obj.thread_id) }];
-  if (type === "turn.started") return [{ kind: "status", text: "작업 시작", step: false }];
+  if (type === "turn.started") return [{ kind: "status", text: "작업 시작", step: false, phase: "thinking" }];
   if (type === "item.started" || type === "item.updated") {
     const item = asObj(obj.item);
     if (!item || item.type === "agent_message") return [];
-    return [{ kind: "status", text: codexItemSummary(item), step: false }];
+    return [withPhase({ kind: "status", text: codexItemSummary(item), step: false }, codexItemPhase(item))];
   }
   if (type === "item.completed") {
     const item = asObj(obj.item);
@@ -206,7 +220,7 @@ function parseCodex(obj: Obj): StreamRecord[] {
       const text = str(item.text);
       return text && text.trim() ? [{ kind: "answer", text }] : [];
     }
-    return [{ kind: "status", text: codexItemSummary(item), step: true }];
+    return [withPhase({ kind: "status", text: codexItemSummary(item), step: true }, codexItemPhase(item))];
   }
   if (type === "turn.completed") {
     const usage = asObj(obj.usage);
@@ -250,7 +264,7 @@ function parseAgy(obj: Obj): StreamRecord[] {
     if (stepType === "user_input") return out;
     const done = step.state === "DONE";
     const tool = stepType === "tool" ? str(step.tool_name) : null;
-    return [{ kind: "status", text: tool ? `도구: ${tool}` : stepType, step: done }, ...out];
+    return [withPhase({ kind: "status", text: tool ? `도구: ${tool}` : stepType, step: done }, tool ? "working" : undefined), ...out];
   }
   if (event === "result") {
     const result = asObj(obj.result);

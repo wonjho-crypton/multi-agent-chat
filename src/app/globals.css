@@ -110,3 +110,110 @@ main :where(p, li, td, th, pre, code, a, span, strong) {
   background: var(--chat-border);
   pointer-events: none;
 }
+
+/*
+ * 왼쪽 위 마스코트. 그림은 public/mascot/ 의 상태별 PNG 이고, 움직임은 transform·opacity 만 쓴다.
+ * 움직임을 줄이는 설정에서는 그림과 표시만 바뀌고 움직이지 않는다.
+ */
+.mascot-body {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 92%;
+}
+.mascot-pose {
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+.mascot-pose[data-on="true"] {
+  opacity: 1;
+}
+.mascot-mark {
+  position: absolute;
+  pointer-events: none;
+}
+.mascot-z {
+  opacity: 0.8;
+  animation: mascot-z 2.8s ease-out infinite;
+}
+.mascot-dots > i {
+  display: block;
+  width: 3px;
+  height: 3px;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: mascot-dot 1.2s ease-in-out infinite;
+}
+.mascot-dots > i:nth-child(2) {
+  animation-delay: 0.18s;
+}
+.mascot-dots > i:nth-child(3) {
+  animation-delay: 0.36s;
+}
+.mascot-sweat {
+  animation: mascot-sweat 1.4s ease-in infinite;
+}
+[data-mascot="rest"] .mascot-body {
+  animation: mascot-breathe 4.2s ease-in-out infinite;
+}
+[data-mascot="thinking"] .mascot-body {
+  animation: mascot-ponder 2.6s ease-in-out infinite;
+}
+[data-mascot="working"] .mascot-body {
+  animation: mascot-tap 0.64s ease-in-out infinite;
+}
+[data-mascot="compacting"] .mascot-body {
+  animation: mascot-squash 1.2s ease-in-out infinite;
+}
+[data-mascot="busy"] .mascot-body {
+  animation: mascot-wobble 1.7s ease-in-out infinite;
+}
+@keyframes mascot-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.05); }
+}
+@keyframes mascot-ponder {
+  0%, 100% { transform: rotate(-4deg); }
+  50% { transform: rotate(4deg); }
+}
+@keyframes mascot-tap {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.5px); }
+}
+@keyframes mascot-squash {
+  0%, 100% { transform: scale(1, 1); }
+  35% { transform: scale(1.12, 0.82); }
+  65% { transform: scale(0.95, 1.06); }
+}
+@keyframes mascot-wobble {
+  0%, 100% { transform: translateY(1px) rotate(-8deg); }
+  50% { transform: translateY(1.5px) rotate(2deg); }
+}
+@keyframes mascot-z {
+  0% { opacity: 0; transform: translate(0, 2px) scale(0.7); }
+  30% { opacity: 0.9; }
+  100% { opacity: 0; transform: translate(3px, -5px) scale(1); }
+}
+@keyframes mascot-dot {
+  0%, 60%, 100% { opacity: 0.3; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-1.5px); }
+}
+@keyframes mascot-sweat {
+  0% { opacity: 0; transform: translateY(-2px) scale(0.8); }
+  25% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(5px) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mascot-body,
+  .mascot-z,
+  .mascot-dots > i,
+  .mascot-sweat {
+    animation: none !important;
+  }
+  .mascot-pose {
+    transition: none;
+  }
+  [data-mascot="busy"] .mascot-body {
+    transform: translateY(1px) rotate(-6deg);
+  }
+}

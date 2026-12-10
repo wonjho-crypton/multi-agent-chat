@@ -66,7 +66,9 @@ import { MeetingSetup, type MeetingStartRequest } from "./MeetingSetup";
 import { MeetingBar, MeetingCostButton, MeetingSeatStrip, MeetingStatusLine, MeetingTranscript, type MeetingControlRequest } from "./MeetingView";
 import { TurnView } from "./TurnView";
 import { ICON_BUTTON, TargetNamesProvider, type TargetNames } from "./agentVisual";
+import { Mascot } from "./Mascot";
 import { SettingsPanel } from "./SettingsPanel";
+import { useAppStatus } from "./useAppStatus";
 
 const API = "/api/chat";
 const STORAGE_KEY = "mmc:selection";
@@ -488,6 +490,8 @@ export function ChatApp() {
 
   // 회의실 대화인지. 스냅샷이 오기 전에는 목록의 kind 로 먼저 안다(보통 입력칸이 잠깐 보였다 바뀌지 않게).
   const meeting = state.conversation?.id === cid ? state.meeting : null;
+  // 왼쪽 위 마스코트: 앱 전체에서 실행 중인 답. 이 대화에서 답이 돌거나 회의가 진행 중이면 자주 묻는다.
+  const appStatus = useAppStatus(anyRunning || meeting?.state === "running");
   const listedKind = useMemo(() => conversations.find((item) => item.id === cid)?.kind, [conversations, cid]);
   const isMeeting = !!cid && (!!meeting || state.conversation?.kind === "meeting" || (!state.conversation && listedKind === "meeting"));
   // 단계 진행인지는 회의 상태가 와야 안다(대화 목록에는 방식이 없다).
@@ -1026,11 +1030,12 @@ export function ChatApp() {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* relative: 회의 비용 펼침(MeetingCostButton)이 이 줄 폭 안에 놓인다. */}
         <header className="relative flex min-h-12 min-w-0 items-center gap-2 border-b px-3 py-1 sm:min-h-14 sm:gap-3 sm:px-4" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
+          <Mascot runs={appStatus.runs} justFinished={appStatus.justFinished} onOpenConversation={(id) => goToConversation(id)} />
           {/* 회의실에서는 대상별 로고 줄을 쓰지 않는다 — 같은 대상이 여러 자리에 앉으므로 아래 자리 줄(MeetingSeatStrip)이 대신한다. */}
           {!setupOpen && !isMeeting && <AgentStrip ids={stripIds} latest={latest} now={now} />}
           {(setupOpen || isMeeting) && (isPipeline
-            ? <Workflow size={16} aria-hidden="true" className="shrink-0" style={{ color: "var(--chat-text-muted)" }} />
-            : <Users size={16} aria-hidden="true" className="shrink-0" style={{ color: "var(--chat-text-muted)" }} />)}
+            ? <Workflow size={16} aria-hidden="true" className="hidden shrink-0 sm:block" style={{ color: "var(--chat-text-muted)" }} />
+            : <Users size={16} aria-hidden="true" className="hidden shrink-0 sm:block" style={{ color: "var(--chat-text-muted)" }} />)}
           <div className="flex min-w-0 flex-1 flex-col">
             <h1 className="min-w-0 truncate text-xs font-semibold tracking-[-0.01em] sm:text-sm" title={activeTitle}>{activeTitle}</h1>
             {isMeeting && meeting && <MeetingStatusLine meeting={meeting} />}
