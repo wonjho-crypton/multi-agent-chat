@@ -110,6 +110,52 @@ export function RoundStepper({
   );
 }
 
+/** 모델 목록 머리에 놓는 대상 고르기(로고 단추 줄)와 고른 대상의 이름. 회의 준비 화면의 자리와, 회의 중 자리 패널이 함께 쓴다. */
+export function TargetRadios({
+  targets,
+  value,
+  name,
+  reason,
+  onPick,
+}: {
+  targets: ChatTargetInfo[];
+  value: ChatTargetId;
+  /** 고른 대상의 이름. */
+  name: string;
+  /** 고른 대상을 지금 쓸 수 없는 이유(없으면 null). */
+  reason: string | null;
+  onPick: (id: ChatTargetId) => void;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1 px-1 pt-1">
+      <div role="radiogroup" aria-label="대상" className="flex min-w-0 flex-wrap gap-1">
+        {targets.map((target) => {
+          const on = target.id === value;
+          const targetName = target.label;
+          return (
+            <button
+              key={target.id}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              aria-label={targetName}
+              disabled={!target.available}
+              onClick={() => onPick(target.id)}
+              title={target.available ? targetName : `${targetName}: ${target.reason ?? "쓸 수 없음"}`}
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-7 sm:min-w-7"
+              style={{ borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)", background: on ? "var(--chat-accent-soft)" : "transparent" }}
+            >
+              <TargetLogo target={target.id} name={target.label} size={14} />
+            </button>
+          );
+        })}
+      </div>
+      <strong className="min-w-0 break-words text-[11px]">{name}</strong>
+      {reason && <p className="break-words text-[10px] [overflow-wrap:anywhere]" style={{ color: "var(--chat-warn)" }}>{reason}</p>}
+    </div>
+  );
+}
+
 /**
  * 자리 하나의 대상·모델·추론 강도. 버튼을 누르면 아래로 목록이 열리고, 목록 머리에서 대상을 바꾼다.
  * 목록은 가까운 position:relative 조상(자리 줄) 폭 안에 놓인다 — 좁은 화면에서도 밖으로 나가지 않는다.
@@ -195,32 +241,7 @@ function SeatModelPicker({
           left={0}
           placement="below"
           header={
-            <div className="flex min-w-0 flex-col gap-1 px-1 pt-1">
-              <div role="radiogroup" aria-label="대상" className="flex min-w-0 flex-wrap gap-1">
-                {targets.map((target) => {
-                  const on = target.id === info.id;
-                  const targetName = target.label;
-                  return (
-                    <button
-                      key={target.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={on}
-                      aria-label={targetName}
-                      disabled={!target.available}
-                      onClick={() => pickTarget(target.id)}
-                      title={target.available ? targetName : `${targetName}: ${target.reason ?? "쓸 수 없음"}`}
-                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-7 sm:min-w-7"
-                      style={{ borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)", background: on ? "var(--chat-accent-soft)" : "transparent" }}
-                    >
-                      <TargetLogo target={target.id} name={target.label} size={14} />
-                    </button>
-                  );
-                })}
-              </div>
-              <strong className="min-w-0 break-words text-[11px]">{name}</strong>
-              {reason && <p className="break-words text-[10px] [overflow-wrap:anywhere]" style={{ color: "var(--chat-warn)" }}>{reason}</p>}
-            </div>
+            <TargetRadios targets={targets} value={info.id} name={name} reason={reason} onPick={pickTarget} />
           }
         />
       )}

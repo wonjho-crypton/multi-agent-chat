@@ -643,6 +643,36 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     assert.deepEqual(ps.runs.map((r) => r.delivery), [undefined, { undelivered: ["도면.png"] }]);
   });
 
+  it("회의 도중 자리를 도구에서 서비스로 바꾸면 그 자리의 다음 발언부터 서비스로 간다", async () => {
+    const created = await meetings.createMeeting({ seats: [{ target: "codex" }, { target: "codex", name: "검토자" }], clientRequestId: rid() });
+    const id = created.conversation.id;
+    await meetings.meetingAction(id, { action: "remark", text: "첫 주제", clientRequestId: rid() });
+    let snap = await waitMeetingDone(id);
+    assert.deepEqual(snap.runs.map((r) => `${r.meta?.seatName}:${r.target}`), ["Codex:codex", "검토자:codex"]);
+    assert.equal(chats().length, 0);
+    // 첫 자리를 서비스로 옮긴다. 자동으로 붙은 이름은 서비스 이름이 되고, 자리에 서비스 이름이 적힌다.
+    const moved = await meetings.meetingAction(id, { action: "seatModel", seatId: "s1", target: "local", model: "fake-large" });
+    assert.deepEqual(moved.meeting.seats[0], { id: "s1", target: "local", targetLabel: "Local", model: "fake-large", name: "Local" });
+    assert.deepEqual(moved.meeting.seats[1], created.meeting.seats[1]);
+    await meetings.meetingAction(id, { action: "remark", text: "둘째 글", clientRequestId: rid() });
+    snap = await waitMeetingDone(id);
+    assert.deepEqual(snap.runs.map((r) => `${r.meta?.round}:${r.meta?.seatName}:${r.target}:${r.model ?? ""}:${r.status}`), [
+      "1:Codex:codex::done", "1:검토자:codex::done", "2:Local:local:fake-large:done", "2:검토자:codex::done",
+    ], "지난 발언의 도구 표시는 그대로다");
+    assert.equal(chats().length, 1, "바꾼 자리의 발언만 서비스로 갔다");
+    assert.equal(chats()[0].body!.model, "fake-large");
+    const sent = chats()[0].body!.messages![0].content;
+    assert.ok(sent.includes("- Local\n- 검토자 (Codex)"), sent.slice(0, 400));
+    assert.ok(sent.includes('당신은 참석자 "Local"입니다.'));
+    assert.ok(sent.includes("(1바퀴 · Codex) "), "앞 발언은 그때의 이름으로 남는다");
+    // 모델을 비우면 서비스의 기본 모델을 적어 둔다. 목록에 없는 모델은 거절한다.
+    const def = await meetings.meetingAction(id, { action: "seatModel", seatId: "s2", target: "local" });
+    assert.deepEqual(def.meeting.seats[1], { id: "s2", target: "local", targetLabel: "Local", model: "fake-small", name: "검토자" });
+    await assert.rejects(meetings.meetingAction(id, { action: "seatModel", seatId: "s2", target: "local", model: "없는-모델" }), (e: unknown) => service.toHttpError(e).status === 400);
+    // 설치되지 않은 도구로는 옮기지 못한다.
+    await assert.rejects(meetings.meetingAction(id, { action: "seatModel", seatId: "s2", target: "claude" }), (e: unknown) => service.toHttpError(e).status === 400 && service.toHttpError(e).body.error === "Claude Code: 설치 안 됨");
+  });
+
   it("서버 재시작으로 요청을 잃은 실행은 끊긴 것으로 끝난다", async () => {
     mode = "slow";
     const conv = service.createConversation();

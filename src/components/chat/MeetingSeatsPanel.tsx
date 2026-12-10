@@ -1,0 +1,279 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, SlidersHorizontal, X } from "lucide-react";
+import type { ChatMeeting, ChatTargetId, ChatTargetInfo, MeetingSeat } from "@/lib/chat/types";
+import { isPipelineMeeting, movedSeatOrder, sanitizePreference, type TargetPreference } from "@/lib/chat/clientState";
+import { TargetRadios } from "./MeetingSetup";
+import { ModelPopover, SOFT_ACCENT_BORDER, chipDetail } from "./TargetPicker";
+import { ICON_BUTTON, TargetLogo, useTargetNames } from "./agentVisual";
+
+export interface SeatModelChoice {
+  target: ChatTargetId;
+  model?: string;
+  effort?: string;
+}
+
+/** 순서 단추 자리만큼 비워 두는 칸 — 순서 단추가 없는 줄(간사·단계)도 모델 칸이 같은 자리에 선다. */
+const SLOT = "inline-block min-w-11 shrink-0 sm:min-w-7";
+
+/**
+ * 회의 중에 참석자 순서와 자리의 대상·모델·강도를 바꾸는 패널. 자리 줄 끝의 작은 단추로 연다.
+ * 640px 이상은 자리 줄 아래에 뜨고, 그보다 좁으면 화면 아래에서 올라오는 시트다. Esc·바깥 누름으로 닫는다.
+ * 줄마다: 배지·이름 / 위·아래 / 모델 / 켜짐·쉼. 간사 자리와 단계 진행에는 순서 단추가 없다.
+ * 모델 칸을 누르면 같은 패널 안에서 그 자리의 대상·모델 목록으로 바뀐다(패널 위에 또 띄우지 않는다).
+ * 바꾼 것은 곧바로 보낸다 — 화면은 먼저 바뀌고, 서버가 거절하면 되돌아가며 이유가 아래 입력 줄 알림에 나온다.
+ */
+export function MeetingSeatsButton({
+  meeting,
+  targets,
+  prefs,
+  onOpenModels,
+  onReorder,
+  onSeatModel,
+  onToggleSeat,
+  pendingSeats,
+}: {
+  meeting: ChatMeeting;
+  targets: ChatTargetInfo[];
+  /** 보통 대화에서 대상별로 기억한 모델·강도. 대상을 바꿀 때 처음 값으로 쓴다. */
+  prefs: Partial<Record<ChatTargetId, TargetPreference>>;
+  onOpenModels?: (id: ChatTargetId) => void;
+  /** 참석자 자리 전부를 새 순서로. */
+  onReorder: (seatIds: string[]) => void;
+  onSeatModel: (seatId: string, choice: SeatModelChoice) => void;
+  onToggleSeat?: (seatId: string, active: boolean) => void;
+  pendingSeats?: ReadonlySet<string>;
+}) {
+  const naming = useTargetNames();
+  const pipeline = isPipelineMeeting(meeting);
+  const title = pipeline ? "단계 모델" : "참석자 순서·모델";
+  const [open, setOpen] = useState(false);
+  // 모델을 고르는 중인 자리. 없으면 자리 목록.
+  const [editing, setEditing] = useState<string | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // 줄이 자리를 바꾼 뒤, 목록으로 돌아온 뒤에 초점을 돌려놓을 단추(data-seat-control 값, 앞의 것부터 시도). n 은 요청 번호 — 한 번만 옮긴다.
+  const [focusWant, setFocusWant] = useState<{ keys: string[]; n: number } | null>(null);
+  const focusDoneRef = useRef(0);
+  const wantFocus = (keys: string[]) => setFocusWant((current) => ({ keys, n: (current?.n ?? 0) + 1 }));
+  const editingRef = useRef<string | null>(null);
+  useEffect(() => { editingRef.current = editing; }, [editing]);
+
+  const close = (returnFocus: boolean) => {
+    setOpen(false);
+    setEditing(null);
+    if (returnFocus) buttonRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    panelRef.current?.focus();
+    const onPointer = (event: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
+        setOpen(false);
+        setEditing(null);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (editingRef.current) {
+        // 모델 목록에서는 자리 목록으로 돌아가고, 그 자리의 모델 칸에 초점을 둔다.
+        const seatId = editingRef.current;
+        setFocusWant((current) => ({ keys: [`${seatId}:model`], n: (current?.n ?? 0) + 1 }));
+        setEditing(null);
+      } else {
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const order = meeting.seats.map((seat) => seat.id).join(" ");
+  useEffect(() => {
+    if (!focusWant || editing || focusDoneRef.current === focusWant.n) return;
+    focusDoneRef.current = focusWant.n;
+    for (const key of focusWant.keys) {
+      const el = panelRef.current?.querySelector<HTMLButtonElement>(`[data-seat-control="${CSS.escape(key)}"]`);
+      if (el && !el.disabled) {
+        el.focus();
+        return;
+      }
+    }
+  }, [order, editing, focusWant]);
+
+  const backToList = (seatId: string) => {
+    wantFocus([`${seatId}:model`]);
+    setEditing(null);
+  };
+
+  const move = (seatId: string, delta: -1 | 1) => {
+    const next = movedSeatOrder(meeting, seatId, delta);
+    if (!next) return;
+    // 끝까지 가서 그 단추가 잠기면 반대쪽 단추로 초점을 옮긴다.
+    wantFocus(delta < 0 ? [`${seatId}:up`, `${seatId}:down`] : [`${seatId}:down`, `${seatId}:up`]);
+    onReorder(next);
+  };
+
+  const facilitatorSeat = meeting.facilitator.type === "seat" ? meeting.facilitator.seat : null;
+  const infoOf = (seat: MeetingSeat): ChatTargetInfo =>
+    targets.find((target) => target.id === seat.target) ?? { id: seat.target, label: seat.targetLabel ?? naming.label(seat.target), available: false };
+  const detailOf = (seat: MeetingSeat): string => {
+    const info = infoOf(seat);
+    return chipDetail(info, { model: seat.model, effort: seat.effort }) || [seat.model, seat.effort].filter(Boolean).join(" · ") || "기본";
+  };
+
+  const editingSeat = editing ? (facilitatorSeat?.id === editing ? facilitatorSeat : meeting.seats.find((seat) => seat.id === editing)) ?? null : null;
+
+  const row = (seat: MeetingSeat, index: number, facilitator: boolean) => {
+    const off = !facilitator && seat.off === true;
+    const pending = pendingSeats?.has(seat.id) ?? false;
+    const targetName = seat.targetLabel ?? naming.label(seat.target);
+    const detail = detailOf(seat);
+    const shown = facilitator ? `간사 ${seat.name}` : pipeline ? `${index + 1}. ${seat.name}` : seat.name;
+    return (
+      <li key={seat.id} className="flex min-w-0 items-center gap-1">
+        <TargetLogo target={seat.target} name={seat.targetLabel} size={16} className={`shrink-0 transition-opacity duration-150 ${off ? "opacity-40" : ""}`} />
+        <span className={`min-w-0 flex-1 truncate text-xs font-medium transition-opacity duration-150 ${off ? "opacity-50" : ""}`} title={seat.role ? `${shown} · ${seat.role}` : shown}>{shown}</span>
+        {!pipeline && (facilitator ? (
+          <>
+            <span className={SLOT} aria-hidden="true" />
+            <span className={SLOT} aria-hidden="true" />
+          </>
+        ) : (
+          <>
+            <button type="button" data-seat-control={`${seat.id}:up`} onClick={() => move(seat.id, -1)} disabled={index === 0} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={`${seat.name} 위로`} title="위로">
+              <ArrowUp size={14} aria-hidden="true" />
+            </button>
+            <button type="button" data-seat-control={`${seat.id}:down`} onClick={() => move(seat.id, 1)} disabled={index === meeting.seats.length - 1} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={`${seat.name} 아래로`} title="아래로">
+              <ArrowDown size={14} aria-hidden="true" />
+            </button>
+          </>
+        ))}
+        <button
+          type="button"
+          data-seat-control={`${seat.id}:model`}
+          onClick={() => {
+            setEditing(seat.id);
+            onOpenModels?.(seat.target);
+          }}
+          className="inline-flex min-h-11 w-[36%] min-w-0 shrink-0 items-center gap-1 rounded-md px-2 text-left text-[11px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:w-40"
+          style={{ color: "var(--chat-text-secondary)" }}
+          aria-label={`${seat.name} 모델: ${targetName} (${detail}) · 바꾸기`}
+          title={`${targetName} · ${detail}`}
+        >
+          <span className="min-w-0 flex-1 truncate">{detail}</span>
+          <ChevronRight size={12} aria-hidden="true" className="shrink-0" style={{ color: "var(--chat-text-muted)" }} />
+        </button>
+        {facilitator || !onToggleSeat ? (
+          <span className={SLOT} aria-hidden="true" />
+        ) : (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!off}
+            aria-label={`${seat.name} ${off ? "쉼" : "켜짐"}`}
+            aria-busy={pending || undefined}
+            disabled={pending}
+            title={off ? "쉼" : "켜짐"}
+            onClick={() => onToggleSeat(seat.id, off)}
+            className={`${ICON_BUTTON} disabled:cursor-progress`}
+          >
+            <span aria-hidden="true" className="relative inline-flex h-4 w-7 rounded-full transition-colors duration-150" style={{ background: off ? "var(--chat-border)" : "var(--chat-accent)" }}>
+              <span className={`absolute top-0.5 h-3 w-3 rounded-full transition-transform duration-150 ${off ? "translate-x-0.5" : "translate-x-3.5"}`} style={{ background: "var(--chat-surface)" }} />
+            </span>
+          </button>
+        )}
+      </li>
+    );
+  };
+
+  const editor = (seat: MeetingSeat) => {
+    const info = infoOf(seat);
+    const pref = sanitizePreference(info, { model: seat.model, effort: seat.effort });
+    const reason = info.available ? null : info.reason ?? "쓸 수 없음";
+    const pickTarget = (id: ChatTargetId) => {
+      const next = targets.find((target) => target.id === id);
+      if (!next?.available || id === seat.target) return;
+      onSeatModel(seat.id, { target: id, ...sanitizePreference(next, prefs[id]) });
+      onOpenModels?.(id);
+    };
+    return (
+      <div className="min-h-0 min-w-0 overflow-y-auto">
+        <ModelPopover
+          key={`${seat.id}:${info.id}`}
+          target={info}
+          pref={pref}
+          onChange={(next) => onSeatModel(seat.id, { target: info.id, ...next })}
+          onClose={() => backToList(seat.id)}
+          left={0}
+          placement="inline"
+          header={<TargetRadios targets={targets} value={info.id} name={info.label} reason={reason} onPick={pickTarget} />}
+        />
+      </div>
+    );
+  };
+
+  return (
+    // display:contents — 단추는 자리 줄 끝에 그대로 놓이고, 바깥 누름 판정만 단추와 패널을 한데 묶는다.
+    <div ref={wrapRef} className="contents">
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={() => (open ? close(false) : setOpen(true))}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={title}
+        title={title}
+        className={`${ICON_BUTTON} self-center`}
+        style={{ color: open ? "var(--chat-accent)" : "var(--chat-text-secondary)", background: open ? "var(--chat-accent-soft)" : undefined }}
+      >
+        <SlidersHorizontal size={16} aria-hidden="true" />
+      </button>
+      {open && (
+        <>
+          {/* 좁은 화면의 시트 뒤를 가린다. 누르면 닫힌다. */}
+          <div aria-hidden="true" onClick={() => close(false)} className="fixed inset-0 z-40 sm:hidden" style={{ background: "color-mix(in srgb, var(--chat-text) 28%, transparent)" }} />
+          <div
+            ref={panelRef}
+            role="dialog"
+            aria-label={title}
+            tabIndex={-1}
+            className="fixed inset-x-0 bottom-0 z-50 flex max-h-[75dvh] min-w-0 flex-col gap-1 rounded-t-xl border-t px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1 shadow-[var(--chat-shadow)] focus:outline-none sm:absolute sm:inset-x-auto sm:bottom-auto sm:right-3 sm:top-full sm:z-40 sm:mt-1 sm:max-h-[min(70vh,28rem)] sm:w-[min(26rem,calc(100%-1.5rem))] sm:rounded-lg sm:border sm:pb-2 md:right-5"
+            style={{ borderColor: editingSeat ? SOFT_ACCENT_BORDER : "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
+          >
+            <div className="flex min-w-0 shrink-0 items-center gap-1">
+              {editingSeat ? (
+                <>
+                  <button type="button" onClick={() => backToList(editingSeat.id)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="자리 목록으로" title="자리 목록으로">
+                    <ArrowLeft size={14} aria-hidden="true" />
+                  </button>
+                  <TargetLogo target={editingSeat.target} name={editingSeat.targetLabel} size={16} className="shrink-0" />
+                  <strong className="min-w-0 flex-1 truncate text-xs font-semibold">{editingSeat.id === facilitatorSeat?.id ? `간사 ${editingSeat.name}` : editingSeat.name}</strong>
+                </>
+              ) : (
+                <strong className="min-w-0 flex-1 truncate pl-1 text-xs font-semibold">{pipeline ? "단계" : "참석자"}</strong>
+              )}
+              <button type="button" onClick={() => close(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="닫기" title="닫기">
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+            {editingSeat ? editor(editingSeat) : (
+              <ul className="flex min-h-0 min-w-0 flex-col overflow-y-auto" aria-label={pipeline ? "단계" : "참석자"}>
+                {meeting.seats.map((seat, index) => row(seat, index, false))}
+                {facilitatorSeat && row(facilitatorSeat, meeting.seats.length, true)}
+              </ul>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

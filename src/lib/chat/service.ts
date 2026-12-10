@@ -627,7 +627,7 @@ async function launch(runId: string): Promise<void> {
         if (t.id !== first.id) transcript.push({ kind: "user", text: [t.text, attachLines(t)].filter(Boolean).join("\n") });
         for (const r of ctx.runs) {
           if (r.turnId !== t.id || r.id === runId || r.status !== "done" || !r.meta || !r.text.trim()) continue;
-          transcript.push({ kind: "speech", name: r.meta.seatName, round: r.meta.round, part: r.meta.part, text: r.text });
+          transcript.push({ kind: "speech", name: r.meta.seatName, round: r.meta.round, part: r.meta.part, text: r.text, seatId: r.meta.seatId });
         }
       }
       const built = (meeting.plan.mode === "pipeline" ? buildPipelinePrompt : buildMeetingPrompt)({

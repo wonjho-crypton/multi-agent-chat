@@ -4,7 +4,7 @@ import path from "node:path";
 import { resolveAttachmentIds } from "./attachments.ts";
 import { appendEvent, getConversation, getMeetingPlan, getTurn, lastEventId, listRunningRuns, nowIso, readTx, rowToTurn, touchConversation, tx, type Row } from "./db.ts";
 import { workRoot } from "./paths.ts";
-import { FACILITATOR_SEAT_ID, nameSeats, publicMeeting, seatOf, type StoredMeeting } from "./meetingPlan.ts";
+import { FACILITATOR_SEAT_ID, autoSeatName, isAutoSeatName, nameSeats, publicMeeting, reorderSeats, seatOf, seatTargetLabel, type StoredMeeting } from "./meetingPlan.ts";
 import { ensureTicker, notifyConversation, stopRun } from "./runner.ts";
 import {
   ChatError,
@@ -244,6 +244,54 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     return respond();
   }
 
+  if (action === "reorder") {
+    // 참석자가 앉은 순서를 바꾼다. 상태는 바꾸지 않는다 — 지금 발언은 끝까지 가고, 이번 바퀴에 아직 말하지 않은 자리가 새 순서로 이어진다.
+    const seatIds = Array.isArray(raw.seatIds) && raw.seatIds.every((id) => typeof id === "string") ? (raw.seatIds as string[]) : null;
+    tx((db) => {
+      const plan = getMeetingPlan(db, conversationId)!;
+      if (plan.mode === "pipeline") throw new ChatError(400, "단계 진행에서는 순서를 바꾸지 않습니다.");
+      const next = seatIds ? reorderSeats(plan, seatIds) : null;
+      if (!next) throw new ChatError(400, "자리를 다시 골라 주세요.");
+      writeMeeting(db, conversationId, next);
+    });
+    notifyConversation(conversationId);
+    advanceMeeting(conversationId);
+    return respond();
+  }
+
+  if (action === "seatModel") {
+    // 자리의 대상·모델·강도를 바꾼다(간사 자리 "f" 와 단계 자리도). 회의를 만들 때와 같은 확인을 거친다.
+    // 상태는 바꾸지 않는다 — 지금 발언은 시작할 때의 설정으로 끝까지 가고, 그 자리의 다음 발언부터 새 설정을 쓴다.
+    // 실패해 멈춘 자리를 바꾸고 "이어서"를 하면 그 차례를 새 설정으로 다시 한다(차례는 넘어가지 않았다).
+    if (typeof raw.seatId !== "string") throw new ChatError(400, "자리를 다시 골라 주세요.");
+    const seatId = raw.seatId;
+    const before = seatOf(current, seatId);
+    if (!before) throw new ChatError(400, "자리를 다시 골라 주세요.");
+    // target 을 비우면 지금 대상 그대로. model·effort 를 비우면 그 대상의 기본값이다(회의를 만들 때와 같다).
+    const resolved = await resolveSeat({ target: raw.target ?? before.target, model: raw.model, effort: raw.effort }, new Map());
+    tx((db) => {
+      const plan = getMeetingPlan(db, conversationId)!;
+      const seat = seatOf(plan, seatId);
+      if (!seat) throw new ChatError(400, "자리를 다시 골라 주세요.");
+      const { target: _target, targetLabel: _label, model: _model, effort: _effort, ...kept } = seat;
+      void _target; void _label; void _model; void _effort;
+      const changed: MeetingSeat = { ...kept, target: resolved.target, ...(resolved.targetLabel ? { targetLabel: resolved.targetLabel } : {}), ...(resolved.model ? { model: resolved.model } : {}), ...(resolved.effort ? { effort: resolved.effort } : {}) };
+      // 대상이 바뀌면 자동으로 붙었던 이름("Codex", "Codex 2")만 새 대상 이름으로 바꾼다. 사용자가 적은 이름은 그대로 둔다.
+      if (seat.target !== changed.target && isAutoSeatName(seat.name, seatTargetLabel(seat))) {
+        const others = seatId === FACILITATOR_SEAT_ID ? [] : plan.seats.filter((s) => s.id !== seatId).map((s) => s.name);
+        changed.name = autoSeatName(seatTargetLabel(changed), others);
+      }
+      const next: StoredMeeting =
+        seatId === FACILITATOR_SEAT_ID
+          ? { ...plan, facilitator: { type: "seat", seat: changed } }
+          : { ...plan, seats: plan.seats.map((s) => (s.id === seatId ? changed : s)) };
+      writeMeeting(db, conversationId, next);
+    });
+    notifyConversation(conversationId);
+    advanceMeeting(conversationId);
+    return respond();
+  }
+
   if (action === "remark") {
     const clientRequestId = parseClientRequestId(raw.clientRequestId);
     const text = typeof raw.text === "string" ? raw.text.trim() : "";
@@ -264,6 +312,7 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
         if (!text) throw new ChatError(400, plan.mode === "pipeline" ? "과제를 입력해 주세요." : "주제를 입력해 주세요.");
         const created = insertRemark(db, conversationId, text, clientRequestId, attachments);
         const next: StoredMeeting = { ...plan, topic: text, state: "running", cursor: { round: 1, index: 0 } };
+        delete next.passed;
         delete next.note;
         delete next.pending;
         writeMeeting(db, conversationId, next);

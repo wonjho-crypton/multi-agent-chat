@@ -18,6 +18,7 @@ import {
   meetingCost,
   meetingStatusText,
   meetingTranscript,
+  movedSeatOrder,
   parseStoredMeetingSetup,
   parseStoredSelection,
   parseStoredSetup,
@@ -33,6 +34,8 @@ import {
   toMeetingSeatInput,
   toSelection,
   usageCostLabel,
+  withSeatOrder,
+  withSeatSelection,
 } from "../src/lib/chat/clientState.ts";
 import { CHAT_LIMITS, MEETING_LIMITS } from "../src/lib/chat/types.ts";
 import type { ChatEvent, ChatMeeting, ChatRun, ChatRunMeta, ChatSnapshot, ChatTargetInfo, ChatTurn } from "../src/lib/chat/types.ts";
@@ -939,4 +942,46 @@ test("단계 진행: 작업 폴더는 끝 두 토막만 보인다", () => {
   assert.equal(shortWorkDir("/home/x/.multi-model-chat/work/1a2b3c4d/"), "…/work/1a2b3c4d");
   assert.equal(shortWorkDir("/tmp/work"), "/tmp/work");
   assert.equal(shortWorkDir("work"), "work");
+});
+
+test("회의 자리 먼저 그리기: 순서를 한 칸 옮기고, 한 자리의 대상·모델만 바꾼다", () => {
+  const meeting: ChatMeeting = {
+    topic: "주제",
+    seats: [
+      { id: "s1", target: "codex", model: "gpt-a", effort: "low", name: "가", role: "찬성" },
+      { id: "s2", target: "svc:one1", targetLabel: "My Server", model: "m1", name: "나", off: true },
+      { id: "s3", target: "claude", name: "다" },
+    ],
+    facilitator: { type: "seat", seat: { id: "f", target: "codex", name: "Codex" } },
+    rounds: 1,
+    round: 1,
+    state: "running",
+    next: { round: 1, seatId: "s1", part: "speak" },
+  };
+  assert.deepEqual(movedSeatOrder(meeting, "s2", -1), ["s2", "s1", "s3"]);
+  assert.deepEqual(movedSeatOrder(meeting, "s2", 1), ["s1", "s3", "s2"]);
+  assert.equal(movedSeatOrder(meeting, "s1", -1), null, "맨 앞은 더 앞으로 가지 않는다");
+  assert.equal(movedSeatOrder(meeting, "s3", 1), null);
+  assert.equal(movedSeatOrder(meeting, "f", 1), null, "간사 자리는 순서에 없다");
+
+  const moved = withSeatOrder(meeting, ["s3", "s1", "s2"]);
+  assert.deepEqual(moved.seats.map((seat) => seat.id), ["s3", "s1", "s2"]);
+  assert.deepEqual(moved.seats[1], meeting.seats[0], "자리 내용은 그대로다");
+  assert.deepEqual(moved.next, meeting.next);
+  for (const bad of [["s1", "s2"], ["s1", "s2", "s2"], ["s1", "s2", "s9"], ["s1", "s2", "s3", "f"]]) assert.equal(withSeatOrder(meeting, bad), meeting);
+
+  // 도구 → 다른 도구: 모델·강도·서비스 이름표를 새 값으로 바꾸고 이름·역할·쉼은 둔다.
+  const toClaude = withSeatSelection(meeting, "s1", { id: "claude" });
+  assert.deepEqual(toClaude.seats[0], { id: "s1", target: "claude", name: "가", role: "찬성" });
+  const toService = withSeatSelection(meeting, "s3", { id: "svc:two2", model: "big" }, "Other");
+  assert.deepEqual(toService.seats[2], { id: "s3", target: "svc:two2", targetLabel: "Other", model: "big", name: "다" });
+  const offTool = withSeatSelection(meeting, "s2", { id: "codex", model: "gpt-a", effort: "high" }, "쓰지 않는 이름표");
+  assert.deepEqual(offTool.seats[1], { id: "s2", target: "codex", model: "gpt-a", effort: "high", name: "나", off: true });
+  assert.equal(offTool.seats[0], meeting.seats[0]);
+  // 간사 자리.
+  const fac = withSeatSelection(meeting, "f", { id: "claude", model: "opus" });
+  assert.deepEqual(fac.facilitator, { type: "seat", seat: { id: "f", target: "claude", model: "opus", name: "Codex" } });
+  assert.equal(fac.seats, meeting.seats);
+  assert.equal(withSeatSelection(meeting, "s9", { id: "claude" }), meeting);
+  assert.equal(withSeatSelection({ ...meeting, facilitator: { type: "user" } }, "f", { id: "claude" }).facilitator.type, "user");
 });

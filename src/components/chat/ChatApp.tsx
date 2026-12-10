@@ -26,6 +26,8 @@ import {
   stateFromMeetingCreated,
   stateFromSnapshot,
   toSelection,
+  withSeatOrder,
+  withSeatSelection,
   type ChatClientState,
   type StoredChatSelection,
   type TargetPreference,
@@ -40,6 +42,7 @@ import {
   isToolId,
   type ChatConversationSummary,
   type ChatEventsResponse,
+  type ChatMeeting,
   type ChatRun,
   type ChatSnapshot,
   type ChatTargetId,
@@ -878,6 +881,33 @@ export function ChatApp() {
     }
   };
 
+  // 참석자 순서와 자리의 모델을 바꾼다. 화면을 먼저 바꾸고 보낸다 — 서버가 거절하면 서버의 상태로 되돌리고 이유를 아래 줄 알림에 보인다.
+  // 연달아 누른 요청은 누른 순서대로 하나씩 보낸다(순서 바꾸기는 매번 자리 전부의 순서를 싣는다).
+  const seatEditQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const editSeats = (optimistic: (current: ChatMeeting) => ChatMeeting, body: MeetingActionRequest, failText: string) => {
+    const convId = cidRef.current;
+    const before = stateRef.current;
+    if (!convId || before.conversation?.id !== convId || !before.meeting) return;
+    commit({ ...before, meeting: optimistic(before.meeting) });
+    setSendError(null);
+    seatEditQueueRef.current = seatEditQueueRef.current.then(async () => {
+      try {
+        await postMeeting(convId, body);
+      } catch (error) {
+        setSendError(error instanceof HttpError ? error.message : failText);
+        kickRef.current?.(true);
+      }
+    });
+  };
+  const reorderSeats = (seatIds: string[]) =>
+    editSeats((current) => withSeatOrder(current, seatIds), { action: "reorder", seatIds }, "순서를 바꿨는지 확인하지 못했습니다.");
+  const changeSeatModel = (seatId: string, choice: { target: ChatTargetId; model?: string; effort?: string }) =>
+    editSeats(
+      (current) => withSeatSelection(current, seatId, { id: choice.target, ...(choice.model ? { model: choice.model } : {}), ...(choice.effort ? { effort: choice.effort } : {}) }, targets.find((target) => target.id === choice.target)?.label),
+      { action: "seatModel", seatId, target: choice.target, ...(choice.model ? { model: choice.model } : {}), ...(choice.effort ? { effort: choice.effort } : {}) },
+      "모델을 바꿨는지 확인하지 못했습니다.",
+    );
+
   const sendRemark = async (rounds?: number) => {
     const convId = cidRef.current;
     const text = remarkText.trim();
@@ -1022,7 +1052,17 @@ export function ChatApp() {
           </button>
         </header>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {isMeeting && meeting && <MeetingSeatStrip meeting={meeting} latestBySeat={latestBySeat} usageBySeat={usageBySeat} onToggleSeat={(seatId, active) => void toggleSeat(seatId, active)} pendingSeats={pendingSeats} />}
+          {isMeeting && meeting && (
+            <MeetingSeatStrip
+              key={cid}
+              meeting={meeting}
+              latestBySeat={latestBySeat}
+              usageBySeat={usageBySeat}
+              onToggleSeat={(seatId, active) => void toggleSeat(seatId, active)}
+              pendingSeats={pendingSeats}
+              seatEdit={{ targets, prefs, onOpenModels, onReorder: reorderSeats, onSeatModel: changeSeatModel }}
+            />
+          )}
           <div
             ref={scrollRef}
             onScroll={onScroll}

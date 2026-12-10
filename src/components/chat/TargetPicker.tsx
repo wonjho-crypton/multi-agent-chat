@@ -44,8 +44,8 @@ export function ModelPopover({
   onChange: (pref: TargetPreference) => void;
   onClose: () => void;
   left: number;
-  /** 기준 줄의 위(기본) 또는 아래. */
-  placement?: "above" | "below";
+  /** 기준 줄의 위(기본) 또는 아래. inline 은 떠 있지 않고 놓인 자리에 그대로 그린다(회의 중 자리 패널 안). */
+  placement?: "above" | "below" | "inline";
   /** 머리(로고·이름) 자리에 대신 넣을 것. 회의실 자리는 여기에 대상 고르기를 둔다. */
   header?: ReactNode;
 }) {
@@ -72,8 +72,12 @@ export function ModelPopover({
       ref={ref}
       role="dialog"
       aria-label={`${target.label} 모델과 추론 강도`}
-      className={`absolute z-40 flex max-h-[min(70vh,26rem)] flex-col gap-1.5 overflow-y-auto rounded-lg border p-1.5 shadow-[var(--chat-shadow)] ${placement === "below" ? "top-full mt-1.5" : "bottom-full mb-1.5"}`}
-      style={{ left, width: `min(${POPOVER_MAX_PX}px, 100%)`, borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
+      className={placement === "inline"
+        ? "flex min-w-0 flex-col gap-1.5"
+        : `absolute z-40 flex max-h-[min(70vh,26rem)] flex-col gap-1.5 overflow-y-auto rounded-lg border p-1.5 shadow-[var(--chat-shadow)] ${placement === "below" ? "top-full mt-1.5" : "bottom-full mb-1.5"}`}
+      style={placement === "inline"
+        ? { color: "var(--chat-text)" }
+        : { left, width: `min(${POPOVER_MAX_PX}px, 100%)`, borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}
     >
       {header ?? (

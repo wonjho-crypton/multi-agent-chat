@@ -12,7 +12,8 @@ import {
 /**
  * 회의실의 차례 계산과 발언 요청문. DB·프로세스를 모르는 순수 함수만 둔다(시험하기 쉽게).
  *
- * 차례: 바퀴마다 참석자가 앉은 순서대로 한 번씩 말한다. 바퀴가 끝나면
+ * 차례: 바퀴마다 참석자가 앉은 순서대로 한 번씩 말한다. 누가 이번 바퀴를 지났는지는 자리 번호가 아니라 자리 id 로 적어 둔다(passed) —
+ * 진행 중에 앉은 순서를 바꿔도 이미 말한 자리가 다시 말하거나 아직 말하지 않은 자리가 빠지지 않는다. 바퀴가 끝나면
  *  - 모델 간사: 정리(마지막 바퀴면 결론)를 말하고 다음 바퀴로.
  *  - 사용자 간사: 멈추고 기다린다(마지막 바퀴면 끝).
  *  - 간사 없음: 바로 다음 바퀴로.
@@ -44,8 +45,13 @@ export interface StoredMeeting {
   rounds: number;
   state: MeetingState;
   note?: string;
-  /** 다음에 말할 자리. index 가 seats.length 면 그 바퀴의 발언이 끝난 것. */
+  /** 지금 바퀴와, 그 바퀴에 차례가 지나간 자리 수. index 가 seats.length 면 그 바퀴의 발언이 끝난 것. */
   cursor: { round: number; index: number };
+  /**
+   * 지금 바퀴에 차례가 지나간 자리의 id(말했거나, 쉬는 중이라 건너뛴 자리). 길이는 cursor.index 와 같다.
+   * 없으면(이 칸이 생기기 전에 저장한 회의) 앉은 순서의 앞 cursor.index 자리가 지나간 것으로 읽는다.
+   */
+  passed?: string[];
   /** 결론을 맡긴 자리(요청 한 번). 끝나면 지운다. */
   conclude?: string;
   /** 지금 진행 중인 발언. 끝난 것을 확인하면 지우고 차례를 넘긴다. */
@@ -71,19 +77,59 @@ export function settle(input: StoredMeeting): { plan: StoredMeeting; step: Meeti
   }
   for (;;) {
     if (plan.cursor.round > plan.rounds) return { plan: { ...plan, state: "done" }, step: null };
-    // 쉬는 자리는 건너뛴다.
-    while (plan.cursor.index < plan.seats.length && plan.seats[plan.cursor.index].off) plan.cursor.index += 1;
-    if (plan.cursor.index < plan.seats.length) {
-      return { plan, step: { seatId: plan.seats[plan.cursor.index].id, part: "speak", round: plan.cursor.round } };
+    // 앉은 순서에서 아직 차례가 지나지 않은 첫 자리. 쉬는 자리는 지나간 것으로 적고 넘어간다.
+    const passed = passedSeatIds(plan);
+    let next: MeetingSeat | undefined;
+    for (const seat of plan.seats) {
+      if (passed.includes(seat.id)) continue;
+      if (!seat.off) {
+        next = seat;
+        break;
+      }
+      passed.push(seat.id);
     }
+    setPassed(plan, plan.cursor.round, passed);
+    if (next) return { plan, step: { seatId: next.id, part: "speak", round: plan.cursor.round } };
     const last = plan.cursor.round >= plan.rounds;
     if (plan.facilitator.type === "seat") {
       return { plan, step: { seatId: FACILITATOR_SEAT_ID, part: last ? "conclude" : "facilitate", round: plan.cursor.round } };
     }
-    plan.cursor = { round: plan.cursor.round + 1, index: 0 };
+    setPassed(plan, plan.cursor.round + 1, []);
     if (last) return { plan: { ...plan, state: "done" }, step: null };
     if (plan.facilitator.type === "user") return { plan: { ...plan, state: "waiting" }, step: null };
   }
+}
+
+/** 지금 바퀴에 차례가 지나간 자리의 id. 옛 저장분(passed 없음)은 앉은 순서의 앞 cursor.index 자리로 읽는다. */
+export function passedSeatIds(plan: Pick<StoredMeeting, "seats" | "cursor" | "passed">): string[] {
+  if (!plan.passed) return plan.seats.slice(0, plan.cursor.index).map((seat) => seat.id);
+  const known = new Set(plan.seats.map((seat) => seat.id));
+  return [...new Set(plan.passed)].filter((id) => known.has(id));
+}
+
+/** 바퀴와 지나간 자리를 함께 적는다(cursor.index 는 늘 지나간 자리 수). */
+function setPassed(plan: StoredMeeting, round: number, passed: string[]): void {
+  plan.cursor = { round, index: passed.length };
+  if (passed.length) plan.passed = passed;
+  else delete plan.passed;
+}
+
+/**
+ * 참석자가 앉은 순서를 바꾼다. seatIds 는 지금 자리 전부를 새 순서로 적은 것이어야 한다(아니면 null).
+ * 지나간 자리는 id 로 남기므로, 진행 중에 바꿔도 이번 바퀴의 남은 자리만 새 순서를 따른다.
+ */
+export function reorderSeats(input: StoredMeeting, seatIds: readonly string[]): StoredMeeting | null {
+  if (seatIds.length !== input.seats.length || new Set(seatIds).size !== seatIds.length) return null;
+  const byId = new Map(input.seats.map((seat) => [seat.id, seat]));
+  const seats: MeetingSeat[] = [];
+  for (const id of seatIds) {
+    const seat = byId.get(id);
+    if (!seat) return null;
+    seats.push(seat);
+  }
+  const plan: StoredMeeting = { ...input, seats };
+  setPassed(plan, input.cursor.round, passedSeatIds(input));
+  return plan;
 }
 
 /** 발언 하나가 끝난 뒤의 상태. */
@@ -94,8 +140,11 @@ export function afterStep(input: StoredMeeting, step: MeetingStep): StoredMeetin
     delete plan.conclude;
     return { ...plan, state: "done" };
   }
-  if (step.part === "speak") plan.cursor = { round: plan.cursor.round, index: plan.cursor.index + 1 };
-  else plan.cursor = { round: plan.cursor.round + 1, index: 0 };
+  if (step.part === "speak") {
+    const passed = passedSeatIds(plan);
+    if (!passed.includes(step.seatId)) passed.push(step.seatId);
+    setPassed(plan, plan.cursor.round, passed);
+  } else setPassed(plan, plan.cursor.round + 1, []);
   return plan;
 }
 
@@ -125,7 +174,7 @@ export function publicMeeting(plan: StoredMeeting): ChatMeeting {
 
 export type TranscriptEntry =
   | { kind: "user"; text: string }
-  | { kind: "speech"; name: string; round: number; part: MeetingPart; text: string };
+  | { kind: "speech"; name: string; round: number; part: MeetingPart; text: string; /** 말한 자리. 자리의 도구를 바꿔 이름이 달라진 뒤에도 그 단계의 결과로 찾는다. */ seatId?: string };
 
 export const MEETING_PROMPT_LIMITS = {
   /** 발언록 전체 한도. 넘으면 지난 바퀴 발언을 앞부분만 남긴다. */
@@ -266,12 +315,15 @@ export function buildPipelinePrompt(input: {
   materials?: string;
 }): { prompt: string; carry: ChatCarryInfo } {
   const { plan, seat, step } = input;
-  const order = (name: string) => plan.seats.findIndex((s) => s.name === name) + 1;
+  const order = (name: string, seatId?: string) => {
+    const byId = seatId ? plan.seats.findIndex((s) => s.id === seatId) : -1;
+    return (byId >= 0 ? byId : plan.seats.findIndex((s) => s.name === name)) + 1;
+  };
   const total = plan.seats.length;
-  const mine = order(seat.name);
+  const mine = order(seat.name, seat.id);
   const label = (e: TranscriptEntry) => {
     if (e.kind === "user") return "(사용자 지시)";
-    const n = order(e.name);
+    const n = order(e.name, e.seatId);
     const role = plan.seats[n - 1]?.role;
     const run = plan.rounds > 1 || e.round > 1 ? `${e.round}회차 ` : "";
     return `(${run}${n > 0 ? `${n}단계` : "단계"} 결과 · ${e.name}${role ? ` · ${role}` : ""})`;
@@ -315,6 +367,21 @@ export function buildPipelinePrompt(input: {
   );
   const turns = input.transcript.filter((e) => e.kind === "user").length + 1;
   return { prompt: blocks.join("\n\n"), carry: { mode, turns: mode === "none" ? 0 : turns, chars: results.length } };
+}
+
+/** 자리 이름이 대상 이름에서 자동으로 붙은 것인지("Codex", "Codex 2"). 사용자가 적은 이름은 대상을 바꿔도 그대로 둔다. */
+export function isAutoSeatName(name: string, label: string): boolean {
+  if (name === label) return true;
+  return name.startsWith(`${label} `) && /^[1-9]\d*$/.test(name.slice(label.length + 1));
+}
+
+/** 대상을 바꾼 자리에 새로 붙일 이름: 새 대상 이름, 다른 자리가 이미 쓰면 뒤에 번호(2부터). */
+export function autoSeatName(label: string, taken: readonly string[]): string {
+  if (!taken.includes(label)) return label;
+  for (let n = 2; ; n += 1) {
+    const name = `${label} ${n}`;
+    if (!taken.includes(name)) return name;
+  }
 }
 
 /** 자리 이름을 채운다. 비어 있으면 대상 이름, 같은 이름이 겹치면 뒤에 번호. */

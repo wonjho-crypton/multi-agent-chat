@@ -56,7 +56,30 @@ export function ConversationList({
   const cancelRef = useRef<HTMLButtonElement>(null);
   const returnFocusRef = useRef<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
-  useEffect(() => { if (confirmId) cancelRef.current?.focus(); }, [confirmId]);
+  const confirmRowRef = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (!confirmId) return;
+    cancelRef.current?.focus();
+    // 묻는 줄 밖을 누르거나 Esc 를 누르면 묻기를 거둔다.
+    const cancel = () => {
+      setConfirmId(null);
+      returnFocusRef.current = confirmId;
+    };
+    const onPointer = (event: PointerEvent) => {
+      if (confirmRowRef.current && !confirmRowRef.current.contains(event.target as Node)) setConfirmId(null);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      cancel();
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [confirmId]);
   const closeConfirm = () => {
     const id = confirmId;
     setConfirmId(null);
@@ -163,13 +186,13 @@ export function ConversationList({
             return (
               <li
                 key={conversation.id}
+                ref={confirmRowRef}
                 className="flex min-h-11 min-w-0 items-center gap-1 rounded-md pl-2 md:min-h-9"
                 style={{ background: "var(--chat-surface-muted)" }}
-                onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeConfirm(); } }}
               >
                 <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: "var(--chat-text-muted)" }} title={title}>{title}</span>
                 <span className="shrink-0 text-xs font-semibold" style={{ color: "var(--chat-text)" }}>삭제할까요?</span>
-                <button type="button" onClick={() => void confirmDelete(conversation.id)} disabled={busy} className={ICON_BUTTON} style={{ color: "var(--chat-warn)" }} aria-label={`${title} 삭제`} title="삭제">
+                <button type="button" onClick={() => void confirmDelete(conversation.id)} disabled={busy} className={ICON_BUTTON} style={{ color: "var(--chat-warn)" }} aria-label={`${title} 삭제 확인`} title="삭제">
                   <Check aria-hidden="true" className="h-4 w-4" />
                 </button>
                 <button ref={cancelRef} type="button" onClick={closeConfirm} disabled={busy} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label="삭제 취소" title="취소">

@@ -27,7 +27,9 @@ import {
   type MeetingCostTight,
   type MeetingTranscriptItem,
   type SeatUsage,
+  type TargetPreference,
 } from "@/lib/chat/clientState";
+import { MeetingSeatsButton, type SeatModelChoice } from "./MeetingSeatsPanel";
 import { RoundStepper } from "./MeetingSetup";
 import { RunPanel } from "./RunPanel";
 import { SOFT_ACCENT_BORDER } from "./TargetPicker";
@@ -405,6 +407,7 @@ function WorkDirButton({ dir }: { dir: string }) {
  * 단계 진행: 자리가 단계 순서이고 자리 사이에 작은 화살표(장식)를 둔다. 간사는 없다. 작업 폴더가 있으면 같은 줄 오른쪽(자리가 없으면 아래 줄)에 둔다.
  * 참석자 자리는 켜고 끄는 버튼이다(onToggleSeat 를 주면): 꺼진 자리(seat.off)는 흐리게 그리고 토큰 자리에 "쉼"을 적는다 — 줄 높이는 그대로다.
  * 간사 자리("f")와 사용자 간사는 버튼이 아니다. 마지막 켜진 자리를 끄면 서버가 거절하고(400), 그 글은 아래 줄의 알림에 나온다.
+ * 줄 끝의 작은 단추(seatEdit 를 주면)는 참석자 순서와 자리의 모델을 바꾸는 패널을 연다 — 줄을 새로 만들지 않는다.
  */
 export function MeetingSeatStrip({
   meeting,
@@ -412,6 +415,7 @@ export function MeetingSeatStrip({
   usageBySeat,
   onToggleSeat,
   pendingSeats,
+  seatEdit,
 }: {
   meeting: ChatMeeting;
   latestBySeat: Record<string, ChatRun>;
@@ -420,6 +424,14 @@ export function MeetingSeatStrip({
   onToggleSeat?: (seatId: string, active: boolean) => void;
   /** 켜고 끄는 요청이 가는 중인 자리. 응답이 올 때까지 그 버튼만 잠근다. */
   pendingSeats?: ReadonlySet<string>;
+  /** 주면 줄 끝에 순서·모델을 바꾸는 단추가 생긴다(MeetingSeatsButton). */
+  seatEdit?: {
+    targets: ChatTargetInfo[];
+    prefs: Partial<Record<ChatTargetId, TargetPreference>>;
+    onOpenModels?: (id: ChatTargetId) => void;
+    onReorder: (seatIds: string[]) => void;
+    onSeatModel: (seatId: string, choice: SeatModelChoice) => void;
+  };
 }) {
   const naming = useTargetNames();
   const facilitatorSeat = meeting.facilitator.type === "seat" ? meeting.facilitator.seat : null;
@@ -435,8 +447,8 @@ export function MeetingSeatStrip({
   const stripBasis = `calc(${entries.length} * 4rem + ${Math.max(0, entries.length - 1)} * 1.25rem)`;
   const list = (
     <ul
-      className={pipeline ? "flex min-w-0 shrink grow flex-wrap items-end gap-y-1 sm:gap-x-1" : "flex min-w-0 flex-wrap items-end gap-y-1 border-b px-3 sm:gap-x-1 md:px-5"}
-      style={pipeline ? { flexBasis: stripBasis } : frameStyle}
+      className={pipeline ? "flex min-w-0 shrink grow flex-wrap items-end gap-y-1 sm:gap-x-1" : "flex min-w-0 flex-1 flex-wrap items-end gap-y-1 sm:gap-x-1"}
+      style={pipeline ? { flexBasis: stripBasis } : undefined}
       aria-label={pipeline ? "단계와 토큰 사용량" : "참석자와 토큰 사용량"}
     >
       {entries.map(({ seat, facilitator }, index) => {
@@ -511,11 +523,21 @@ export function MeetingSeatStrip({
       )}
     </ul>
   );
-  if (!pipeline) return list;
+  const edit = seatEdit && <MeetingSeatsButton meeting={meeting} {...seatEdit} onToggleSeat={onToggleSeat} pendingSeats={pendingSeats} />;
+  // relative: 순서·모델 패널이 이 줄 아래, 이 줄 폭 안에 놓인다.
+  if (!pipeline) {
+    return (
+      <div className="relative flex min-w-0 items-center border-b px-3 md:px-5" style={frameStyle}>
+        {list}
+        {edit}
+      </div>
+    );
+  }
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 border-b px-3 md:px-5" style={frameStyle}>
+    <div className="relative flex min-w-0 flex-wrap items-center gap-x-2 border-b px-3 md:px-5" style={frameStyle}>
       {list}
       {meeting.workDir && <WorkDirButton dir={meeting.workDir} />}
+      {edit && <span className="ml-auto flex shrink-0">{edit}</span>}
     </div>
   );
 }
@@ -566,7 +588,7 @@ const SEAT_CELL = "flex w-full min-w-0 flex-col items-center justify-end gap-1 r
  * 열린 회의의 "한 번 더"는 rounds 없이 { action: "more" } 만 보낸다.
  */
 export type MeetingControlRequest =
-  | Exclude<MeetingActionRequest, { action: "remark" } | { action: "more" } | { action: "seat" }>
+  | Exclude<MeetingActionRequest, { action: "remark" } | { action: "more" } | { action: "seat" } | { action: "reorder" } | { action: "seatModel" }>
   | { action: "more"; rounds?: number };
 
 /**

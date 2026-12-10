@@ -220,6 +220,49 @@ export function meetingSeat(meeting: ChatMeeting, seatId: string): MeetingSeat |
   return meeting.seats.find((seat) => seat.id === seatId);
 }
 
+/**
+ * 참석자 한 자리를 한 칸 앞(-1)이나 뒤(1)로 옮긴 자리 id 순서. 끝에 있어 옮길 수 없으면 null.
+ * 서버에는 이 순서 전체를 보낸다(reorder).
+ */
+export function movedSeatOrder(meeting: ChatMeeting, seatId: string, delta: -1 | 1): string[] | null {
+  const ids = meeting.seats.map((seat) => seat.id);
+  const from = ids.indexOf(seatId);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= ids.length) return null;
+  [ids[from], ids[to]] = [ids[to], ids[from]];
+  return ids;
+}
+
+/** 서버 응답을 기다리는 동안 먼저 그릴 회의: 참석자 순서를 바꾼 것. seatIds 가 지금 자리와 다르면 그대로 둔다. */
+export function withSeatOrder(meeting: ChatMeeting, seatIds: readonly string[]): ChatMeeting {
+  const byId = new Map(meeting.seats.map((seat) => [seat.id, seat]));
+  if (seatIds.length !== byId.size || new Set(seatIds).size !== seatIds.length || !seatIds.every((id) => byId.has(id))) return meeting;
+  return { ...meeting, seats: seatIds.map((id) => byId.get(id)!) };
+}
+
+/**
+ * 서버 응답을 기다리는 동안 먼저 그릴 회의: 한 자리의 대상·모델·강도를 바꾼 것(간사 자리 포함).
+ * 이름은 건드리지 않는다 — 대상이 바뀌어 이름이 달라지는지는 서버가 정하고 응답으로 온다. 서비스 자리의 이름표(targetLabel)만 받은 값으로 맞춘다.
+ */
+export function withSeatSelection(meeting: ChatMeeting, seatId: string, selection: ChatTargetSelection, targetLabel?: string): ChatMeeting {
+  const change = (seat: MeetingSeat): MeetingSeat => {
+    const { target: _target, targetLabel: _label, model: _model, effort: _effort, ...kept } = seat;
+    void _target; void _label; void _model; void _effort;
+    return {
+      ...kept,
+      target: selection.id,
+      ...(isServiceId(selection.id) && targetLabel ? { targetLabel } : {}),
+      ...(selection.model ? { model: selection.model } : {}),
+      ...(selection.effort ? { effort: selection.effort } : {}),
+    };
+  };
+  if (meeting.facilitator.type === "seat" && meeting.facilitator.seat.id === seatId) {
+    return { ...meeting, facilitator: { type: "seat", seat: change(meeting.facilitator.seat) } };
+  }
+  if (!meeting.seats.some((seat) => seat.id === seatId)) return meeting;
+  return { ...meeting, seats: meeting.seats.map((seat) => (seat.id === seatId ? change(seat) : seat)) };
+}
+
 /** 결론을 맡길 수 있는 자리. 모델 간사가 있으면 맨 앞. */
 export function meetingConcludeSeats(meeting: ChatMeeting): MeetingSeat[] {
   return meeting.facilitator.type === "seat" ? [meeting.facilitator.seat, ...meeting.seats] : meeting.seats;

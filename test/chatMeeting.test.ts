@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ChatMeeting, ChatSnapshot, MeetingState } from "../src/lib/chat/types.ts";
 import { parsePipelineText } from "../src/lib/chat/pipelineParse.ts";
-import { afterStep, buildMeetingPrompt, fitTranscript, nameSeats, publicMeeting, settle, type MeetingStep, type StoredMeeting, type TranscriptEntry } from "../src/lib/chat/meetingPlan.ts";
+import { afterStep, autoSeatName, buildMeetingPrompt, buildPipelinePrompt, fitTranscript, isAutoSeatName, nameSeats, passedSeatIds, publicMeeting, reorderSeats, settle, type MeetingStep, type StoredMeeting, type TranscriptEntry } from "../src/lib/chat/meetingPlan.ts";
 
 /** 회의실: 차례 계산(순수 함수)과 가짜 CLI 로 도는 진행 흐름. 실제 모델은 부르지 않는다. */
 
@@ -80,6 +80,54 @@ describe("회의실 — 차례 계산", () => {
     assert.equal(done.next, undefined);
   });
 
+  it("순서 바꾸기: 이번 바퀴에 지나간 자리는 그대로 두고 남은 자리만 새 순서로 돈다", () => {
+    const three = (over: Partial<StoredMeeting> = {}) => plan({ seats: [seat("s1", "codex", "가"), seat("s2", "codex", "나"), seat("s3", "codex", "다")], ...over });
+    // 쉬는 동안(바퀴 시작 전): 다음 바퀴부터 새 순서.
+    assert.deepEqual(walk(reorderSeats(three(), ["s3", "s1", "s2"])!), ["1:s3:speak", "1:s1:speak", "1:s2:speak", "2:s3:speak", "2:s1:speak", "2:s2:speak", "done"]);
+    // s1 이 말하는 중(아직 지나가지 않음)에 s1 을 맨 뒤로 보내도, s1 이 끝난 뒤 다시 말하지 않고 남은 자리가 새 순서로 간다.
+    const speaking = three({ pending: { runId: "r", step: { seatId: "s1", part: "speak", round: 1 } } });
+    const moved = reorderSeats(speaking, ["s3", "s2", "s1"])!;
+    assert.deepEqual(publicMeeting(moved).next, { round: 1, seatId: "s1", part: "speak" }, "지금 발언은 그대로다");
+    assert.deepEqual(walk(afterStep(moved, moved.pending!.step)), ["1:s3:speak", "1:s2:speak", "2:s3:speak", "2:s2:speak", "2:s1:speak", "done"]);
+    // 옛 저장분(passed 없이 cursor.index 만 있는 회의): 앞 자리가 지나간 것으로 읽어 id 로 옮겨 적는다.
+    const old = three({ cursor: { round: 1, index: 1 } });
+    assert.deepEqual(passedSeatIds(old), ["s1"]);
+    const oldMoved = reorderSeats(old, ["s3", "s1", "s2"])!;
+    assert.deepEqual(oldMoved.passed, ["s1"]);
+    assert.deepEqual(oldMoved.cursor, { round: 1, index: 1 });
+    assert.deepEqual(walk(oldMoved), ["1:s3:speak", "1:s2:speak", "2:s3:speak", "2:s1:speak", "2:s2:speak", "done"]);
+    // 쉬는 자리는 새 순서에서도 건너뛰고, 건너뛴 자리를 그 바퀴에 다시 부르지 않는다.
+    const resting = three({ seats: [seat("s1", "codex", "가"), { ...seat("s2", "codex", "나"), off: true }, seat("s3", "codex", "다")] });
+    assert.deepEqual(walk(reorderSeats(resting, ["s2", "s3", "s1"])!), ["1:s3:speak", "1:s1:speak", "2:s3:speak", "2:s1:speak", "done"]);
+    // 모델 간사·사용자 간사에서도 바퀴 끝의 정리·기다림은 그대로다.
+    const fac = three({ facilitator: { type: "seat", seat: seat("f", "claude", "Claude Code") }, rounds: 1, cursor: { round: 1, index: 2 } });
+    assert.deepEqual(walk(reorderSeats(fac, ["s3", "s2", "s1"])!), ["1:s3:speak", "1:f:conclude", "done"]);
+    // 자리 목록이 지금 자리와 다르면 바꾸지 않는다.
+    for (const bad of [["s1", "s2"], ["s1", "s2", "s2"], ["s1", "s2", "s4"], ["s1", "s2", "s3", "f"], []]) assert.equal(reorderSeats(three(), bad), null, bad.join(","));
+    // 바꾼 뒤에도 지나간 자리 수와 cursor.index 가 같다.
+    const mid = settle(afterStep(reorderSeats(three(), ["s2", "s3", "s1"])!, { seatId: "s2", part: "speak", round: 1 }));
+    assert.deepEqual(mid.plan.cursor, { round: 1, index: 1 });
+    assert.deepEqual(mid.plan.passed, ["s2"]);
+    assert.deepEqual(mid.step, { seatId: "s3", part: "speak", round: 1 });
+  });
+
+  it("자동으로 붙은 자리 이름만 알아보고, 새 이름은 겹치지 않게 붙인다", () => {
+    assert.equal(isAutoSeatName("Codex", "Codex"), true);
+    assert.equal(isAutoSeatName("Codex 2", "Codex"), true);
+    assert.equal(isAutoSeatName("Codex 12", "Codex"), true);
+    for (const name of ["Codex 0", "Codex2", "Codex 2a", "Codex 검토", "검토자", "Claude Code"]) assert.equal(isAutoSeatName(name, "Codex"), false, name);
+    assert.equal(autoSeatName("Claude Code", ["Codex", "검토자"]), "Claude Code");
+    assert.equal(autoSeatName("Codex", ["Codex", "검토자"]), "Codex 2");
+    assert.equal(autoSeatName("Codex", ["Codex", "Codex 2", "Codex 4"]), "Codex 3");
+  });
+
+  it("단계 요청문: 자리의 도구를 바꿔 이름이 달라져도 앞 결과를 그 단계의 결과로 적는다", () => {
+    const p = plan({ mode: "pipeline", rounds: 1, seats: [seat("s1", "claude", "Claude Code", "초안"), seat("s2", "codex", "Codex", "검토")] });
+    const built = buildPipelinePrompt({ plan: p, seat: p.seats[1], step: { seatId: "s2", part: "speak", round: 1 }, transcript: [{ kind: "speech", name: "Codex", seatId: "s1", round: 1, part: "speak", text: "초안입니다" }] });
+    assert.ok(built.prompt.includes("(1단계 결과 · Codex · 초안)\n초안입니다"), built.prompt);
+    assert.ok(built.prompt.includes('당신은 2단계(전체 2단계) 담당 "Codex"입니다.'));
+  });
+
   it("자리 이름: 비면 대상 이름, 겹치면 번호", () => {
     assert.deepEqual(nameSeats([{ target: "codex" }, { target: "codex" }, { target: "claude" }, { target: "codex", name: "법무" }]), ["Codex", "Codex 2", "Claude Code", "법무"]);
   });
@@ -124,7 +172,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "chat-meeting-"));
 const fakeDir = path.join(root, "fake");
 const binDir = path.join(root, "bin");
 
-/** 호출 인자를 적고, 호출 순번이 든 답을 낸다. mode 파일로 실패·느림을 흉내 낸다. */
+/** 호출 인자를 적고, 호출 순번이 든 답을 낸다. mode 파일로 실패·느림을 흉내 낸다. hold 는 go 파일이 생길 때까지 기다렸다가 평소처럼 답한다. */
 const FAKE_CLI = `#!/bin/sh
 name=$(basename "$0")
 D="$FAKE_CLI_DIR"
@@ -139,6 +187,7 @@ mode=$(cat "$D/mode" 2>/dev/null)
 case "$mode" in
   fail) echo "boom: 실패했습니다" >&2; exit 3;;
   slow) sleep 30; exit 0;;
+  hold) while [ ! -f "$D/go" ]; do sleep 0.03; done;;
 esac
 if [ "$name" = "codex" ]; then
   printf '{"type":"thread.started","thread_id":"t-%s"}\\n{"type":"turn.started"}\\n{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"발언-%s"}}\\n{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}\\n' "$n" "$n"
@@ -222,7 +271,7 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     process.env.MMC_RUN_DIR = path.join(root, `logs-${caseNo}`);
     runner.configureChat({ summarizer: null });
     fs.writeFileSync(path.join(fakeDir, "mode"), "normal");
-    for (const f of ["args.log", "count"]) fs.rmSync(path.join(fakeDir, f), { force: true });
+    for (const f of ["args.log", "count", "go"]) fs.rmSync(path.join(fakeDir, f), { force: true });
   });
 
   after(() => {
@@ -564,6 +613,203 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     await meetings.meetingAction(created.conversation.id, { action: "resume" });
     const done = await waitState(created.conversation.id, "done");
     assert.deepEqual(speakers(done), ["1:s1:speak:error", "1:s1:speak:done", "1:s2:speak:done"]);
+  });
+
+  /** n 번째 호출이 받은 모델(-m 뒤). 없으면 "". */
+  const modelArg = (call: string[]) => (call.includes("-m") ? call[call.indexOf("-m") + 1] : "");
+  const release = () => {
+    fs.writeFileSync(path.join(fakeDir, "mode"), "normal");
+    fs.writeFileSync(path.join(fakeDir, "go"), "");
+  };
+  const bad = (status: number, text: RegExp | string) => (e: unknown) => {
+    const http = service.toHttpError(e);
+    return http.status === status && (typeof text === "string" ? http.body.error === text : text.test(String(http.body.error)));
+  };
+
+  it("순서 바꾸기: 쉬는 동안 바꾸면 다음 바퀴부터, 진행 중에 바꾸면 지금 발언 뒤의 남은 자리부터 새 순서로 돈다", async () => {
+    const opened = await meetings.createMeeting({ seats: [{ target: "codex", name: "가" }, { target: "codex", name: "나" }, { target: "codex", name: "다" }, { target: "codex", name: "라" }], clientRequestId: rid() });
+    const id = opened.conversation.id;
+    // 주제를 받기 전(쉬는 동안)에 바꾼다.
+    const first = await meetings.meetingAction(id, { action: "reorder", seatIds: ["s2", "s1", "s3", "s4"] });
+    assert.deepEqual(first.meeting.seats.map((s) => s.name), ["나", "가", "다", "라"]);
+    assert.equal(first.meeting.state, "ready");
+    // 첫 발언(나)이 도는 동안 바꾼다: 나를 맨 뒤로, 라를 맨 앞으로.
+    fs.writeFileSync(path.join(fakeDir, "mode"), "hold");
+    await meetings.meetingAction(id, { action: "remark", text: "주제", clientRequestId: rid() });
+    await waitState(id, (m, snap) => m.state === "running" && snap.runs.length === 1 && snap.runs[0].status === "running");
+    const during = await meetings.meetingAction(id, { action: "reorder", seatIds: ["s4", "s3", "s1", "s2"] });
+    assert.deepEqual(during.meeting.seats.map((s) => s.id), ["s4", "s3", "s1", "s2"]);
+    assert.equal(during.meeting.state, "running");
+    assert.deepEqual(during.meeting.next, { round: 1, seatId: "s2", part: "speak" }, "지금 발언은 그대로 간다");
+    assert.equal((await service.getSnapshot(id)).runs.length, 1, "순서를 바꿔도 발언이 겹쳐 시작되지 않는다");
+    release();
+    let snap = await waitState(id, "done");
+    assert.deepEqual(speakers(snap), ["1:s2:speak:done", "1:s4:speak:done", "1:s3:speak:done", "1:s1:speak:done"], "말한 자리는 다시 말하지 않고, 남은 자리는 빠짐없이 새 순서로");
+    // 다음 바퀴는 처음부터 새 순서. 쉬는 자리는 건너뛴다.
+    await meetings.meetingAction(id, { action: "seat", seatId: "s3", active: false });
+    await meetings.meetingAction(id, { action: "remark", text: "한 번 더", clientRequestId: rid() });
+    snap = await waitState(id, "done");
+    assert.deepEqual(speakers(snap).slice(4), ["2:s4:speak:done", "2:s1:speak:done", "2:s2:speak:done"]);
+    // 요청문의 참석자 목록도 새 순서다. 지난 발언록은 말한 순서 그대로 남는다.
+    const prompt = calls().at(-1)!.find((a) => a.includes("[회의]")) ?? "";
+    assert.ok(prompt.indexOf("- 라 (Codex)") < prompt.indexOf("- 다 (Codex)") && prompt.indexOf("- 다 (Codex)") < prompt.indexOf("- 가 (Codex)") && prompt.indexOf("- 가 (Codex)") < prompt.indexOf("- 나 (Codex)"), prompt.slice(0, 400));
+    assert.ok(prompt.indexOf("(1바퀴 · 나) 발언-1") < prompt.indexOf("(1바퀴 · 라) 발언-2"));
+    // 자리 목록이 지금 자리와 다르면 거절하고 아무것도 바꾸지 않는다.
+    for (const seatIds of [["s1", "s2", "s3"], ["s1", "s2", "s3", "s3"], ["s1", "s2", "s3", "s9"], ["s1", "s2", "s3", "s4", "f"], "s1,s2,s3,s4", [1, 2, 3, 4], undefined]) {
+      await assert.rejects(meetings.meetingAction(id, { action: "reorder", seatIds }), bad(400, "자리를 다시 골라 주세요."));
+    }
+    assert.deepEqual((await service.getSnapshot(id)).meeting!.seats.map((s) => s.id), ["s4", "s3", "s1", "s2"]);
+  });
+
+  it("순서 바꾸기: 바퀴를 정한 회의(사용자 간사·모델 간사)에서도 되고, 단계 진행에서는 거절한다", async () => {
+    // 사용자 간사: 내 차례에 바꾸면 다음 바퀴가 새 순서로 돈다.
+    const user = await meetings.createMeeting({ topic: "주제", seats: [{ target: "codex", name: "가" }, { target: "codex", name: "나" }], facilitator: { type: "user" }, rounds: 2, clientRequestId: rid() });
+    let snap = await waitState(user.conversation.id, "waiting");
+    await meetings.meetingAction(user.conversation.id, { action: "reorder", seatIds: ["s2", "s1"] });
+    assert.equal((await service.getSnapshot(user.conversation.id)).meeting!.state, "waiting", "순서만 바꾸고 다음 바퀴를 시작하지 않는다");
+    await meetings.meetingAction(user.conversation.id, { action: "next" });
+    snap = await waitState(user.conversation.id, "done");
+    assert.deepEqual(speakers(snap), ["1:s1:speak:done", "1:s2:speak:done", "2:s2:speak:done", "2:s1:speak:done"]);
+
+    // 모델 간사: 첫 발언 중에 바꾼다. 간사의 정리·결론은 바퀴 끝에 그대로 온다. 간사 자리는 순서 목록에 넣지 않는다.
+    fs.rmSync(path.join(fakeDir, "go"), { force: true });
+    fs.writeFileSync(path.join(fakeDir, "mode"), "hold");
+    const fac = await meetings.createMeeting({ topic: "주제", seats: [{ target: "codex", name: "가" }, { target: "codex", name: "나" }, { target: "codex", name: "다" }], facilitator: { type: "seat", seat: { target: "codex", name: "간사" } }, rounds: 2, clientRequestId: rid() });
+    const fid = fac.conversation.id;
+    await waitState(fid, (m, s) => m.state === "running" && s.runs.some((r) => r.status === "running"));
+    await assert.rejects(meetings.meetingAction(fid, { action: "reorder", seatIds: ["f", "s3", "s2", "s1"] }), bad(400, "자리를 다시 골라 주세요."));
+    await meetings.meetingAction(fid, { action: "reorder", seatIds: ["s3", "s2", "s1"] });
+    release();
+    snap = await waitState(fid, "done");
+    assert.deepEqual(speakers(snap), [
+      "1:s1:speak:done", "1:s3:speak:done", "1:s2:speak:done", "1:f:facilitate:done",
+      "2:s3:speak:done", "2:s2:speak:done", "2:s1:speak:done", "2:f:conclude:done",
+    ]);
+
+    // 단계 진행은 단계 순서를 바꾸지 않는다.
+    const pipe = await meetings.createMeeting({ mode: "pipeline", seats: [{ target: "codex", role: "초안" }, { target: "codex", role: "검토" }], clientRequestId: rid() });
+    await assert.rejects(meetings.meetingAction(pipe.conversation.id, { action: "reorder", seatIds: ["s2", "s1"] }), bad(400, "단계 진행에서는 순서를 바꾸지 않습니다."));
+    assert.deepEqual((await service.getSnapshot(pipe.conversation.id)).meeting!.seats.map((s) => s.role), ["초안", "검토"]);
+    await assert.rejects(meetings.meetingAction("00000000-0000-4000-8000-000000000000", { action: "reorder", seatIds: [] }), bad(404, "대화를 찾지 못했습니다."));
+  });
+
+  it("자리의 모델 바꾸기: 지금 발언은 시작할 때의 모델로 끝나고, 그 자리의 다음 발언부터 새 모델을 쓴다", async () => {
+    fs.writeFileSync(path.join(fakeDir, "mode"), "hold");
+    const created = await meetings.createMeeting({ topic: "주제", seats: [{ target: "codex", name: "가" }, { target: "codex", name: "나", role: "반대" }], facilitator: { type: "none" }, rounds: 2, clientRequestId: rid() });
+    const id = created.conversation.id;
+    assert.deepEqual(created.meeting.seats.map((s) => [s.model, s.effort]), [[undefined, undefined], [undefined, undefined]], "모델을 고르지 않은 자리(도구의 기본값)");
+    await waitState(id, (m, snap) => m.state === "running" && snap.runs.length === 1 && snap.runs[0].status === "running");
+    // 말하는 중인 자리(가)와 아직 말하지 않은 자리(나)를 모두 바꾼다.
+    const a = await meetings.meetingAction(id, { action: "seatModel", seatId: "s1", model: "gpt-6-luna", effort: "low" });
+    assert.deepEqual(a.meeting.seats[0], { id: "s1", target: "codex", model: "gpt-6-luna", effort: "low", name: "가" });
+    assert.equal(a.meeting.state, "running");
+    assert.deepEqual(a.meeting.next, { round: 1, seatId: "s1", part: "speak" });
+    const b = await meetings.meetingAction(id, { action: "seatModel", seatId: "s2", target: "codex", model: "gpt-6.1-terra", effort: "high" });
+    assert.deepEqual(b.meeting.seats[1], { id: "s2", target: "codex", model: "gpt-6.1-terra", effort: "high", name: "나", role: "반대" }, "이름·역할은 그대로다");
+    assert.equal((await service.getSnapshot(id)).runs.length, 1, "모델을 바꿔도 발언이 새로 시작되지 않는다");
+    release();
+    const snap = await waitState(id, "done");
+    assert.deepEqual(snap.runs.map((r) => `${r.meta?.round}:${r.meta?.seatId}:${r.model}:${r.effort ?? ""}`), [
+      "1:s1:undefined:", "1:s2:gpt-6.1-terra:high", "2:s1:gpt-6-luna:low", "2:s2:gpt-6.1-terra:high",
+    ], "지난 발언의 모델 표시는 그대로 남는다");
+    assert.deepEqual(calls().map(modelArg), ["", "gpt-6.1-terra", "gpt-6-luna", "gpt-6.1-terra"], "도구에 실제로 넘긴 모델");
+    assert.ok(calls()[2].includes('model_reasoning_effort="low"') && calls()[1].includes('model_reasoning_effort="high"'));
+    // 모델을 비우면 그 도구의 기본값으로 돌아간다(회의를 만들 때와 같다).
+    const reset = await meetings.meetingAction(id, { action: "seatModel", seatId: "s1" });
+    assert.deepEqual(reset.meeting.seats[0], { id: "s1", target: "codex", name: "가" });
+    assert.equal(reset.meeting.state, "done", "끝난 회의의 상태는 바뀌지 않는다");
+  });
+
+  it("자리의 모델 바꾸기: 발언이 실패해 멈춘 자리를 바꾸고 이어서 하면 그 차례를 새 설정으로 다시 한다", async () => {
+    fs.writeFileSync(path.join(fakeDir, "mode"), "fail");
+    const created = await meetings.createMeeting({ topic: "주제", seats: [{ target: "codex", name: "가" }, { target: "codex", name: "나" }], facilitator: { type: "none" }, rounds: 1, clientRequestId: rid() });
+    const id = created.conversation.id;
+    let snap = await waitState(id, "error");
+    assert.deepEqual(speakers(snap), ["1:s1:speak:error"]);
+    const changed = await meetings.meetingAction(id, { action: "seatModel", seatId: "s1", model: "gpt-6-luna", effort: "low" });
+    assert.equal(changed.meeting.state, "error", "바꾸기만 하고 스스로 이어 가지 않는다");
+    assert.deepEqual(changed.meeting.next, { round: 1, seatId: "s1", part: "speak" });
+    assert.equal((await service.getSnapshot(id)).runs.length, 1);
+    fs.writeFileSync(path.join(fakeDir, "mode"), "normal");
+    await meetings.meetingAction(id, { action: "resume" });
+    snap = await waitState(id, "done");
+    assert.deepEqual(snap.runs.map((r) => `${r.meta?.round}:${r.meta?.seatId}:${r.status}:${r.model}:${r.effort ?? ""}`), [
+      "1:s1:error:undefined:", "1:s1:done:gpt-6-luna:low", "1:s2:done:undefined:",
+    ]);
+    assert.deepEqual(calls().map(modelArg), ["", "gpt-6-luna", ""]);
+
+    // 단계 진행의 실패한 단계도 같은 방식으로 다른 도구에 맡길 수 있다.
+    fs.writeFileSync(path.join(fakeDir, "mode"), "fail");
+    const pipe = await meetings.createMeeting({ mode: "pipeline", topic: "보고서", seats: [{ target: "codex", role: "초안" }, { target: "codex", role: "검토" }], clientRequestId: rid() });
+    const pid = pipe.conversation.id;
+    await waitState(pid, "error");
+    const moved = await meetings.meetingAction(pid, { action: "seatModel", seatId: "s1", target: "claude" });
+    assert.deepEqual(moved.meeting.seats.map((s) => [s.target, s.name, s.role]), [["claude", "Claude Code", "초안"], ["codex", "Codex 2", "검토"]]);
+    fs.writeFileSync(path.join(fakeDir, "mode"), "normal");
+    await meetings.meetingAction(pid, { action: "resume" });
+    snap = await waitState(pid, "done");
+    assert.deepEqual(snap.runs.map((r) => `${r.meta?.seatId}:${r.target}:${r.status}:${r.meta?.seatName}`), ["s1:codex:error:Codex", "s1:claude:done:Claude Code", "s2:codex:done:Codex 2"]);
+    const review = calls().at(-1)!.find((a) => a.includes("[단계 작업]")) ?? "";
+    assert.match(review, /\(1단계 결과 · Claude Code · 초안\)/);
+  });
+
+  it("자리의 도구 바꾸기: 자동으로 붙은 이름만 새 도구 이름으로 바꾸고, 쓸 수 없는 대상은 거절한다", async () => {
+    const created = await meetings.createMeeting({
+      seats: [{ target: "codex" }, { target: "codex" }, { target: "codex", name: "검토자", role: "꼼꼼히" }],
+      facilitator: { type: "seat", seat: { target: "codex" } },
+      rounds: 1,
+      clientRequestId: rid(),
+    });
+    const id = created.conversation.id;
+    assert.deepEqual(created.meeting.seats.map((s) => s.name), ["Codex", "Codex 2", "검토자"]);
+    const names = (m: ChatMeeting) => m.seats.map((s) => `${s.target}:${s.name}`);
+    // 자동 이름은 새 도구 이름으로, 다른 자리의 이름은 그대로.
+    let res = await meetings.meetingAction(id, { action: "seatModel", seatId: "s1", target: "claude" });
+    assert.deepEqual(names(res.meeting), ["claude:Claude Code", "codex:Codex 2", "codex:검토자"]);
+    assert.equal(res.meeting.seats[0].model, undefined, "모델을 꼭 고르지 않아도 되는 도구는 모델을 적지 않는다");
+    // 직접 적은 이름과 역할은 도구를 바꿔도 그대로.
+    res = await meetings.meetingAction(id, { action: "seatModel", seatId: "s3", target: "claude" });
+    assert.deepEqual(res.meeting.seats[2], { id: "s3", target: "claude", name: "검토자", role: "꼼꼼히" });
+    // 같은 도구가 이미 앉아 있으면 번호가 붙는다. 쉬는 자리의 쉼 표시는 그대로.
+    await meetings.meetingAction(id, { action: "seat", seatId: "s2", active: false });
+    res = await meetings.meetingAction(id, { action: "seatModel", seatId: "s2", target: "claude" });
+    assert.deepEqual(names(res.meeting), ["claude:Claude Code", "claude:Claude Code 2", "claude:검토자"]);
+    assert.equal(res.meeting.seats[1].off, true);
+    // 같은 도구 안에서 모델만 바꾸면 이름은 그대로.
+    res = await meetings.meetingAction(id, { action: "seatModel", seatId: "s2", target: "codex", model: "gpt-6-luna" });
+    assert.deepEqual(names(res.meeting), ["claude:Claude Code", "codex:Codex", "claude:검토자"]);
+    res = await meetings.meetingAction(id, { action: "seatModel", seatId: "s2", model: "gpt-6.1-terra", effort: "high" });
+    assert.deepEqual(res.meeting.seats[1], { id: "s2", target: "codex", model: "gpt-6.1-terra", effort: "high", name: "Codex", off: true });
+    // 간사 자리("f")도 바꾼다.
+    res = await meetings.meetingAction(id, { action: "seatModel", seatId: "f", target: "agy" });
+    assert.equal(res.meeting.facilitator.type, "seat");
+    const fac = res.meeting.facilitator.type === "seat" ? res.meeting.facilitator.seat : null;
+    assert.deepEqual([fac?.id, fac?.target, fac?.name], ["f", "agy", "Agy"]);
+
+    // 쓸 수 없는 대상·모델은 회의를 만들 때와 같은 글로 거절하고, 자리는 그대로 둔다.
+    const before = (await service.getSnapshot(id)).meeting!;
+    await assert.rejects(meetings.meetingAction(id, { action: "seatModel", seatId: "s1", target: "codex", model: "없는-모델" }), bad(400, /목록에 없는 모델/));
+    await assert.rejects(meetings.meetingAction(id, { action: "seatModel", seatId: "s1", target: "codex", effort: "아주세게" }), (e: unknown) => service.toHttpError(e).status === 400);
+    await assert.rejects(meetings.meetingAction(id, { action: "seatModel", seatId: "s1", target: "없는도구" }), (e: unknown) => service.toHttpError(e).status === 400);
+    await assert.rejects(meetings.meetingAction(id, { action: "seatModel", seatId: "s1", target: "svc:gone1" }), bad(400, /설정에서 지운 서비스입니다/));
+    await assert.rejects(meetings.meetingAction(id, { action: "seatModel", seatId: "s9", target: "codex" }), bad(400, "자리를 다시 골라 주세요."));
+    await assert.rejects(meetings.meetingAction(id, { action: "seatModel", target: "codex" }), bad(400, "자리를 다시 골라 주세요."));
+    const settingsService = await import("../src/lib/chat/settingsService.ts");
+    await settingsService.updateSettings({ tools: { agy: { enabled: false } } });
+    try {
+      await assert.rejects(meetings.meetingAction(id, { action: "seatModel", seatId: "s1", target: "agy" }), bad(400, "Agy: 설정에서 꺼 둔 도구입니다"));
+      // 꺼 둔 도구가 앉아 있는 자리(간사)는 다른 도구로 옮길 수 있다.
+      res = await meetings.meetingAction(id, { action: "seatModel", seatId: "f", target: "codex" });
+      assert.deepEqual(res.meeting.facilitator, { type: "seat", seat: { id: "f", target: "codex", name: "Codex" } });
+      await meetings.meetingAction(id, { action: "seatModel", seatId: "f", target: "claude" });
+    } finally {
+      await settingsService.updateSettings({ tools: { agy: { enabled: true } } });
+    }
+    const after = (await service.getSnapshot(id)).meeting!;
+    assert.deepEqual(after.seats, before.seats);
+    // 사용자 간사·간사 없는 회의에는 간사 자리가 없다.
+    const open = await meetings.createMeeting({ seats: [{ target: "codex" }, { target: "codex" }], clientRequestId: rid() });
+    await assert.rejects(meetings.meetingAction(open.conversation.id, { action: "seatModel", seatId: "f", target: "codex" }), bad(400, "자리를 다시 골라 주세요."));
   });
 
   it("대화 지우기: 그 대화의 행·올린 파일·출력 파일·작업 폴더를 지우고, 다른 대화와 함께 쓰는 파일은 남긴다. 진행 중이면 거절한다", async () => {

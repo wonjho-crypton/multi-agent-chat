@@ -421,6 +421,14 @@ export interface CreateMeetingResponse {
  * conclude: seatId 자리가 결론을 쓴다(done·waiting·stopped). 간사 자리는 "f".
  * seat: 자리를 켜고 끈다(active false = 쉼). 어느 상태에서나 되고, 지금 말하는 발언은 끝까지 간다. 다음 차례부터 건너뛴다.
  *   켜진 자리가 하나는 남아야 한다(마지막 하나를 끄면 400). ready 에서도 된다. 응답의 meeting.seats[].off 로 확인한다.
+ * reorder: 참석자가 앉은 순서를 바꾼다. seatIds 는 참석자 자리 전부(간사 자리 제외)를 새 순서로 적는다 — 지금 자리와 다르면 400.
+ *   어느 상태에서나 된다. 진행 중이면 지금 발언은 끝까지 가고, 이번 바퀴에 아직 말하지 않은 켜진 자리가 새 순서로 이어진다.
+ *   이미 말한 자리는 이번 바퀴에 다시 말하지 않는다. 지난 발언록은 그대로다. 단계 진행에서는 400(단계 순서는 바꾸지 않는다).
+ * seatModel: seatId 자리의 대상·모델·강도를 바꾼다(간사 자리 "f", 단계 자리도). target 을 비우면 지금 대상 그대로,
+ *   model·effort 를 비우면 그 대상의 기본값. 회의를 만들 때와 같은 확인을 거친다(꺼 둔 도구·지운 서비스·없는 모델은 400).
+ *   어느 상태에서나 된다. 지금 발언은 시작할 때의 설정으로 끝나고, 그 자리의 다음 발언부터 새 설정을 쓴다.
+ *   실패해 멈춘(error) 자리를 바꾸고 resume 하면 그 차례를 새 설정으로 다시 한다. 지난 발언의 도구·모델 표시는 그대로다.
+ *   대상이 바뀌면 자동으로 붙은 자리 이름("Codex", "Codex 2")만 새 대상 이름으로 바뀐다(겹치면 번호). 직접 적은 이름·역할은 그대로다.
  */
 export type MeetingActionRequest =
   | { action: "stop" }
@@ -429,7 +437,9 @@ export type MeetingActionRequest =
   | { action: "more"; rounds?: number }
   | { action: "remark"; text: string; clientRequestId: string; rounds?: number; attachmentIds?: string[] }
   | { action: "conclude"; seatId: string }
-  | { action: "seat"; seatId: string; active: boolean };
+  | { action: "seat"; seatId: string; active: boolean }
+  | { action: "reorder"; seatIds: string[] }
+  | { action: "seatModel"; seatId: string; target?: ChatTargetId; model?: string; effort?: string };
 
 export interface MeetingActionResponse {
   meeting: ChatMeeting;
