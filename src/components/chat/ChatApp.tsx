@@ -155,9 +155,11 @@ function seatPendingKey(conversationId: string, seatId: string): string {
  * 화면의 뿌리. 지금 언어를 정하고(브라우저에서는 여기가 정한다 — 서버는 설정에서 읽는다) 그 아래에 채팅을 그린다.
  * 언어가 바뀌면 채팅 전체를 새로 그린다(key) — 글을 담아 둔 값이 옛 언어로 남지 않는다. 설정 화면은 연 채로 돌아온다.
  */
-export function ChatApp({ initialLang }: { initialLang: Lang }) {
+export function ChatApp({ initialLang, initialFirstRun = false }: { initialLang: Lang; initialFirstRun?: boolean }) {
   const [lang, setLang] = useState<Lang>(initialLang);
-  const [settingsOnMount, setSettingsOnMount] = useState(false);
+  // 첫 실행(저장한 설정도 대화도 없음)이면 설정 화면으로 시작한다. "시작"을 누르면 채팅으로 들어간다.
+  const [firstRun, setFirstRun] = useState(initialFirstRun);
+  const [settingsOnMount, setSettingsOnMount] = useState(initialFirstRun);
   if (typeof window !== "undefined") setLanguageSource(() => lang);
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -168,10 +170,23 @@ export function ChatApp({ initialLang }: { initialLang: Lang }) {
       return next;
     });
   }, []);
-  return <ChatScreen key={lang} lang={lang} onLanguage={changeLanguage} settingsOnMount={settingsOnMount} />;
+  const started = useCallback(() => setFirstRun(false), []);
+  return <ChatScreen key={lang} lang={lang} onLanguage={changeLanguage} settingsOnMount={settingsOnMount} firstRun={firstRun} onStarted={started} />;
 }
 
-function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLanguage: (lang: Lang) => void; settingsOnMount: boolean }) {
+function ChatScreen({
+  lang,
+  onLanguage,
+  settingsOnMount,
+  firstRun,
+  onStarted,
+}: {
+  lang: Lang;
+  onLanguage: (lang: Lang) => void;
+  settingsOnMount: boolean;
+  firstRun: boolean;
+  onStarted: () => void;
+}) {
   const searchParams = useSearchParams();
   const cid = searchParams.get("c");
   const setupOpen = !cid && searchParams.get("meeting") === "new";
@@ -1234,7 +1249,7 @@ function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLangu
         </aside>
       )}
 
-      {settingsOpen && <SettingsPanel lang={lang} onLanguage={onLanguage} onClose={() => setSettingsOpen(false)} onChanged={() => void loadTargets()} />}
+      {settingsOpen && <SettingsPanel lang={lang} firstRun={firstRun} onLanguage={onLanguage} onClose={() => { setSettingsOpen(false); if (firstRun) onStarted(); }} onChanged={() => void loadTargets()} />}
 
       {listOpen && (
         <div

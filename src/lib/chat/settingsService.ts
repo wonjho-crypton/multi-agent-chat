@@ -1,8 +1,10 @@
+import fs from "node:fs";
+import { readTx } from "./db.ts";
 import { resetLocalModelsCache } from "./localTool.ts";
 import { modelWithContext, reportedContexts, withModelContext } from "./modelContext.ts";
 import { fetchLocalModels } from "./openaiCompat.ts";
 import { detectService, detectTarget } from "./service.ts";
-import { applySettingsPatch, findService, hiddenModelTest, picksModels, readSettings, resolveServices, serverLanguage, serviceConfig, serviceNotFound, SettingsError, writeSettings, type ModelVisibility, type ResolvedService, type Settings } from "./settings.ts";
+import { applySettingsPatch, findService, hiddenModelTest, picksModels, readSettings, resolveServices, serverLanguage, serviceConfig, serviceNotFound, SettingsError, settingsPath, writeSettings, type ModelVisibility, type ResolvedService, type Settings } from "./settings.ts";
 import {
   CHAT_TOOL_IDS,
   CHAT_TOOL_LABEL,
@@ -91,6 +93,22 @@ async function serviceView(service: ResolvedService): Promise<ChatServiceSetting
     ...(service.priceInputPerM !== undefined ? { priceInputPerM: service.priceInputPerM } : {}),
     ...(service.priceOutputPerM !== undefined ? { priceOutputPerM: service.priceOutputPerM } : {}),
   };
+}
+
+/** 첫 실행인지: 저장한 설정도 대화도 없을 때. 그때는 앱이 설정 화면으로 시작한다. */
+export function firstRunOf(input: { settingsSaved: boolean; conversations: number }): boolean {
+  return !input.settingsSaved && input.conversations === 0;
+}
+
+export function isFirstRun(): boolean {
+  try {
+    if (fs.existsSync(settingsPath())) return false;
+    const row = readTx((db) => db.prepare("SELECT COUNT(*) AS n FROM chat_conversations").get()) as { n?: unknown } | undefined;
+    return firstRunOf({ settingsSaved: false, conversations: Number(row?.n ?? 0) });
+  } catch {
+    // 읽지 못하면 평소대로 채팅으로 시작한다.
+    return false;
+  }
 }
 
 export async function getSettingsView(): Promise<ChatSettingsView> {

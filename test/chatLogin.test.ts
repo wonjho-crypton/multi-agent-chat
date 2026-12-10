@@ -248,3 +248,38 @@ describe("도구 로그인 — 가짜 도구로 실행", () => {
     await until(() => starts("claude") === 1);
   });
 });
+
+describe("첫 실행 판단", () => {
+  const saved = { ...process.env };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mmc-first-"));
+
+  after(() => {
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("저장한 설정도 대화도 없을 때만 첫 실행이다", async () => {
+    process.env.MMC_HOME = path.join(root, "home");
+    for (const key of ["MMC_DB", "MMC_OPENAI_BASE_URL", "MMC_OPENAI_API_KEY", "MMC_OPENAI_MODEL"]) delete process.env[key];
+    const settingsService = await import("../src/lib/chat/settingsService.ts");
+    const { settingsPath } = await import("../src/lib/chat/settings.ts");
+    const db = await import("../src/lib/chat/db.ts");
+    assert.equal(settingsService.firstRunOf({ settingsSaved: false, conversations: 0 }), true);
+    assert.equal(settingsService.firstRunOf({ settingsSaved: true, conversations: 0 }), false);
+    assert.equal(settingsService.firstRunOf({ settingsSaved: false, conversations: 2 }), false);
+
+    assert.equal(settingsService.isFirstRun(), true);
+    // 대화가 하나라도 있으면 첫 실행이 아니다.
+    const now = new Date().toISOString();
+    db.tx((handle) => handle.prepare("INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)").run("c1", "t", now, now));
+    assert.equal(settingsService.isFirstRun(), false);
+    db.tx((handle) => handle.prepare("DELETE FROM chat_conversations").run());
+    assert.equal(settingsService.isFirstRun(), true);
+    // "시작"은 설정을 저장한다 — 그 뒤로는 첫 실행이 아니다.
+    await settingsService.updateSettings({ language: "ko" });
+    assert.equal(fs.existsSync(settingsPath()), true);
+    assert.equal(settingsService.isFirstRun(), false);
+    db.closeChatDb();
+  });
+});
