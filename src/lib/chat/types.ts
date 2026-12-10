@@ -264,6 +264,8 @@ export interface ChatSettingsView {
   tools: ChatToolSettingsView[];
   services: ChatServiceSettingsView[];
   defaultTargets: ChatTargetId[];
+  /** 지금 쓰는 언어(설정에 정한 것, 없으면 브라우저의 언어). */
+  language: "ko" | "en";
 }
 
 export interface ChatToolSettingsPatch {
@@ -303,6 +305,8 @@ export interface ChatSettingsPatch {
   /** 새 서비스. id 는 서버가 붙이고 응답의 createdServiceId 로 알려 준다. */
   addService?: { name: string; baseUrl: string; apiKey?: string };
   defaultTargets?: ChatTargetId[] | null;
+  /** 화면 언어. null 이면 정한 것을 지운다(브라우저의 언어를 따른다). */
+  language?: "ko" | "en" | null;
 }
 
 /** POST /api/chat/settings/check 응답. 저장된 서비스 설정으로 모델 목록을 읽어 본 결과. */

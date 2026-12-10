@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeBaseUrl, NOT_CONFIGURED, type LocalConfig } from "./openaiCompat.ts";
+import { browserLanguage, isLang, setLanguageSource, t, type Lang } from "./i18n/index.ts";
 import { mmcHome } from "./paths.ts";
 import {
   CHAT_TOOL_IDS,
@@ -85,6 +86,15 @@ export interface Settings {
   services: ServiceSettings[];
   /** 새 대화에서 처음 골라져 있을 대상. 비면 마지막으로 고른 대상을 쓴다. */
   defaultTargets: ChatTargetId[];
+  /** 화면과 서버가 만드는 글의 언어. 정하지 않았으면 항목이 없다(브라우저의 언어를 따른다). */
+  language?: Lang;
+}
+
+/** 언어 값. null 은 "정하지 않음"(브라우저의 언어를 따른다). */
+function languageValue(value: unknown): Lang | undefined {
+  if (value === null) return undefined;
+  if (!isLang(value)) throw new SettingsError(400, t("settings.error.language"));
+  return value;
 }
 
 export const SETTINGS_LIMITS = { modelIdChars: 200, addedModels: 50, hiddenModels: 200, shownModels: 200, urlChars: 500, keyChars: 500 } as const;
@@ -336,8 +346,13 @@ function envBaseUrl(env: Env): string | null {
  */
 export function applySettingsPatch(current: Settings, raw: unknown, env: Env = process.env): Settings {
   if (!isObject(raw)) throw new SettingsError(400, "설정 형식이 올바르지 않습니다.");
-  onlyKeys(raw, ["tools", "services", "addService", "defaultTargets"], "설정");
-  const next: Settings = { tools: { ...current.tools }, services: [...current.services], defaultTargets: [...current.defaultTargets] };
+  onlyKeys(raw, ["tools", "services", "addService", "defaultTargets", "language"], "설정");
+  const next: Settings = { tools: { ...current.tools }, services: [...current.services], defaultTargets: [...current.defaultTargets], ...(current.language ? { language: current.language } : {}) };
+  if (raw.language !== undefined) {
+    const language = languageValue(raw.language);
+    if (language) next.language = language;
+    else delete next.language;
+  }
   const envUrl = envBaseUrl(env);
   if (raw.tools !== undefined) {
     if (!isObject(raw.tools)) throw new SettingsError(400, "도구 설정 형식이 올바르지 않습니다.");
@@ -438,8 +453,12 @@ export function parseSettingsFile(raw: unknown): Settings {
   const { version, ...rest } = raw;
   const legacy = version === 1 || (version === undefined && rest.services === undefined);
   if (legacy) return migrateV1(rest);
-  onlyKeys(rest, ["tools", "services", "defaultTargets"], "설정");
+  onlyKeys(rest, ["tools", "services", "defaultTargets", "language"], "설정");
   const next = emptySettings();
+  if (rest.language !== undefined) {
+    const language = languageValue(rest.language);
+    if (language) next.language = language;
+  }
   if (rest.tools !== undefined) {
     if (!isObject(rest.tools)) throw new SettingsError(400, "도구 설정 형식이 올바르지 않습니다.");
     for (const [id, value] of Object.entries(rest.tools)) {
@@ -492,7 +511,7 @@ export function writeSettings(settings: Settings): void {
   const file = settingsPath();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tools = Object.fromEntries(CHAT_TOOL_IDS.map((id) => [id, settings.tools[id]]));
-  const body = JSON.stringify({ version: 2, tools, services: settings.services, defaultTargets: settings.defaultTargets }, null, 2);
+  const body = JSON.stringify({ version: 2, tools, services: settings.services, defaultTargets: settings.defaultTargets, ...(settings.language ? { language: settings.language } : {}) }, null, 2);
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${body}\n`, { mode: 0o600 });
   fs.chmodSync(tmp, 0o600);
@@ -657,3 +676,19 @@ export function applyToolSettings(info: ChatTargetInfo, tool: ModelVisibility): 
   if (effort) next.defaultEffort = effort;
   return next;
 }
+
+/**
+ * 서버가 만드는 글(오류 글, 상태 글, 모델에게 보내는 요청문)의 언어:
+ * 설정에 정한 언어 → 없으면 마지막으로 본 브라우저의 언어 → 그것도 없으면 한국어. 설정 파일을 읽지 못해도 멈추지 않는다.
+ */
+export function serverLanguage(): Lang {
+  let saved: Lang | undefined;
+  try {
+    saved = readSettings().language;
+  } catch {
+    saved = undefined;
+  }
+  return saved ?? browserLanguage() ?? "ko";
+}
+
+setLanguageSource(serverLanguage);

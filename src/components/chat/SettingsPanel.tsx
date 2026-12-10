@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Check, ChevronDown, Eye, EyeOff, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Eye, EyeOff, Languages, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { LANGS, LANG_NAMES, isLang, t, type Lang } from "@/lib/chat/i18n";
 import {
   MODEL_SEARCH_OVER,
   SERVICE_LIMITS,
@@ -710,7 +711,7 @@ function AddService({ busy, onSave, onDone }: { busy: boolean; onSave: SaveSetti
 }
 
 /** 설정 화면. 바꾸면 바로 저장하고(글 입력은 저장·추가 버튼), 저장한 값은 다음에 보내는 글부터 쓰인다. */
-export function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+export function SettingsPanel({ lang, onLanguage, onClose, onChanged }: { lang: Lang; onLanguage: (lang: Lang) => void; onClose: () => void; onChanged: () => void }) {
   const [view, setView] = useState<ChatSettingsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -724,10 +725,11 @@ export function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onC
       const data = await request<{ settings: ChatSettingsView }>(API);
       setView(data.settings);
       setError(null);
+      onLanguage(data.settings.language);
     } catch (err) {
       setError(err instanceof Error ? err.message : "설정을 불러오지 못했습니다.");
     }
-  }, []);
+  }, [onLanguage]);
 
   useEffect(() => {
     closeRef.current?.focus();
@@ -743,6 +745,8 @@ export function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onC
       if (data.createdServiceId) setOpenId(data.createdServiceId);
       setError(null);
       onChanged();
+      // 언어를 바꿨으면 화면 전체가 새 언어로 다시 그려진다(설정 화면은 연 채로).
+      onLanguage(data.settings.language);
       return data;
     } catch (err) {
       setError(err instanceof Error ? err.message : "저장하지 못했습니다.");
@@ -750,7 +754,7 @@ export function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onC
     } finally {
       setBusy(false);
     }
-  }, [onChanged]);
+  }, [onChanged, onLanguage]);
 
   const reload = useCallback(async () => {
     await load();
@@ -774,6 +778,22 @@ export function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onC
     >
       <header className="flex min-h-12 min-w-0 shrink-0 items-center gap-2 border-b px-3 sm:min-h-14 sm:px-4" style={{ ...BORDER, background: "var(--chat-surface)" }}>
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">설정</h2>
+        {/* 언어: 머리줄 안의 고르는 칸 하나. 이름은 그 언어로 적는다. */}
+        <label className="flex shrink-0 items-center gap-1" style={SECONDARY}>
+          <Languages size={16} aria-hidden="true" />
+          <select
+            className={`min-h-11 rounded-md border bg-transparent px-1 text-[16px] transition-colors duration-150 hover:border-[var(--chat-text-muted)] disabled:opacity-40 sm:min-h-8 sm:text-[13px] ${FOCUS}`}
+            style={{ ...BORDER, color: "var(--chat-text)" }}
+            value={view?.language ?? lang}
+            disabled={busy || !view}
+            aria-label={t("settings.language")}
+            title={t("settings.language")}
+            data-role="language"
+            onChange={(event) => { if (isLang(event.target.value)) void save({ language: event.target.value }); }}
+          >
+            {LANGS.map((code) => <option key={code} value={code}>{LANG_NAMES[code]}</option>)}
+          </select>
+        </label>
         <button type="button" className={ICON_BUTTON} style={SECONDARY} onClick={() => void load()} aria-label="설정 다시 읽기" title="다시 읽기">
           <RefreshCw size={16} aria-hidden="true" />
         </button>

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { setLanguageSource, type Lang } from "@/lib/chat/i18n";
 import { ChevronsLeft, List, Plus, Settings, Users } from "lucide-react";
 import {
   EMPTY_CHAT_STATE,
@@ -151,7 +152,27 @@ function seatPendingKey(conversationId: string, seatId: string): string {
   return JSON.stringify([conversationId, seatId]);
 }
 
-export function ChatApp() {
+/**
+ * 화면의 뿌리. 지금 언어를 정하고(브라우저에서는 여기가 정한다 — 서버는 설정에서 읽는다) 그 아래에 채팅을 그린다.
+ * 언어가 바뀌면 채팅 전체를 새로 그린다(key) — 글을 담아 둔 값이 옛 언어로 남지 않는다. 설정 화면은 연 채로 돌아온다.
+ */
+export function ChatApp({ initialLang }: { initialLang: Lang }) {
+  const [lang, setLang] = useState<Lang>(initialLang);
+  const [settingsOnMount, setSettingsOnMount] = useState(false);
+  if (typeof window !== "undefined") setLanguageSource(() => lang);
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+  const changeLanguage = useCallback((next: Lang) => {
+    setLang((current) => {
+      if (current !== next) setSettingsOnMount(true);
+      return next;
+    });
+  }, []);
+  return <ChatScreen key={lang} lang={lang} onLanguage={changeLanguage} settingsOnMount={settingsOnMount} />;
+}
+
+function ChatScreen({ lang, onLanguage, settingsOnMount }: { lang: Lang; onLanguage: (lang: Lang) => void; settingsOnMount: boolean }) {
   const searchParams = useSearchParams();
   const cid = searchParams.get("c");
   const setupOpen = !cid && searchParams.get("meeting") === "new";
@@ -176,7 +197,7 @@ export function ChatApp() {
   const [listError, setListError] = useState<string | null>(null);
   const [targets, setTargets] = useState<ChatTargetInfo[]>([]);
   const [targetsError, setTargetsError] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(settingsOnMount);
   const [selected, setSelected] = useState<ChatTargetId[]>([]);
   const [prefs, setPrefs] = useState<Partial<Record<ChatTargetId, TargetPreference>>>({});
   const [input, setInput] = useState("");
@@ -1214,7 +1235,7 @@ export function ChatApp() {
         </aside>
       )}
 
-      {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} onChanged={() => void loadTargets()} />}
+      {settingsOpen && <SettingsPanel lang={lang} onLanguage={onLanguage} onClose={() => setSettingsOpen(false)} onChanged={() => void loadTargets()} />}
 
       {listOpen && (
         <div

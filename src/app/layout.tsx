@@ -1,11 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import { APP_NAME } from "@/lib/chat/appInfo";
+import { tIn } from "@/lib/chat/i18n";
+import { pageLanguage } from "@/lib/chat/pageLanguage";
 import "./globals.css";
 
-export const metadata: Metadata = {
-  title: APP_NAME,
-  description: "여러 모델에 같은 글을 보내고 답을 나란히 보는 채팅",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: APP_NAME, description: tIn(await pageLanguage(), "app.description") };
+}
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -14,9 +15,11 @@ export const viewport: Viewport = {
   interactiveWidget: "resizes-content",
 };
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  // 언어를 바꾸면 화면이 lang 을 바로 고친다(ChatApp). 여기 값은 처음 그릴 때의 것이다.
+  const lang = await pageLanguage();
   return (
-    <html lang="ko">
+    <html lang={lang}>
       <body className="h-dvh overflow-hidden overscroll-none pt-[env(safe-area-inset-top)] font-sans antialiased">{children}</body>
     </html>
   );

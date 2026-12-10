@@ -1,3 +1,5 @@
+import { noteBrowserLanguage } from "./i18n/index.ts";
+
 /**
  * 이 서버는 로그인이 없다. 다른 웹 페이지가 사용자의 브라우저를 통해 API 를 부르지 못하게 요청을 가린다.
  *
@@ -39,6 +41,13 @@ function originHost(origin: string): string | null {
 
 /** 받을 수 없는 요청이면 이유(화면에 보일 글)를, 받아도 되면 null 을 돌려준다. */
 export function requestGuard(req: GuardRequest): string | null {
+  const refused = checkRequest(req);
+  // 받은 요청이면 그 브라우저의 언어를 기억한다 — 설정에 언어를 정하지 않았을 때 서버가 만드는 글이 화면의 언어를 따른다.
+  if (!refused) noteBrowserLanguage(req.headers.get("accept-language"));
+  return refused;
+}
+
+function checkRequest(req: GuardRequest): string | null {
   const method = (req.method ?? "GET").toUpperCase();
   const read = method === "GET" || method === "HEAD";
   const host = (req.headers.get("host") ?? "").toLowerCase();

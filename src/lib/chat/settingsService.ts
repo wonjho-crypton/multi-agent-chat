@@ -2,7 +2,7 @@ import { resetLocalModelsCache } from "./localTool.ts";
 import { modelWithContext, reportedContexts, withModelContext } from "./modelContext.ts";
 import { fetchLocalModels, NO_MODEL_LIST_NOTE } from "./openaiCompat.ts";
 import { detectService, detectTarget } from "./service.ts";
-import { applySettingsPatch, findService, hiddenModelTest, picksModels, readSettings, resolveServices, serviceConfig, SERVICE_NOT_FOUND, SettingsError, writeSettings, type ModelVisibility, type ResolvedService, type Settings } from "./settings.ts";
+import { applySettingsPatch, findService, hiddenModelTest, picksModels, readSettings, resolveServices, serverLanguage, serviceConfig, SERVICE_NOT_FOUND, SettingsError, writeSettings, type ModelVisibility, type ResolvedService, type Settings } from "./settings.ts";
 import {
   CHAT_TOOL_IDS,
   CHAT_TOOL_LABEL,
@@ -97,7 +97,7 @@ export async function getSettingsView(): Promise<ChatSettingsView> {
     Promise.all(CHAT_TOOL_IDS.map((id) => toolView(id, settings))),
     Promise.all(resolveServices(settings).map(serviceView)),
   ]);
-  return { tools, services, defaultTargets: settings.defaultTargets };
+  return { tools, services, defaultTargets: settings.defaultTargets, language: serverLanguage() };
 }
 
 /**
