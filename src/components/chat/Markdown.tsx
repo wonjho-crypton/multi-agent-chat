@@ -1,10 +1,11 @@
 "use client";
 
 import { Fragment, useState, type ReactNode } from "react";
+import { parseMarkdownBlocks, type MdList } from "@/lib/chat/markdownBlocks";
 
 /**
- * 답 본문을 그리는 작은 마크다운: 제목(#~###), 목록(-, *), 표, 코드 블록(```), 굵게(**), 링크.
- * HTML 은 해석하지 않는다(글자로 보인다). 링크는 http/https 만 건다.
+ * 답 본문을 그리는 작은 마크다운: 제목(#~###), 목록(-, *, +, 번호 — 들여쓴 하위 목록 포함), 표, 코드 블록(```), 굵게(**), 링크.
+ * 줄을 덩어리로 나누는 일은 lib/chat/markdownBlocks.ts 가 한다. HTML 은 해석하지 않는다(글자로 보인다). 링크는 http/https 만 건다.
  */
 
 const LINK_CLASS =
@@ -17,26 +18,6 @@ function safeHttpUrl(value: string): string | null {
   } catch {
     return null;
   }
-}
-
-function isCodeFence(line: string): boolean {
-  return /^\s*```[A-Za-z0-9_+-]*\s*$/.test(line);
-}
-
-/** 표 한 줄을 칸으로 나눈다. `\|` 는 글자로 두고, 끝의 | 가 없어도 받는다. */
-export function markdownTableCells(line: string): string[] {
-  let body = line.trim();
-  if (body.startsWith("|")) body = body.slice(1);
-  if (body.endsWith("|") && !body.endsWith("\\|")) body = body.slice(0, -1);
-  const cells: string[] = [];
-  let current = "";
-  for (let i = 0; i < body.length; i++) {
-    if (body[i] === "\\" && body[i + 1] === "|") { current += "|"; i++; }
-    else if (body[i] === "|") { cells.push(current.trim()); current = ""; }
-    else current += body[i];
-  }
-  cells.push(current.trim());
-  return cells;
 }
 
 function parseInline(text: string): ReactNode {
@@ -108,80 +89,44 @@ function MarkdownTable({ headers, rows }: { headers: ReactNode[]; rows: ReactNod
   );
 }
 
+/** 목록 하나. 하위 목록은 항목 안에 그린다(번호 목록은 원문의 첫 번호부터 센다). */
+function MarkdownList({ list, nested = false }: { list: MdList; nested?: boolean }) {
+  const items = list.items.map((item, i) => (
+    <li key={i} className="[overflow-wrap:anywhere]">
+      {parseInline(item.text)}
+      {item.children.map((child, c) => <MarkdownList key={c} list={child} nested />)}
+    </li>
+  ));
+  const className = `${nested ? "mt-1" : "my-1"} grid gap-1 pl-5 text-[15px] leading-[1.45]`;
+  const style = { color: "var(--chat-text)" };
+  return list.ordered
+    ? <ol start={list.start} className={`${className} list-decimal`} style={style}>{items}</ol>
+    : <ul className={`${className} ${nested ? "list-[circle]" : "list-disc"}`} style={style}>{items}</ul>;
+}
+
 export function renderMarkdown(md: string): ReactNode {
-  const lines = md.split("\n");
-  const elements: ReactNode[] = [];
-  let list: ReactNode[] = [];
-  let table: string[][] = [];
-  let code: string[] = [];
-  let inCode = false;
-
-  const flushList = () => {
-    if (list.length === 0) return;
-    elements.push(<ul key={`ul${elements.length}`} className="my-1 grid list-disc gap-1 pl-5 text-[15px] leading-[1.45]" style={{ color: "var(--chat-text)" }}>{list}</ul>);
-    list = [];
-  };
-  const flushTable = () => {
-    if (table.length === 0) return;
-    const [head, ...body] = table;
-    elements.push(<MarkdownTable key={`tb${elements.length}`} headers={head.map((cell) => parseInline(cell))} rows={body.map((row) => row.map((cell) => parseInline(cell)))} />);
-    table = [];
-  };
-  const flushCode = () => {
-    if (code.length > 0) {
-      elements.push(
-        <pre key={`pre${elements.length}`} className="my-2 min-w-0 max-w-full whitespace-pre-wrap break-words rounded-md p-3 text-xs leading-5 [overflow-wrap:anywhere]" style={{ background: "var(--chat-surface-muted)", color: "var(--chat-text-secondary)" }}>
-          <code>{code.join("\n")}</code>
-        </pre>,
-      );
-      code = [];
-    }
-    inCode = false;
-  };
-
-  lines.forEach((line, index) => {
-    if (inCode) {
-      if (isCodeFence(line)) flushCode();
-      else code.push(line);
-      return;
-    }
-    if (isCodeFence(line)) {
-      flushList();
-      flushTable();
-      inCode = true;
-      return;
-    }
-    const heading = /^(#{1,3}) (.*)$/.exec(line);
-    if (heading) {
-      flushList();
-      flushTable();
-      const level = heading[1].length;
+  return parseMarkdownBlocks(md).map((block, index) => {
+    if (block.type === "heading") {
+      const { level } = block;
       const className = level === 1 ? "mt-3 mb-1 text-base font-bold leading-6 first:mt-0" : level === 2 ? "mt-3 mb-1 text-[15px] font-bold leading-6 first:mt-0" : "mt-2 mb-1 text-sm font-semibold leading-5 first:mt-0";
-      const content = parseInline(heading[2]);
+      const content = parseInline(block.text);
       const style = { color: "var(--chat-text)" };
-      elements.push(level === 1 ? <h2 key={index} className={className} style={style}>{content}</h2> : level === 2 ? <h3 key={index} className={className} style={style}>{content}</h3> : <h4 key={index} className={className} style={style}>{content}</h4>);
-    } else if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(line.trim())) {
-      flushList();
-      flushTable();
-      elements.push(<hr key={index} className="my-3" style={{ borderColor: "var(--chat-border)" }} />);
-    } else if (line.startsWith("- ") || line.startsWith("* ")) {
-      flushTable();
-      list.push(<li key={index}>{parseInline(line.slice(2))}</li>);
-    } else if (line.trimStart().startsWith("|")) {
-      flushList();
-      if (!/^\|[-:|\s]+\|$/.test(line.trim())) table.push(markdownTableCells(line));
-    } else if (line.trim() === "") {
-      flushList();
-      flushTable();
-      elements.push(<div key={index} className="h-2" />);
-    } else {
-      flushList();
-      flushTable();
-      elements.push(<p key={index} className="text-[15px] leading-[1.45] [overflow-wrap:anywhere]" style={{ color: "var(--chat-text)" }}>{parseInline(line)}</p>);
+      return level === 1 ? <h2 key={index} className={className} style={style}>{content}</h2> : level === 2 ? <h3 key={index} className={className} style={style}>{content}</h3> : <h4 key={index} className={className} style={style}>{content}</h4>;
     }
+    if (block.type === "hr") return <hr key={index} className="my-3" style={{ borderColor: "var(--chat-border)" }} />;
+    if (block.type === "list") return <MarkdownList key={index} list={block.list} />;
+    if (block.type === "table") {
+      const [head, ...body] = block.rows;
+      return <MarkdownTable key={index} headers={head.map((cell) => parseInline(cell))} rows={body.map((row) => row.map((cell) => parseInline(cell)))} />;
+    }
+    if (block.type === "code") {
+      return (
+        <pre key={index} className="my-2 min-w-0 max-w-full whitespace-pre-wrap break-words rounded-md p-3 text-xs leading-5 [overflow-wrap:anywhere]" style={{ background: "var(--chat-surface-muted)", color: "var(--chat-text-secondary)" }}>
+          <code>{block.text}</code>
+        </pre>
+      );
+    }
+    if (block.type === "blank") return <div key={index} className="h-2" />;
+    return <p key={index} className="text-[15px] leading-[1.45] [overflow-wrap:anywhere]" style={{ color: "var(--chat-text)" }}>{parseInline(block.text)}</p>;
   });
-  flushList();
-  flushTable();
-  flushCode();
-  return elements;
 }
