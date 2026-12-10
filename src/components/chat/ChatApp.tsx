@@ -32,6 +32,7 @@ import {
 } from "@/lib/chat/clientState";
 import {
   CHAT_FILE_EXTENSIONS,
+  CHAT_FILE_HINT,
   CHAT_IMAGE_MIMES,
   CHAT_LIMITS,
   CHAT_TOOL_IDS,
@@ -601,7 +602,7 @@ export function ChatApp() {
       }
       const isImage = CHAT_IMAGE_MIMES.includes(original.type);
       if (!isImage && !CHAT_FILE_EXTENSIONS.includes(fileExtension(original.name))) {
-        problems.push(`${original.name}: 올릴 수 없는 형식입니다(사진 ${CHAT_IMAGE_MIMES.map((mime) => mime.replace("image/", "")).join("·")}, 파일 ${CHAT_FILE_EXTENSIONS.join(" ")}).`);
+        problems.push(`${original.name}: 올릴 수 없는 형식입니다(사진 ${CHAT_IMAGE_MIMES.map((mime) => mime.replace("image/", "")).join("·")}, ${CHAT_FILE_HINT}).`);
         continue;
       }
       let file = original;

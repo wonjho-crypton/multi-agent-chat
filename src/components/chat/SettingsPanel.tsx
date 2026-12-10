@@ -1,10 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ChevronDown, Eye, EyeOff, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { ChevronDown, Eye, EyeOff, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import {
+  MODEL_SEARCH_OVER,
   SERVICE_LIMITS,
+  SERVICE_PRESET_GROUPS,
   SERVICE_PRESETS,
+  matchesModelQuery,
   type ChatServiceCheckResult,
   type ChatServiceSettingsPatch,
   type ChatServiceSettingsView,
@@ -85,9 +88,12 @@ function Switch({ on, label, disabled, onChange }: { on: boolean; label: string;
   );
 }
 
-type ModelPatch = { addedModels?: string[]; hiddenModels?: string[] };
+type ModelPatch = { addedModels?: string[]; hiddenModels?: string[]; modelMode?: "all" | "picked"; shownModels?: string[] };
 
-/** 고르는 곳에 보일 모델 목록: 숨기기·직접 넣은 모델 지우기·모델 ID 추가. 도구와 서비스가 함께 쓴다. */
+/**
+ * 고르는 곳에 보일 모델 목록: 숨기기·직접 넣은 모델 지우기·모델 ID 추가. 도구와 서비스가 함께 쓴다.
+ * pick 은 서비스만: on 이면 서버가 알려 준 모델은 고른 것만 보인다(모델이 아주 많은 서비스).
+ */
 function ModelList({
   owner,
   fieldId,
@@ -95,6 +101,7 @@ function ModelList({
   defaultModel,
   modelsNote,
   busy,
+  pick,
   onSave,
 }: {
   owner: string;
@@ -103,11 +110,23 @@ function ModelList({
   defaultModel: string | undefined;
   modelsNote: string | undefined;
   busy: boolean;
+  pick?: { on: boolean; listDefault?: string };
   onSave: (patch: ModelPatch) => Promise<unknown>;
 }) {
   const [newModel, setNewModel] = useState("");
+  const [query, setQuery] = useState("");
   const added = models.filter((model) => model.source === "added").map((model) => model.id);
   const hidden = models.filter((model) => model.hidden).map((model) => model.id);
+  const listed = models.filter((model) => model.source === "tool");
+  const shown = listed.filter((model) => !model.hidden).map((model) => model.id);
+  const searchable = models.length > MODEL_SEARCH_OVER;
+  const matched = searchable ? models.filter((model) => matchesModelQuery(model, query)) : models;
+  // 고른 것만 보이는 방식에서는 기본 모델(정하지 않았으면 서버 목록의 첫 모델)을 숨길 수 없다.
+  const fixedId = defaultModel ?? (pick?.on ? pick.listDefault : undefined);
+  const setHidden = (id: string, hide: boolean): ModelPatch =>
+    pick?.on
+      ? { shownModels: hide ? shown.filter((item) => item !== id) : [...shown, id] }
+      : { hiddenModels: hide ? [...hidden, id] : hidden.filter((item) => item !== id) };
 
   const addModel = async (event: FormEvent) => {
     event.preventDefault();
@@ -115,7 +134,7 @@ function ModelList({
     if (!id) return;
     if (models.some((model) => model.id === id)) {
       // 숨겨 둔 모델을 다시 넣으면 보이게 한다.
-      if (hidden.includes(id) && (await onSave({ hiddenModels: hidden.filter((item) => item !== id) }))) setNewModel("");
+      if (hidden.includes(id) && (await onSave(setHidden(id, false)))) setNewModel("");
       return;
     }
     if (await onSave({ addedModels: [...added, id] })) setNewModel("");
@@ -126,9 +145,38 @@ function ModelList({
       <span className={LABEL}>고르는 곳에 보일 모델</span>
       {models.length === 0 && <p className="break-words text-[11px]" style={MUTED}>{modelsNote ?? "읽은 모델이 없습니다. 모델 ID 를 직접 넣을 수 있습니다."}</p>}
       {models.length > 0 && modelsNote && <p className="break-words text-[11px]" style={MUTED}>{modelsNote}</p>}
+      {searchable && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <label className="relative flex min-w-0 flex-1 basis-40 items-center" htmlFor={`${fieldId}-search`}>
+            <span className="sr-only">{owner} 모델 찾기</span>
+            <Search size={14} aria-hidden="true" className="pointer-events-none absolute left-2" style={MUTED} />
+            <input
+              id={`${fieldId}-search`}
+              type="search"
+              className={`${FIELD} pl-8`}
+              style={BORDER}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="모델 찾기"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              maxLength={200}
+            />
+          </label>
+          <span className="shrink-0 text-[11px]" style={SECONDARY} data-role="model-count">보임 {models.length - hidden.length} / 전체 {models.length}</span>
+          {pick && listed.length > 0 && (
+            <>
+              <button type="button" className={BUTTON} style={BORDER} disabled={busy || (pick.on && shown.every((id) => id === fixedId))} onClick={() => void onSave({ modelMode: "picked", shownModels: [] })}>모두 숨기기</button>
+              <button type="button" className={BUTTON} style={BORDER} disabled={busy || (!pick.on && hidden.length === 0)} onClick={() => void onSave({ modelMode: "all", hiddenModels: [] })}>모두 보이기</button>
+            </>
+          )}
+        </div>
+      )}
+      {searchable && matched.length === 0 && <p className="text-[11px]" style={MUTED}>맞는 모델이 없습니다.</p>}
       <ul className="flex max-h-80 min-w-0 flex-col overflow-y-auto">
-        {models.map((model) => {
-          const isDefault = model.id === defaultModel;
+        {matched.map((model) => {
+          const isDefault = model.id === fixedId;
           return (
             <li key={model.id} className="flex min-w-0 items-center gap-2 border-b last:border-b-0" style={BORDER} data-model={model.id}>
               <span className={`min-w-0 flex-1 break-all py-1 text-[12px] ${model.hidden ? "line-through" : ""}`} style={model.hidden ? MUTED : undefined}>
@@ -158,7 +206,7 @@ function ModelList({
                   aria-pressed={!model.hidden}
                   aria-label={`${model.label} 보이기`}
                   title={isDefault ? "기본 모델은 숨길 수 없습니다" : model.hidden ? "숨김 — 눌러서 보이기" : "보임 — 눌러서 숨기기"}
-                  onClick={() => void onSave({ hiddenModels: model.hidden ? hidden.filter((id) => id !== model.id) : [...hidden, model.id] })}
+                  onClick={() => void onSave(setHidden(model.id, !model.hidden))}
                 >
                   {model.hidden ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
                 </button>
@@ -335,7 +383,7 @@ function ServiceCard({
       const data = await request<{ result: ChatServiceCheckResult }>(`${API}/check`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: service.id }) });
       setResult(data.result);
       // 읽은 모델이 목록과 기본 모델 고르기에 나오게 다시 읽는다.
-      if (data.result.ok) await onReload();
+      if (data.result.ok || data.result.noModelList) await onReload();
     } catch (error) {
       setResult({ ok: false, error: error instanceof Error ? error.message : "확인하지 못했습니다" });
     } finally {
@@ -449,7 +497,9 @@ function ServiceCard({
               <p role="status" className="min-w-0 break-words text-[12px]" style={{ color: result.ok ? "var(--chat-ok)" : "var(--chat-warn)" }} data-role="check-result">
                 {result.ok
                   ? `연결됨 — 모델 ${result.modelCount}개${result.models.length ? `: ${result.models.slice(0, 5).join(", ")}${result.modelCount > 5 ? " …" : ""}` : ""}`
-                  : `연결하지 못했습니다: ${result.error}`}
+                  : result.noModelList
+                    ? result.error
+                    : `연결하지 못했습니다: ${result.error}`}
               </p>
             )}
           </form>
@@ -469,7 +519,16 @@ function ServiceCard({
             </select>
           </label>
 
-          <ModelList owner={service.name} fieldId={fieldId("add")} models={service.models} defaultModel={service.defaultModel} modelsNote={service.modelsNote} busy={busy} onSave={saveService} />
+          <ModelList
+            owner={service.name}
+            fieldId={fieldId("add")}
+            models={service.models}
+            defaultModel={service.defaultModel}
+            modelsNote={service.modelsNote ?? (service.available ? undefined : service.reason)}
+            busy={busy}
+            pick={{ on: service.pickModels, ...(service.listDefaultModel ? { listDefault: service.listDefaultModel } : {}) }}
+            onSave={saveService}
+          />
         </div>
       )}
     </section>
@@ -506,7 +565,11 @@ function AddService({ busy, onSave, onDone }: { busy: boolean; onSave: SaveSetti
       <label className="flex min-w-0 flex-col gap-1" htmlFor="settings-add-preset">
         <span className={LABEL}>출발점</span>
         <select id="settings-add-preset" className={FIELD} style={BORDER} value={preset} onChange={(event) => pickPreset(event.target.value)} disabled={busy}>
-          {SERVICE_PRESETS.map((item) => <option key={item.key} value={item.key}>{item.name || "직접 입력"}</option>)}
+          {SERVICE_PRESET_GROUPS.map((group) => (
+            <optgroup key={group.key} label={group.label}>
+              {SERVICE_PRESETS.filter((item) => item.group === group.key).map((item) => <option key={item.key} value={item.key}>{item.name || "주소를 직접 적기"}</option>)}
+            </optgroup>
+          ))}
         </select>
       </label>
       <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">

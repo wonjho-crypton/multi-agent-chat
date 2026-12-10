@@ -172,6 +172,17 @@ export function RunPanel({
           </div>
         )}
       </header>
+      {/* 서비스에는 글 파일의 내용만 간다 — 전하지 못한 자료는 답 바로 위에 적는다. */}
+      {run.delivery?.undelivered?.length ? (
+        <p className="mb-1 min-w-0 break-words text-[11px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-warn)" }} data-role="undelivered">
+          이 서비스에는 전하지 못한 자료: {run.delivery.undelivered.join(", ")}
+        </p>
+      ) : null}
+      {run.delivery?.truncated?.length ? (
+        <p className="mb-1 min-w-0 break-words text-[11px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-secondary)" }} data-role="truncated">
+          앞부분만 전한 자료: {run.delivery.truncated.join(", ")}
+        </p>
+      ) : null}
       {run.text ? (
         <div className={BODY_CLASS} style={{ color: "var(--chat-text)" }}>{renderMarkdown(run.text)}</div>
       ) : running ? (

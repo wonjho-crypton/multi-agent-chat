@@ -4,7 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { nowIso, type Row } from "./db.ts";
 import { uploadDir } from "./paths.ts";
-import { CHAT_FILE_EXTENSIONS, CHAT_IMAGE_MIMES, CHAT_LIMITS, type ChatAttachment } from "./types.ts";
+import { CHAT_FILE_EXTENSIONS, CHAT_FILE_HINT, CHAT_IMAGE_MIMES, CHAT_LIMITS, CHAT_TEXT_EXTENSIONS, type ChatAttachment } from "./types.ts";
 
 /**
  * 첨부(사진·파일). 서버가 만든 id + 확장자로만 저장한다 — 사용자가 준 이름은 경로에 쓰지 않는다.
@@ -99,10 +99,11 @@ export function saveUpload(db: DatabaseSync, input: { name: string; mime: string
     mime = sniffed;
     storedExt = IMAGE_EXT[sniffed];
   } else {
-    if (!CHAT_FILE_EXTENSIONS.includes(ext)) throw new AttachmentError(400, `올릴 수 있는 파일 형식이 아닙니다(${CHAT_FILE_EXTENSIONS.join(", ")}).`);
+    if (!CHAT_FILE_EXTENSIONS.includes(ext)) throw new AttachmentError(400, `올릴 수 있는 파일 형식이 아닙니다(${CHAT_FILE_HINT}).`);
     if (size > CHAT_LIMITS.maxFileBytes) throw new AttachmentError(413, `파일은 ${Math.round(CHAT_LIMITS.maxFileBytes / 1024 / 1024)}MB 까지 올릴 수 있습니다.`);
     kind = "file";
-    mime = FILE_MIME[ext] ?? "application/octet-stream";
+    // 표에 없는 글 파일(코드 등)은 그냥 글로 내려 준다 — 내려받기 응답은 nosniff·attachment 라 브라우저가 실행하지 않는다.
+    mime = FILE_MIME[ext] ?? (CHAT_TEXT_EXTENSIONS.includes(ext) ? "text/plain; charset=utf-8" : "application/octet-stream");
     storedExt = ext;
   }
   const id = randomUUID();

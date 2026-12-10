@@ -62,6 +62,14 @@ export interface ServiceSettings {
   defaultModel?: string;
   addedModels: string[];
   hiddenModels: string[];
+  /**
+   * 서버가 알려 준 모델을 보이는 방식. 없으면 hiddenModels 만 뺀다.
+   * picked: shownModels 에 든 것만 보인다(모델이 아주 많은 서비스).
+   * auto: 새로 추가한 서비스 — 모델 목록을 처음 읽을 때 개수를 보고 정한다(SERVICE_LIMITS.pickModelsOver 를 넘으면 picked).
+   */
+  modelMode?: "picked" | "auto";
+  /** picked 방식에서 보일 모델. 비었으면 항목을 두지 않는다. */
+  shownModels?: string[];
   /** 단가(100만 토큰당 달러). 둘 다 있을 때만 금액을 추정한다. */
   priceInputPerM?: number;
   priceOutputPerM?: number;
@@ -74,7 +82,7 @@ export interface Settings {
   defaultTargets: ChatTargetId[];
 }
 
-export const SETTINGS_LIMITS = { modelIdChars: 200, addedModels: 50, hiddenModels: 200, urlChars: 500, keyChars: 500 } as const;
+export const SETTINGS_LIMITS = { modelIdChars: 200, addedModels: 50, hiddenModels: 200, shownModels: 200, urlChars: 500, keyChars: 500 } as const;
 
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@+\-[\]]*$/;
 const EFFORT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
@@ -205,7 +213,7 @@ function assertNameFree(services: readonly ServiceSettings[], name: string, self
   if (taken) throw new SettingsError(400, `같은 이름(${name})의 도구나 서비스가 이미 있습니다.`);
 }
 
-const SERVICE_PATCH_KEYS = ["name", "baseUrl", "apiKey", "clearApiKey", "enabled", "defaultModel", "addedModels", "hiddenModels", "priceInputPerM", "priceOutputPerM"] as const;
+const SERVICE_PATCH_KEYS = ["name", "baseUrl", "apiKey", "clearApiKey", "enabled", "defaultModel", "addedModels", "hiddenModels", "modelMode", "shownModels", "priceInputPerM", "priceOutputPerM"] as const;
 
 /**
  * 서비스 하나에 바꿀 항목을 얹는다.
@@ -242,6 +250,16 @@ function applyService(current: ServiceSettings, raw: unknown, others: readonly S
   }
   if (raw.addedModels !== undefined) next.addedModels = modelList(raw.addedModels, SETTINGS_LIMITS.addedModels, where);
   if (raw.hiddenModels !== undefined) next.hiddenModels = modelList(raw.hiddenModels, SETTINGS_LIMITS.hiddenModels, where);
+  if (raw.modelMode !== undefined) {
+    if (raw.modelMode === "picked" || raw.modelMode === "auto") next.modelMode = raw.modelMode;
+    else if (raw.modelMode === "all" || raw.modelMode === null) delete next.modelMode;
+    else throw new SettingsError(400, `${where}: 모델을 보이는 방식은 all 또는 picked 여야 합니다.`);
+  }
+  if (raw.shownModels !== undefined) {
+    const shown = modelList(raw.shownModels, SETTINGS_LIMITS.shownModels, where);
+    if (shown.length) next.shownModels = shown;
+    else delete next.shownModels;
+  }
   for (const key of ["priceInputPerM", "priceOutputPerM"] as const) {
     if (raw[key] === undefined) continue;
     const value = optional(raw[key], priceValue);
@@ -321,6 +339,8 @@ export function applySettingsPatch(current: Settings, raw: unknown, env: Env = p
     const service = emptyService(newServiceId(next.services, !!envUrl), name);
     service.baseUrl = baseUrlValue(raw.addService.baseUrl);
     if (raw.addService.apiKey !== undefined && raw.addService.apiKey !== "") service.apiKey = apiKeyValue(raw.addService.apiKey);
+    // 모델이 몇 개인지는 목록을 처음 읽을 때 안다 — 그때 보이는 방식을 정한다.
+    service.modelMode = "auto";
     next.services.push(service);
   }
   if (raw.defaultTargets !== undefined) next.defaultTargets = targetList(raw.defaultTargets);
@@ -330,7 +350,7 @@ export function applySettingsPatch(current: Settings, raw: unknown, env: Env = p
 
 // ── 파일 ─────────────────────────────────────────────────────────────
 
-const STORED_SERVICE_KEYS = ["id", "name", "baseUrl", "apiKey", "enabled", "defaultModel", "addedModels", "hiddenModels", "priceInputPerM", "priceOutputPerM"] as const;
+const STORED_SERVICE_KEYS = ["id", "name", "baseUrl", "apiKey", "enabled", "defaultModel", "addedModels", "hiddenModels", "modelMode", "shownModels", "priceInputPerM", "priceOutputPerM"] as const;
 
 function parseStoredService(raw: unknown, seen: readonly ServiceSettings[]): ServiceSettings {
   if (!isObject(raw)) throw new SettingsError(400, "서비스 형식이 올바르지 않습니다.");
@@ -464,6 +484,8 @@ export interface ResolvedService {
   model?: string;
   addedModels: string[];
   hiddenModels: string[];
+  modelMode?: "picked" | "auto";
+  shownModels?: string[];
   priceInputPerM?: number;
   priceOutputPerM?: number;
 }
@@ -500,6 +522,8 @@ export function resolveServices(settings: Settings = readSettings(), env: Env = 
       ...(model ? { model } : {}),
       addedModels: service.addedModels,
       hiddenModels: service.hiddenModels,
+      ...(service.modelMode ? { modelMode: service.modelMode } : {}),
+      ...(service.shownModels?.length ? { shownModels: service.shownModels } : {}),
       ...(service.priceInputPerM !== undefined ? { priceInputPerM: service.priceInputPerM } : {}),
       ...(service.priceOutputPerM !== undefined ? { priceOutputPerM: service.priceOutputPerM } : {}),
     });
@@ -526,15 +550,53 @@ export function missingServiceReason(id: string): string {
   return id === LOCAL_SERVICE_ID ? NOT_CONFIGURED : SERVICE_REMOVED;
 }
 
+/** 서버가 알려 준 모델을 "고른 것만" 보일지. auto 는 지금 읽은 개수로 정한다. */
+export function picksModels(mode: "picked" | "auto" | undefined, detectedCount: number): boolean {
+  return mode === "picked" || (mode === "auto" && detectedCount > SERVICE_LIMITS.pickModelsOver);
+}
+
+/**
+ * 모델 목록을 처음 제대로 읽은 서비스의 "auto" 를 확정해 저장한다: 개수가 한도를 넘으면 picked, 아니면 지운다(모두 보임).
+ * 그 뒤로는 개수가 달라져도 방식이 바뀌지 않는다.
+ */
+export function settleModelMode(serviceId: string, detectedCount: number): void {
+  const settings = readSettings();
+  const at = settings.services.findIndex((service) => service.id === serviceId);
+  if (at < 0 || settings.services[at].modelMode !== "auto") return;
+  const next: ServiceSettings = { ...settings.services[at] };
+  if (detectedCount > SERVICE_LIMITS.pickModelsOver) next.modelMode = "picked";
+  else delete next.modelMode;
+  const services = [...settings.services];
+  services[at] = next;
+  writeSettings({ ...settings, services });
+}
+
+export type ModelVisibility = Pick<ToolSettings, "defaultModel" | "addedModels" | "hiddenModels"> & { defaultEffort?: string; modelMode?: "picked" | "auto"; shownModels?: string[] };
+
+/**
+ * 읽어 온 모델 가운데 고르는 곳에서 빠지는 것을 가린다.
+ * 보통은 숨긴 것만 빠지고, picked 방식이면 고른 것만 남는다. 기본 모델(저장한 값, 없으면 서버 목록의 기본)은 늘 보인다.
+ */
+export function hiddenModelTest(info: Pick<ChatTargetInfo, "models" | "defaultModel">, saved: ModelVisibility): (id: string) => boolean {
+  const picked = picksModels(saved.modelMode, info.models?.length ?? 0);
+  if (picked) {
+    const shown = new Set(saved.shownModels ?? []);
+    const keep = saved.defaultModel ?? info.defaultModel;
+    return (id) => !shown.has(id) && id !== keep;
+  }
+  const hidden = new Set(saved.hiddenModels);
+  return (id) => hidden.has(id) && id !== saved.defaultModel;
+}
+
 /**
  * 도구에서 읽은 정보에 설정을 얹는다: 숨긴 모델을 빼고, 직접 넣은 모델을 더하고, 기본 모델·기본 생각 수준을 적는다.
  * 기본 모델을 정해 두면 "기본"(도구가 정함) 없이 늘 모델 하나를 보내게 된다.
  */
-export function applyToolSettings(info: ChatTargetInfo, tool: Pick<ToolSettings, "defaultModel" | "defaultEffort" | "addedModels" | "hiddenModels">): ChatTargetInfo {
+export function applyToolSettings(info: ChatTargetInfo, tool: ModelVisibility): ChatTargetInfo {
   if (!info.available) return info;
-  const hidden = new Set(tool.hiddenModels);
+  const isHidden = hiddenModelTest(info, tool);
   const detected = info.models ?? [];
-  const models: ChatTargetModel[] = detected.filter((model) => !hidden.has(model.id) || model.id === tool.defaultModel);
+  const models: ChatTargetModel[] = detected.filter((model) => !isHidden(model.id));
   const known = new Set(models.map((model) => model.id));
   for (const id of [...(tool.defaultModel ? [tool.defaultModel] : []), ...tool.addedModels]) {
     if (known.has(id)) continue;

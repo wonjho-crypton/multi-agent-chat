@@ -49,8 +49,9 @@ import {
 } from "./runner.ts";
 import type { CliTarget } from "./cliStream.ts";
 import { buildLocalMessages, localModels } from "./localTool.ts";
-import type { LocalModelList } from "./openaiCompat.ts";
-import { applyToolSettings, findService, readSettings, resolveServices, serviceConfig, SERVICE_DISABLED, missingServiceReason, SettingsError, TOOL_DISABLED, type ResolvedService } from "./settings.ts";
+import { NO_MODEL_LIST_NOTE, type LocalModelList } from "./openaiCompat.ts";
+import { buildServiceMaterials, type ServiceMaterial } from "./serviceFiles.ts";
+import { applyToolSettings, findService, readSettings, resolveServices, serviceConfig, SERVICE_DISABLED, missingServiceReason, settleModelMode, SettingsError, TOOL_DISABLED, type ResolvedService } from "./settings.ts";
 import {
   CHAT_LIMITS,
   CHAT_TOOL_IDS,
@@ -128,9 +129,18 @@ export async function detectService(service: ResolvedService, opts: { quick?: bo
     list = await Promise.race([pending, late]);
     clearTimeout(timer);
   } else list = await pending;
+  // 새로 추가한 서비스: 목록을 처음 제대로 읽었을 때 모델을 보이는 방식을 정해 저장한다.
+  if (service.modelMode === "auto" && !list.modelsNote) {
+    try {
+      settleModelMode(id, list.models.length);
+    } catch (error) {
+      console.error("[chat] 모델 보이는 방식을 저장하지 못했습니다", id, error);
+    }
+  }
   // 목록도 못 읽고 기본 모델·직접 넣은 모델도 없으면 보낼 모델을 정할 수 없다.
   if (list.models.length === 0 && service.addedModels.length === 0 && list.modelsNote && list.modelsNote !== LOCAL_MODELS_LOADING_NOTE) {
-    return { id, label, available: false, reason: `${list.modelsNote}. 기본 모델도 정해져 있지 않습니다.` };
+    // 목록을 주지 않는 서버는 모델 ID 를 직접 넣으면 쓸 수 있다 — 그 한 줄만 보인다.
+    return { id, label, available: false, reason: list.modelsNote === NO_MODEL_LIST_NOTE ? NO_MODEL_LIST_NOTE : `${list.modelsNote}. 기본 모델도 정해져 있지 않습니다.` };
   }
   return {
     id,
@@ -419,11 +429,7 @@ export async function sendTurn(conversationId: string, body: unknown): Promise<S
   const conversation = readTx((db) => getConversation(db, conversationId));
   if (!conversation) throw new ChatError(404, "대화를 찾지 못했습니다.");
   if (conversation.kind === "meeting") throw new ChatError(400, "회의실에서는 발언으로 보내 주십시오.");
-  // 서비스에는 글만 보낸다. 첨부를 빼고 보내면서 읽은 것처럼 답하게 두지 않는다.
-  const textOnly = attachments.length ? selections.find((s) => isServiceId(s.id)) : undefined;
-  if (textOnly) {
-    throw new ChatError(400, `${currentTargetLabel(textOnly.id)}: 첨부 파일을 읽지 못합니다. 첨부를 빼거나 다른 도구를 고르십시오.`, { target: textOnly.id });
-  }
+  // 서비스에는 글만 보낸다: 글 파일은 내용을 붙이고, 그 밖의 자료는 전하지 못했다고 답 옆에 적는다(launch).
   const infos = await assertAvailable(selections);
 
   if (interrupt) {
@@ -540,27 +546,30 @@ async function launch(runId: string): Promise<void> {
     // 서비스로 보낸 실행은 기록에 남은 이름으로 부른다(같은 서비스의 다른 실행에 남은 이름도 쓴다).
     const labels = new Map<ChatTargetId, string>();
     for (const r of ctx.runs) if (r.targetLabel) labels.set(r.target, r.targetLabel);
-    // 앞 대화 붙이기에서 질문의 첨부는 "(첨부: 이름, 경로)" 한 줄씩.
-    const carryText = (t: ChatTurn) => [t.text, ...t.attachments.map((a) => `(첨부: ${a.name}, ${pathOf(a)})`)].filter(Boolean).join("\n");
+    const isLocal = isServiceId(ctx.run.target);
+    // 앞 대화 붙이기에서 질문의 첨부는 "(첨부: 이름, 경로)" 한 줄씩. 서비스는 경로를 열지 못하니 이름만 적는다.
+    const carryText = (t: ChatTurn) => [t.text, ...t.attachments.map((a) => (isLocal ? `(첨부: ${a.name})` : `(첨부: ${a.name}, ${pathOf(a)})`))].filter(Boolean).join("\n");
     const carryRuns: CarryRun[] = ctx.runs.map((r) => ({
       id: r.id, turnId: r.turnId, target: r.target, kind: r.kind, status: r.status, text: r.text, startedAt: r.startedAt, carriedTurnIds: r.carriedTurnIds, carriedRunIds: r.carriedRunIds,
       delivered: isServiceId(r.target) ? r.runtime.local !== undefined : r.pid !== null,
       label: r.targetLabel ?? labels.get(r.target) ?? currentTargetLabel(r.target),
     }));
-    const isLocal = isServiceId(ctx.run.target);
     // 꺼 둔 서비스도 이미 접수한 실행(열려 있던 회의의 자리)은 보낸다 — 도구를 껐을 때와 같다. 지운 서비스는 보낼 곳이 없다.
     const service = isLocal ? findService(ctx.run.target) : null;
     const serviceLabel = ctx.run.targetLabel ?? service?.name ?? targetLabel(ctx.run.target);
     if (isLocal && !service) throw new Error(`${serviceLabel}: ${missingServiceReason(ctx.run.target)}.`);
-    // 서비스는 파일을 열지 못한다. 경로 대신 이름과 그 사실을 적는다.
-    const attachLine = (a: ChatAttachment) => (isLocal ? `첨부 파일: ${a.name} (이 도구는 파일 내용을 읽지 못합니다)` : `첨부 파일: ${pathOf(a)}`);
+    // 회의 발언: 앞 대화를 붙이는 대신 주제·참석자·발언록을 요청문에 직접 넣고, 매번 새 세션으로 보낸다.
+    const meeting = ctx.run.meta && ctx.plan ? { meta: ctx.run.meta, plan: ctx.plan } : null;
+    // 서비스는 파일을 열지 못한다. 글 파일은 내용을 요청문에 붙이고, 그 밖의 자료는 전하지 못했다고 적는다.
+    // 일반 채팅은 이번 질문의 자료만 싣는다(앞 질문의 자료는 그때 보낸 글에 들어 있다). 회의는 매번 새 요청이라 방의 자료를 모두 싣는다(이번 글의 자료부터).
+    const materialTurns = !isLocal ? [] : meeting ? [ctx.turn, ...ctx.turns.filter((t) => t.id !== ctx.turn.id).reverse()] : [ctx.turn];
+    const materials = buildServiceMaterials(materialTurns.flatMap((t) => t.attachments.map((a): ServiceMaterial => ({ attachment: a, path: ctx.stored.get(a.id)?.path ?? null }))));
+    const attachLine = (a: ChatAttachment) => (isLocal ? materials.lineOf(a) : `첨부 파일: ${pathOf(a)}`);
     // 이번 질문의 첨부: codex 의 이미지는 --image 로, 그 외는 프롬프트 끝에 "첨부 파일: <절대경로>" 줄.
     const imagesAsArgs = ctx.run.target === "codex";
     const images = imagesAsArgs && !ctx.run.meta ? ctx.turn.attachments.filter((a) => a.kind === "image").map(pathOf) : [];
     const lines = ctx.turn.attachments.filter((a) => !(imagesAsArgs && a.kind === "image")).map(attachLine);
     const userText = [ctx.turn.text, lines.join("\n")].filter(Boolean).join("\n\n");
-    // 회의 발언: 앞 대화를 붙이는 대신 주제·참석자·발언록을 요청문에 직접 넣고, 매번 새 세션으로 보낸다.
-    const meeting = ctx.run.meta && ctx.plan ? { meta: ctx.run.meta, plan: ctx.plan } : null;
     let carry: { prompt: string; carry: ChatRun["carry"]; carriedTurnIds: string[]; carriedRunIds: string[] };
     if (meeting) {
       const seat = seatOf(meeting.plan, meeting.meta.seatId);
@@ -581,6 +590,7 @@ async function launch(runId: string): Promise<void> {
         step: { seatId: meeting.meta.seatId, part: meeting.meta.part, round: meeting.meta.round },
         transcript,
         topicExtra: attachLines(first),
+        ...(materials.block ? { materials: materials.block } : {}),
       });
       carry = { prompt: built.prompt, carry: built.carry, carriedTurnIds: [], carriedRunIds: [] };
     } else {
@@ -594,6 +604,8 @@ async function launch(runId: string): Promise<void> {
         userText,
         summarizer: getSummarizer(),
       });
+      // 붙인 글 파일의 내용은 질문 뒤에 싣는다(앞 대화를 줄이는 한도와 따로 센다).
+      if (materials.block) carry = { ...carry, prompt: `${carry.prompt}\n\n${materials.block}` };
     }
     const hasAttachments = ctx.turns.some((t) => t.attachments.length > 0);
     const carryPatch = { carry: carry.carry, carriedTurnIds: carry.carriedTurnIds, carriedRunIds: carry.carriedRunIds };
@@ -612,7 +624,7 @@ async function launch(runId: string): Promise<void> {
       const started = tx((db) => {
         const cur = getRun(db, runId);
         if (!cur || cur.status !== "running") return false;
-        patchRun(db, runId, { ...carryPatch, runtime: { ...cur.runtime, local: { prompt: carry.prompt } }, statusText: "응답 기다리는 중" });
+        patchRun(db, runId, { ...carryPatch, runtime: { ...cur.runtime, local: { prompt: carry.prompt }, ...(materials.delivery ? { delivery: materials.delivery } : {}) }, statusText: "응답 기다리는 중" });
         appendEvent(db, cur.conversationId, runId, { type: "run.started", run: publicRun(getRun(db, runId)!) });
         return true;
       });

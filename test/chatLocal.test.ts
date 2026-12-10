@@ -8,6 +8,9 @@ import type { AddressInfo } from "node:net";
 import type { ChatEvent, ChatRun, ChatSnapshot } from "../src/lib/chat/types.ts";
 import { buildLocalModelList, localConfigFromEnv, normalizeBaseUrl, reasonFromBody, usageFromOpenAi } from "../src/lib/chat/openaiCompat.ts";
 import { buildLocalMessages } from "../src/lib/chat/localTool.ts";
+import { buildServiceMaterials, readTextFile, SERVICE_MATERIALS_HEADER } from "../src/lib/chat/serviceFiles.ts";
+import { buildMeetingPrompt, buildPipelinePrompt } from "../src/lib/chat/meetingPlan.ts";
+import { CHAT_FILE_EXTENSIONS, CHAT_LIMITS, CHAT_TEXT_EXTENSIONS } from "../src/lib/chat/types.ts";
 import { parsePipelineText } from "../src/lib/chat/pipelineParse.ts";
 
 /**
@@ -75,6 +78,67 @@ describe("local — 설정·형식(순수 함수)", () => {
       [{ role: "user", content: "q1" }, { role: "assistant", content: "a1" }, { role: "user", content: "q2\n\nq3\n\nq4" }],
     );
   });
+
+  it("서비스에 전하는 자료: 글 파일은 내용을, 사진·그 밖의 파일은 전하지 못했다고 적는다. 한도를 넘으면 그 자리에 잘랐다고 적는다", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chat-materials-"));
+    const write = (name: string, body: string | Buffer) => {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, body);
+      return file;
+    };
+    try {
+      const note = write("n.md", "\uFEFF# 메모\r\n둘째 줄");
+      const long = write("l.csv", "가".repeat(50));
+      const code = write("c.ts", "export const a = 1;\n");
+      const bin = write("b.txt", Buffer.from([0x66, 0x00, 0x6f]));
+      const latin = write("x.json", Buffer.from([0xff, 0xfe, 0x41]));
+      const pdf = write("p.pdf", "%PDF-1.4 text only");
+      assert.equal(readTextFile(note, "노트.MD"), "# 메모\n둘째 줄", "BOM 을 떼고 줄바꿈을 맞춘다(확장자는 대소문자 무시)");
+      assert.equal(readTextFile(bin, "b.txt"), null, "NUL 이 있으면 글이 아니다");
+      assert.equal(readTextFile(latin, "x.json"), null, "UTF-8 로 읽히지 않으면 글이 아니다");
+      assert.equal(readTextFile(pdf, "p.pdf"), null, "글 형식이 아닌 확장자는 읽지 않는다");
+      assert.equal(readTextFile(path.join(dir, "없음.txt"), "없음.txt"), null);
+      for (const ext of CHAT_TEXT_EXTENSIONS) assert.ok(CHAT_FILE_EXTENSIONS.includes(ext), `${ext} 는 올릴 수 있어야 한다`);
+      assert.ok(!CHAT_TEXT_EXTENSIONS.includes(".pdf"));
+
+      const item = (id: string, name: string, file: string | null, kind: "file" | "image" = "file") => ({ attachment: { id, name, kind }, path: file });
+      const none = buildServiceMaterials([]);
+      assert.deepEqual([none.block, none.delivery], ["", undefined]);
+      const all = buildServiceMaterials([item("1", "노트.md", note), item("2", "표.csv", long), item("3", "화면.png", path.join(dir, "x.png"), "image"), item("4", "보고서.pdf", pdf), item("5", "c.ts", code), item("1", "노트.md", note)], { fileChars: 20, totalChars: 1000 });
+      assert.ok(all.block.startsWith(`${SERVICE_MATERIALS_HEADER}\n`));
+      assert.ok(all.block.includes("--- 파일: 노트.md ---\n# 메모\n둘째 줄\n--- 파일 끝: 노트.md ---"));
+      assert.ok(all.block.includes(`--- 파일: 표.csv (전체 50자 가운데 앞 20자) ---\n${"가".repeat(20)}\n(이하 생략`), "자른 자리에 잘랐다고 적는다");
+      assert.ok(!all.block.includes("가".repeat(21)));
+      assert.ok(all.block.includes("--- 파일: c.ts ---\nexport const a = 1;"));
+      assert.ok(all.block.includes("내용을 전하지 못한 자료: 화면.png, 보고서.pdf"));
+      assert.equal(all.block.split("--- 파일: 노트.md ---").length, 2, "같은 자료는 한 번만 싣는다");
+      assert.deepEqual(all.delivery, { undelivered: ["화면.png", "보고서.pdf"], truncated: ["표.csv"] });
+      assert.match(all.lineOf({ id: "1", name: "노트.md" }), /^첨부 파일: 노트\.md \(내용은 아래 \[붙인 자료\]/);
+      assert.match(all.lineOf({ id: "2", name: "표.csv" }), /앞부분만/);
+      assert.match(all.lineOf({ id: "3", name: "화면.png" }), /내용을 전하지 못했습니다/);
+      assert.match(all.lineOf({ id: "없는-id", name: "?" }), /내용을 전하지 못했습니다/);
+
+      // 합계 한도: 앞의 파일이 자리를 다 쓰면 뒤의 파일은 싣지 못한다(전하지 못한 자료로 적는다).
+      const tight = buildServiceMaterials([item("2", "표.csv", long), item("1", "노트.md", note), item("5", "c.ts", code)], { fileChars: 100, totalChars: 55 });
+      assert.deepEqual(tight.delivery, { undelivered: ["c.ts"], truncated: ["노트.md"] });
+      assert.ok(tight.block.includes("--- 파일: 노트.md (전체 9자 가운데 앞 5자) ---"));
+      // 모두 그대로 전했으면 delivery 가 없다.
+      assert.equal(buildServiceMaterials([item("1", "노트.md", note)]).delivery, undefined);
+      assert.deepEqual([CHAT_LIMITS.serviceFileChars, CHAT_LIMITS.serviceFilesTotalChars], [20_000, 40_000]);
+
+      // 회의·단계 요청문: 자료 묶음은 자기 차례 안내 앞에 들어간다.
+      const seat = { id: "s1", target: "local" as const, name: "가" };
+      const plan = { topic: "주제", seats: [seat], facilitator: { type: "none" as const }, rounds: 1 };
+      const step = { seatId: "s1", part: "speak" as const, round: 1 };
+      const meet = buildMeetingPrompt({ plan, seat, step, transcript: [], materials: all.block }).prompt;
+      assert.ok(meet.indexOf(SERVICE_MATERIALS_HEADER) > meet.indexOf("주제: 주제") && meet.indexOf(SERVICE_MATERIALS_HEADER) < meet.indexOf("[당신의 차례]"));
+      const pipe = buildPipelinePrompt({ plan: { ...plan, seats: [{ ...seat, role: "초안" }] }, seat: { ...seat, role: "초안" }, step, transcript: [], materials: all.block }).prompt;
+      assert.ok(pipe.indexOf(SERVICE_MATERIALS_HEADER) > 0 && pipe.indexOf(SERVICE_MATERIALS_HEADER) < pipe.indexOf("[당신의 단계]"));
+      assert.ok(!buildMeetingPrompt({ plan, seat, step, transcript: [] }).prompt.includes(SERVICE_MATERIALS_HEADER));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 // ── 가짜 서버 ─────────────────────────────────────────────────────────
@@ -94,9 +158,11 @@ let seen: Seen[] = [];
 
 function startFakeServer(): Promise<http.Server> {
   const server = http.createServer((req, res) => {
-    let raw = "";
-    req.on("data", (chunk) => { raw += chunk; });
+    // 조각 경계에서 한글이 깨지지 않게 바이트로 모아 한 번에 읽는다.
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => { chunks.push(chunk); });
     req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
       const entry: Seen = { method: req.method ?? "", url: req.url ?? "", auth: req.headers.authorization, body: raw ? JSON.parse(raw) : null, closedEarly: false };
       seen.push(entry);
       if (req.method === "GET" && req.url === "/v1/models") {
@@ -145,6 +211,7 @@ function startFakeServer(): Promise<http.Server> {
 }
 
 const FAKE_CODEX = `#!/bin/sh
+{ for a in "$@"; do printf '%s\\037' "$a"; done; printf '\\036'; } >> "$FAKE_CODEX_ARGS"
 last=""; prev=""
 for a in "$@"; do if [ "$prev" = "-o" ]; then last="$a"; fi; prev="$a"; done
 printf '%s\\n' '{"type":"thread.started","thread_id":"22222222-2222-7222-8222-222222222222"}'
@@ -205,6 +272,26 @@ async function waitRun(conversationId: string, runId: string, pred: (run: ChatRu
 
 const allEvents = (conversationId: string): ChatEvent[] => db.readEventsAfter(db.chatDb(), conversationId, 0, 100_000);
 
+/** 가짜 codex 가 받은 요청문(마지막 인자)들, 부른 순서대로. */
+function codexPrompts(): string[] {
+  const file = path.join(root, "codex-args.log");
+  const raw = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  return raw.split("\x1e").filter(Boolean).map((rec) => rec.split("\x1f").filter(Boolean).at(-1) ?? "");
+}
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+
+async function waitMeetingDone(conversationId: string, timeoutMs = 20_000): Promise<ChatSnapshot> {
+  const start = Date.now();
+  let snap = await service.getSnapshot(conversationId);
+  while (!(snap.meeting!.state === "done" && snap.runs.every((r) => r.status !== "running")) && Date.now() - start < timeoutMs) {
+    await sleep(40);
+    snap = await service.getSnapshot(conversationId);
+  }
+  assert.equal(snap.meeting!.state, "done", JSON.stringify(snap.meeting));
+  return snap;
+}
+
 describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
   const saved = { ...process.env };
 
@@ -215,6 +302,7 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     fs.mkdirSync(binDir, { recursive: true });
     fs.writeFileSync(path.join(binDir, "codex"), FAKE_CODEX, { mode: 0o755 });
     process.env.MMC_CODEX_BIN = path.join(binDir, "codex");
+    process.env.FAKE_CODEX_ARGS = path.join(root, "codex-args.log");
     process.env.MMC_CLAUDE_BIN = path.join(binDir, "없는-claude");
     process.env.MMC_AGY_BIN = path.join(binDir, "없는-agy");
     process.env.PATH = "/usr/bin:/bin";
@@ -243,6 +331,7 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     runner.configureChat({ summarizer: null });
     mode = "normal";
     seen = [];
+    fs.rmSync(path.join(root, "codex-args.log"), { force: true });
   });
 
   after(async () => {
@@ -443,15 +532,115 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     assert.equal(run.usage?.costUsd, undefined);
   });
 
-  it("첨부가 있으면 local 로는 보내지 않는다", async () => {
-    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
-    const img = service.uploadAttachment({ name: "a.png", mime: "image/png", bytes: png }).attachment;
+  it("자료를 붙여 보내기: 글 파일은 내용이 요청문에 실리고, 사진은 답 옆에 전하지 못한 자료로 남는다(거절하지 않는다)", async () => {
+    const img = service.uploadAttachment({ name: "화면.png", mime: "image/png", bytes: PNG }).attachment;
+    const note = service.uploadAttachment({ name: "메모.md", mime: "text/markdown", bytes: Buffer.from("# 회의 메모\n예산은 300만 원") }).attachment;
+    const big = service.uploadAttachment({ name: "긴글.txt", mime: "text/plain", bytes: Buffer.from("나".repeat(CHAT_LIMITS.serviceFileChars + 5)) }).attachment;
+    const code = service.uploadAttachment({ name: "a.ts", mime: "", bytes: Buffer.from("export const a = 1;\n") }).attachment;
+    assert.deepEqual([code.kind, code.mime], ["file", "text/plain; charset=utf-8"]);
     const conv = service.createConversation();
-    await assert.rejects(service.sendTurn(conv.id, { text: "이 그림은?", targets: [{ id: "local" }], attachmentIds: [img.id], clientRequestId: rid() }), (e: unknown) => {
-      const err = service.toHttpError(e);
-      return err.status === 400 && /첨부 파일을 읽지 못합니다/.test(String(err.body.error));
-    });
-    assert.equal(chats().length, 0);
+    const sent = await service.sendTurn(conv.id, { text: "이 자료를 봐 줘", targets: [{ id: "local" }, { id: "codex" }], attachmentIds: [img.id, note.id, big.id], clientRequestId: rid() });
+    const snap = await waitRunsDone(conv.id);
+    const localRun = snap.runs.find((r) => r.target === "local")!;
+    const codexRun = snap.runs.find((r) => r.target === "codex")!;
+    assert.deepEqual([localRun.status, codexRun.status], ["done", "done"]);
+    assert.deepEqual(localRun.delivery, { undelivered: ["화면.png"], truncated: ["긴글.txt"] });
+    assert.equal(codexRun.delivery, undefined, "도구에는 경로가 그대로 간다");
+    const body = chats()[0].body!.messages!;
+    assert.equal(body.length, 1);
+    const prompt = body[0].content;
+    assert.ok(prompt.startsWith("이 자료를 봐 줘\n\n첨부 파일: 화면.png (내용을 전하지 못했습니다)\n첨부 파일: 메모.md (내용은 아래 [붙인 자료] 에 있습니다)\n첨부 파일: 긴글.txt (앞부분만 아래 [붙인 자료] 에 있습니다)"), prompt.slice(0, 300));
+    assert.ok(prompt.includes("--- 파일: 메모.md ---\n# 회의 메모\n예산은 300만 원\n--- 파일 끝: 메모.md ---"));
+    assert.ok(prompt.includes(`--- 파일: 긴글.txt (전체 20,005자 가운데 앞 20,000자) ---\n${"나".repeat(50)}`));
+    assert.ok(prompt.includes("(이하 생략 — 분량 한도 때문에 여기서 잘랐습니다."));
+    assert.ok(!prompt.includes("나".repeat(CHAT_LIMITS.serviceFileChars + 1)));
+    assert.ok(prompt.includes("내용을 전하지 못한 자료: 화면.png"));
+    assert.ok(!prompt.includes(path.join(root, "uploads")), "서비스에는 내 컴퓨터의 경로를 보내지 않는다");
+    // 도구(codex)는 지금처럼 경로를 받는다.
+    const notePath = service.readAttachment(note.id).path;
+    assert.ok(codexPrompts()[0].includes(`첨부 파일: ${notePath}`));
+    // 실행을 알리는 기록에도 같은 값이 실려 화면이 바로 보인다.
+    const started = allEvents(conv.id).find((e) => e.type === "run.started" && e.run.id === localRun.id);
+    assert.deepEqual(started?.type === "run.started" ? started.run.delivery : null, localRun.delivery);
+    assert.deepEqual(sent.turn.attachments.map((a) => a.name), ["화면.png", "메모.md", "긴글.txt"]);
+
+    // 같은 대화에서 다시 보내면 앞 요청문(자료 내용 포함)을 그대로 다시 싣는다. 새 질문에는 새 자료만 붙는다.
+    seen = [];
+    await service.sendTurn(conv.id, { text: "코드도 봐 줘", targets: [{ id: "local" }], attachmentIds: [code.id], clientRequestId: rid() });
+    const again = await waitRunsDone(conv.id);
+    const next = chats()[0].body!.messages!;
+    assert.deepEqual(next.map((m) => m.role), ["user", "assistant", "user"]);
+    assert.equal(next[0].content, prompt);
+    assert.ok(next[2].content.includes("--- 파일: a.ts ---\nexport const a = 1;"));
+    assert.ok(!next[2].content.includes("메모.md ---"), "앞 질문의 자료를 두 번 싣지 않는다");
+    assert.equal(again.runs.at(-1)!.delivery, undefined);
+
+    // 사진만 붙여도 보낸다 — 답 옆에 전하지 못했다고 남는다.
+    seen = [];
+    const only = service.createConversation();
+    await service.sendTurn(only.id, { text: "이 그림은?", targets: [{ id: "local" }], attachmentIds: [img.id], clientRequestId: rid() });
+    const one = await waitRunsDone(only.id);
+    assert.deepEqual([one.runs[0].status, one.runs[0].delivery], ["done", { undelivered: ["화면.png"] }]);
+    assert.ok(chats()[0].body!.messages![0].content.includes("내용을 전하지 못한 자료: 화면.png"));
+  });
+
+  it("회의·단계 진행에 붙인 자료: 그 차례의 켜진 자리 모두가 받는다 — 도구는 경로, 서비스는 글 파일의 내용", async () => {
+    const img = service.uploadAttachment({ name: "도면.png", mime: "image/png", bytes: PNG }).attachment;
+    const note = service.uploadAttachment({ name: "안건.md", mime: "text/markdown", bytes: Buffer.from("안건: 사무실 이전") }).attachment;
+    const extra = service.uploadAttachment({ name: "견적.csv", mime: "text/csv", bytes: Buffer.from("항목,금액\n이사,120") }).attachment;
+    const p = (id: string) => service.readAttachment(id).path;
+
+    // 방을 열고 자리 하나를 끈 뒤 첫 글(주제)에 자료를 붙인다 → 켜진 두 자리(도구·서비스)가 받고, 꺼 둔 자리는 부르지 않는다.
+    const created = await meetings.createMeeting({ seats: [{ target: "codex", name: "도구 자리" }, { target: "local", name: "서비스 자리" }, { target: "local", name: "쉬는 자리" }], clientRequestId: rid() });
+    const id = created.conversation.id;
+    await meetings.meetingAction(id, { action: "seat", seatId: created.meeting.seats[2].id, active: false });
+    await assert.rejects(meetings.meetingAction(id, { action: "remark", text: "", attachmentIds: [note.id], clientRequestId: rid() }), (e: unknown) => service.toHttpError(e).status === 400, "주제 글 없이 자료만 보내지는 않는다");
+    await meetings.meetingAction(id, { action: "remark", text: "이전할지 말지", attachmentIds: [img.id, note.id], clientRequestId: rid() });
+    let snap = await waitMeetingDone(id);
+    assert.deepEqual(snap.turns[0].attachments.map((a) => a.name), ["도면.png", "안건.md"], "내 글에 붙인 자료가 대화에 남는다");
+    assert.deepEqual(snap.runs.map((r) => `${r.meta?.seatName}:${r.status}`), ["도구 자리:done", "서비스 자리:done"]);
+    assert.equal(codexPrompts().length, 1);
+    assert.ok(codexPrompts()[0].includes(`주제: 이전할지 말지\n첨부 파일: ${p(img.id)}\n첨부 파일: ${p(note.id)}`), codexPrompts()[0].slice(0, 400));
+    let svc = chats()[0].body!.messages![0].content;
+    assert.ok(svc.includes("주제: 이전할지 말지\n첨부 파일: 도면.png (내용을 전하지 못했습니다)\n첨부 파일: 안건.md (내용은 아래 [붙인 자료] 에 있습니다)"), svc.slice(0, 500));
+    assert.ok(svc.includes("--- 파일: 안건.md ---\n안건: 사무실 이전\n--- 파일 끝: 안건.md ---"));
+    assert.ok(svc.indexOf("[붙인 자료]\n") < svc.indexOf("[당신의 차례]"));
+    assert.ok(!svc.includes(path.join(root, "uploads")));
+    assert.deepEqual(snap.runs[1].delivery, { undelivered: ["도면.png"] });
+    assert.equal(snap.runs[0].delivery, undefined);
+
+    // 뒤에 보낸 글에 붙인 자료: 그 바퀴의 두 자리가 모두 받는다. 서비스는 방의 앞 자료도 다시 받는다(매번 새 요청이다).
+    seen = [];
+    fs.rmSync(path.join(root, "codex-args.log"), { force: true });
+    await meetings.meetingAction(id, { action: "remark", text: "견적도 보세요", attachmentIds: [extra.id], clientRequestId: rid() });
+    snap = await waitMeetingDone(id);
+    assert.deepEqual(snap.turns.map((t) => t.attachments.map((a) => a.name)), [["도면.png", "안건.md"], ["견적.csv"]]);
+    assert.ok(codexPrompts()[0].includes(`(사용자) 견적도 보세요\n첨부 파일: ${p(extra.id)}`));
+    assert.ok(codexPrompts()[0].includes(`첨부 파일: ${p(note.id)}`));
+    svc = chats()[0].body!.messages![0].content;
+    assert.ok(svc.includes("(사용자) 견적도 보세요\n첨부 파일: 견적.csv (내용은 아래 [붙인 자료] 에 있습니다)"));
+    assert.ok(svc.includes("--- 파일: 견적.csv ---\n항목,금액\n이사,120\n--- 파일 끝: 견적.csv ---"));
+    assert.ok(svc.includes("--- 파일: 안건.md ---"));
+    assert.ok(svc.indexOf("--- 파일: 견적.csv ---") < svc.indexOf("--- 파일: 안건.md ---"), "이번 글의 자료를 먼저 싣는다");
+
+    // 주제와 함께 방을 열 때 붙인 자료(바퀴를 정한 회의).
+    seen = [];
+    fs.rmSync(path.join(root, "codex-args.log"), { force: true });
+    const fixed = await meetings.createMeeting({ topic: "주제와 함께", seats: [{ target: "local", name: "가" }, { target: "codex", name: "나" }], facilitator: { type: "none" }, rounds: 1, attachmentIds: [note.id], clientRequestId: rid() });
+    await waitMeetingDone(fixed.conversation.id);
+    assert.ok(chats()[0].body!.messages![0].content.includes("--- 파일: 안건.md ---\n안건: 사무실 이전"));
+    assert.ok(codexPrompts()[0].includes(`첨부 파일: ${p(note.id)}`));
+
+    // 단계 진행: 할 일에 붙인 자료가 모든 단계에 간다.
+    seen = [];
+    fs.rmSync(path.join(root, "codex-args.log"), { force: true });
+    const pipe = await meetings.createMeeting({ mode: "pipeline", topic: "이전 계획서", seats: [{ target: "codex", role: "초안" }, { target: "local", role: "검토" }], attachmentIds: [note.id, img.id], clientRequestId: rid() });
+    const ps = await waitMeetingDone(pipe.conversation.id);
+    assert.ok(codexPrompts()[0].includes(`과제: 이전 계획서\n첨부 파일: ${p(note.id)}\n첨부 파일: ${p(img.id)}`), codexPrompts()[0].slice(0, 400));
+    const review = chats()[0].body!.messages![0].content;
+    assert.ok(review.includes("과제: 이전 계획서\n첨부 파일: 안건.md (내용은 아래 [붙인 자료] 에 있습니다)\n첨부 파일: 도면.png (내용을 전하지 못했습니다)"));
+    assert.ok(review.includes("--- 파일: 안건.md ---\n안건: 사무실 이전") && review.indexOf("[붙인 자료]\n") < review.indexOf("[당신의 단계]"));
+    assert.deepEqual(ps.runs.map((r) => r.delivery), [undefined, { undelivered: ["도면.png"] }]);
   });
 
   it("서버 재시작으로 요청을 잃은 실행은 끊긴 것으로 끝난다", async () => {

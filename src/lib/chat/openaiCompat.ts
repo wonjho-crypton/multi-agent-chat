@@ -86,7 +86,13 @@ function connectReason(error: unknown): string {
   return e?.cause?.message || e?.message || "연결하지 못했습니다";
 }
 
-export type ModelsResult = { ok: true; ids: string[] } | { ok: false; error: string };
+/** noList: 서버는 답했지만 모델 목록을 주지 않는다(경로가 없거나 목록 형식이 아니다). 연결 실패·키 거절과는 다르다. */
+export type ModelsResult = { ok: true; ids: string[] } | { ok: false; error: string; noList?: boolean };
+
+/** 모델 목록(`/models`)이 없는 서버에 붙는 글. 화면에 그대로 보인다. */
+export const NO_MODEL_LIST_NOTE = "모델 목록을 주지 않는 서버입니다 — 모델 ID 를 직접 추가해 주세요";
+/** 이 상태 코드로 답하면 `/models` 경로가 없는 서버로 본다. */
+const NO_LIST_STATUS: readonly number[] = [404, 405, 501];
 
 /** `GET {base}/models`. 실패하면 이유를 돌려준다(던지지 않는다). */
 export async function fetchLocalModels(config: LocalConfig, timeoutMs = 4000): Promise<ModelsResult> {
@@ -97,15 +103,18 @@ export async function fetchLocalModels(config: LocalConfig, timeoutMs = 4000): P
     return { ok: false, error: scrub(connectReason(error), config) };
   }
   const body = await res.text().catch(() => "");
-  if (!res.ok) return { ok: false, error: scrub(`HTTP ${res.status}${reasonFromBody(body) ? `: ${reasonFromBody(body)}` : ""}`, config) };
+  if (!res.ok) {
+    const error = scrub(`HTTP ${res.status}${reasonFromBody(body) ? `: ${reasonFromBody(body)}` : ""}`, config);
+    return { ok: false, error, ...(NO_LIST_STATUS.includes(res.status) ? { noList: true } : {}) };
+  }
   try {
     const data = JSON.parse(body) as { data?: unknown };
     const list = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? (data as unknown[]) : null;
-    if (!list) return { ok: false, error: "모델 목록 형식을 읽지 못했습니다" };
+    if (!list) return { ok: false, error: "모델 목록 형식을 읽지 못했습니다", noList: true };
     const ids = list.flatMap((item) => (item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string" ? [(item as { id: string }).id] : []));
     return { ok: true, ids: [...new Set(ids)] };
   } catch {
-    return { ok: false, error: "모델 목록 형식을 읽지 못했습니다" };
+    return { ok: false, error: "모델 목록 형식을 읽지 못했습니다", noList: true };
   }
 }
 
@@ -123,7 +132,7 @@ export function buildLocalModelList(config: LocalConfig, result: ModelsResult): 
   return {
     models: ids.map((id) => ({ id, label: id })),
     ...(defaultModel ? { defaultModel } : {}),
-    ...(result.ok ? {} : { modelsNote: `모델 목록을 읽지 못했습니다: ${result.error}` }),
+    ...(result.ok ? {} : { modelsNote: result.noList ? NO_MODEL_LIST_NOTE : `모델 목록을 읽지 못했습니다: ${result.error}` }),
   };
 }
 

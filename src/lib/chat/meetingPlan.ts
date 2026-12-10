@@ -207,6 +207,8 @@ export function buildMeetingPrompt(input: {
   transcript: TranscriptEntry[];
   /** 주제에 붙은 첨부 줄("첨부 파일: 경로"). */
   topicExtra?: string;
+  /** 서비스 자리에 보낼 때: 붙인 글 파일의 내용 묶음. 자기 차례 안내 앞에 넣는다. */
+  materials?: string;
 }): { prompt: string; carry: ChatCarryInfo } {
   const { plan, seat, step } = input;
   const facilitator =
@@ -225,6 +227,7 @@ export function buildMeetingPrompt(input: {
     `참석자:\n${plan.seats.map(seatLine).join("\n")}\n${plan.open ? `진행: ${step.round}번째 차례 (정해 둔 바퀴 수 없음 — 사용자가 글을 보낼 때마다 한 번씩 답합니다)` : `${facilitator}\n진행: 전체 ${plan.rounds}바퀴 중 ${step.round}바퀴째`}`,
   ];
   if (fitted.text) blocks.push(`[지금까지의 발언]\n${fitted.text}`);
+  if (input.materials) blocks.push(input.materials);
   blocks.push(
     [
       "[당신의 차례]",
@@ -260,6 +263,7 @@ export function buildPipelinePrompt(input: {
   step: MeetingStep;
   transcript: TranscriptEntry[];
   topicExtra?: string;
+  materials?: string;
 }): { prompt: string; carry: ChatCarryInfo } {
   const { plan, seat, step } = input;
   const order = (name: string) => plan.seats.findIndex((s) => s.name === name) + 1;
@@ -297,6 +301,7 @@ export function buildPipelinePrompt(input: {
   ];
   if (plan.workDir) blocks.push(`작업 폴더: ${plan.workDir}\n파일을 만들 때는 이 폴더 안에 만드십시오. 앞 단계가 만든 파일도 여기에 있습니다.`);
   if (results) blocks.push(`[앞 단계의 결과]\n${results}`);
+  if (input.materials) blocks.push(input.materials);
   const last = mine === total;
   blocks.push(
     [

@@ -1,7 +1,7 @@
 import { resetLocalModelsCache } from "./localTool.ts";
-import { fetchLocalModels } from "./openaiCompat.ts";
+import { fetchLocalModels, NO_MODEL_LIST_NOTE } from "./openaiCompat.ts";
 import { detectService, detectTarget } from "./service.ts";
-import { applySettingsPatch, findService, readSettings, resolveServices, serviceConfig, SERVICE_NOT_FOUND, SettingsError, writeSettings, type ResolvedService, type Settings } from "./settings.ts";
+import { applySettingsPatch, findService, hiddenModelTest, picksModels, readSettings, resolveServices, serviceConfig, SERVICE_NOT_FOUND, SettingsError, writeSettings, type ModelVisibility, type ResolvedService, type Settings } from "./settings.ts";
 import {
   CHAT_TOOL_IDS,
   CHAT_TOOL_LABEL,
@@ -20,14 +20,14 @@ import {
  */
 
 /** 읽어 온 모델에 숨김 표시를 얹고, 직접 넣은 모델(과 저장한 기본 모델)을 뒤에 더한다. */
-function modelRows(info: ChatTargetInfo, saved: { defaultModel?: string; addedModels: string[]; hiddenModels: string[] }): ChatSettingsModel[] {
-  const hidden = new Set(saved.hiddenModels);
+function modelRows(info: ChatTargetInfo, saved: ModelVisibility): ChatSettingsModel[] {
+  const isHidden = hiddenModelTest(info, saved);
   const models: ChatSettingsModel[] = (info.models ?? []).map((model) => ({
     id: model.id,
     label: model.label,
     ...(model.efforts?.length ? { efforts: model.efforts } : {}),
     source: "tool",
-    hidden: hidden.has(model.id) && model.id !== saved.defaultModel,
+    hidden: isHidden(model.id),
   }));
   const known = new Set(models.map((model) => model.id));
   for (const added of [...(saved.defaultModel ? [saved.defaultModel] : []), ...saved.addedModels]) {
@@ -61,6 +61,8 @@ async function serviceView(service: ResolvedService): Promise<ChatServiceSetting
   // 끈 서비스도 연결 상태는 보여 준다.
   const info = await detectService(service, { quick: true });
   const models = modelRows(info, service);
+  // 방금 목록을 처음 읽어 방식이 정해졌을 수 있다 — 화면에는 지금 적용되는 방식을 알린다.
+  const pickModels = picksModels(service.modelMode, info.models?.length ?? 0);
   return {
     id: service.id,
     name: service.name,
@@ -73,7 +75,9 @@ async function serviceView(service: ResolvedService): Promise<ChatServiceSetting
     ...(info.reason ? { reason: info.reason } : {}),
     ...(info.modelsNote ? { modelsNote: info.modelsNote } : {}),
     models,
+    pickModels,
     ...(service.defaultModel ? { defaultModel: service.defaultModel } : {}),
+    ...(info.defaultModel && !service.defaultModel ? { listDefaultModel: info.defaultModel } : {}),
     ...(service.priceInputPerM !== undefined ? { priceInputPerM: service.priceInputPerM } : {}),
     ...(service.priceOutputPerM !== undefined ? { priceOutputPerM: service.priceOutputPerM } : {}),
   };
@@ -108,7 +112,12 @@ export async function checkServiceConnection(id: unknown): Promise<ChatServiceCh
   const service = findService(id);
   if (!service) throw new SettingsError(404, `${SERVICE_NOT_FOUND}.`);
   const result = await fetchLocalModels(serviceConfig(service), 6000);
-  if (!result.ok) return { ok: false, error: result.error };
+  if (!result.ok) {
+    if (!result.noList) return { ok: false, error: result.error };
+    // 서버는 답했지만 목록을 주지 않는다 — 모델 ID 를 직접 넣으면 쓸 수 있다.
+    const known = new Set([...(service.model ? [service.model] : []), ...service.addedModels]).size;
+    return { ok: false, noModelList: true, error: known ? `모델 목록을 주지 않는 서버입니다 — 직접 넣은 모델 ${known}개를 씁니다` : NO_MODEL_LIST_NOTE };
+  }
   // 방금 읽었으니 고르는 곳도 새 목록을 보게 한다.
   resetLocalModelsCache();
   return { ok: true, modelCount: result.ids.length, models: result.ids.slice(0, 20) };

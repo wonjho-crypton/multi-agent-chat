@@ -11,6 +11,7 @@ import type {
   ChatRunKind,
   ChatRunMeta,
   ChatRunStatus,
+  ChatRunDelivery,
   ChatRunStep,
   ChatRunUsage,
   ChatTargetId,
@@ -204,6 +205,8 @@ export interface RunRuntimeState {
   stepUsage?: { inputTokens: number; outputTokens: number; thinkingTokens?: number };
   /** local: 서버에 실제로 보낸 글. 다음 질문에서 messages 로 다시 싣는다. 있으면 보내기 시작한 실행이다. */
   local?: { prompt: string };
+  /** local: 붙인 자료 가운데 그대로 전하지 못한 것. 화면에는 ChatRun.delivery 로 나간다. */
+  delivery?: ChatRunDelivery;
 }
 
 export interface RunRow extends ChatRun {
@@ -249,6 +252,7 @@ export function rowToRun(row: Row): RunRow {
   if (row.error_text) run.errorText = String(row.error_text);
   if (usage) run.usage = usage;
   if (row.finished_at) run.finishedAt = String(row.finished_at);
+  if (run.runtime.delivery) run.delivery = run.runtime.delivery;
   return run;
 }
 
@@ -275,6 +279,7 @@ export function publicRun(run: RunRow | ChatRun): ChatRun {
   if (run.usage) out.usage = run.usage;
   if (run.finishedAt) out.finishedAt = run.finishedAt;
   if (run.meta) out.meta = run.meta;
+  if (run.delivery) out.delivery = run.delivery;
   return out;
 }
 

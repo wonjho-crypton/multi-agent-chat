@@ -6,8 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AddressInfo } from "node:net";
-import { serviceColorSlot, targetLabel, type ChatMeeting, type ChatSnapshot, type ChatTargetInfo, type MeetingState } from "../src/lib/chat/types.ts";
-import { applySettingsPatch, applyToolSettings, emptySettings, parseSettingsFile, resolveServices, serviceConfig, SettingsError, type Settings } from "../src/lib/chat/settings.ts";
+import { MODEL_SEARCH_OVER, SERVICE_LIMITS, SERVICE_PRESET_GROUPS, SERVICE_PRESETS, matchesModelQuery, serviceColorSlot, targetLabel, type ChatMeeting, type ChatSnapshot, type ChatTargetInfo, type MeetingState } from "../src/lib/chat/types.ts";
+import { applySettingsPatch, applyToolSettings, emptySettings, hiddenModelTest, parseSettingsFile, picksModels, resolveServices, serviceConfig, SettingsError, type Settings } from "../src/lib/chat/settings.ts";
+import { NO_MODEL_LIST_NOTE, normalizeBaseUrl } from "../src/lib/chat/openaiCompat.ts";
 import { estimateServiceCostUsd, withServiceCost } from "../src/lib/chat/pricing.ts";
 import { meetingCost, usageCostLabel } from "../src/lib/chat/clientState.ts";
 import { parsePipelineText } from "../src/lib/chat/pipelineParse.ts";
@@ -39,7 +40,7 @@ describe("설정 — 입력 검증(순수 함수)", () => {
     const one = add("  My   Ollama ", "http://localhost:11434/v1/");
     assert.equal(one.services.length, 1);
     assert.match(one.services[0].id, /^svc:[a-z0-9]{2,24}$/);
-    assert.deepEqual({ ...one.services[0], id: "" }, { id: "", name: "My Ollama", baseUrl: "http://localhost:11434/v1", enabled: true, addedModels: [], hiddenModels: [] });
+    assert.deepEqual({ ...one.services[0], id: "" }, { id: "", name: "My Ollama", baseUrl: "http://localhost:11434/v1", enabled: true, addedModels: [], hiddenModels: [], modelMode: "auto" });
     const two = add("OpenRouter", "https://openrouter.ai/api/v1", one, "sk-or-1");
     assert.deepEqual(two.services.map((s) => s.name), ["My Ollama", "OpenRouter"]);
     assert.equal(two.services[1].apiKey, "sk-or-1");
@@ -76,7 +77,7 @@ describe("설정 — 입력 검증(순수 함수)", () => {
     const [a, b] = base.services.map((s) => s.id);
     const withDefault = patch({ defaultTargets: ["codex", a, b] }, base);
     const renamed = patch({ services: { [a]: { name: "A2", enabled: false, defaultModel: "m1", addedModels: ["m1", "m2"], hiddenModels: ["x"] } } }, withDefault);
-    assert.deepEqual(renamed.services[0], { id: a, name: "A2", baseUrl: "http://a.test/v1", enabled: false, defaultModel: "m1", addedModels: ["m1", "m2"], hiddenModels: ["x"] });
+    assert.deepEqual(renamed.services[0], { id: a, name: "A2", baseUrl: "http://a.test/v1", enabled: false, defaultModel: "m1", addedModels: ["m1", "m2"], hiddenModels: ["x"], modelMode: "auto" });
     assert.deepEqual(renamed.services[1], withDefault.services[1], "다른 서비스는 그대로");
     assert.equal(patch({ services: { [a]: { name: "a2" } } }, renamed).services[0].name, "a2", "자기 이름의 대소문자는 바꿀 수 있다");
     rejects({ services: { [a]: { name: "b" } } }, /같은 이름/, renamed);
@@ -290,6 +291,58 @@ describe("설정 — 입력 검증(순수 함수)", () => {
     const off: ChatTargetInfo = { id: "agy", label: "Agy", available: false, reason: "설치 안 됨" };
     assert.deepEqual(applyToolSettings(off, tool({ addedModels: ["x"] })), off);
   });
+
+  it("출발점: 묶음 셋으로 나뉘고, 주소는 다듬지 않아도 되는 http(s) 주소다. docs/SERVICES.md 의 표와 같은 주소다", () => {
+    assert.deepEqual(SERVICE_PRESET_GROUPS.map((g) => g.key), ["local", "cloud", "custom"]);
+    assert.equal(new Set(SERVICE_PRESETS.map((p) => p.key)).size, SERVICE_PRESETS.length);
+    for (const preset of SERVICE_PRESETS) {
+      assert.ok(SERVICE_PRESET_GROUPS.some((g) => g.key === preset.group), preset.key);
+      if (preset.group === "custom") {
+        assert.deepEqual([preset.name, preset.baseUrl], ["", ""]);
+        continue;
+      }
+      assert.ok(preset.name && preset.name.length <= SERVICE_LIMITS.nameChars, preset.key);
+      assert.equal(normalizeBaseUrl(preset.baseUrl), preset.baseUrl, preset.key);
+      assert.equal(preset.baseUrl.startsWith(preset.group === "local" ? "http://localhost:" : "https://"), true, preset.key);
+      // 그 이름·주소 그대로 추가할 수 있다(도구 이름과 겹치지 않는다).
+      assert.equal(add(preset.name, preset.baseUrl).services[0].baseUrl, preset.baseUrl);
+    }
+    assert.deepEqual(SERVICE_PRESETS.filter((p) => p.group === "custom").length, 1);
+    const doc = fs.readFileSync(path.join(import.meta.dirname, "../docs/SERVICES.md"), "utf8");
+    for (const preset of SERVICE_PRESETS) if (preset.baseUrl) assert.ok(doc.includes(`\`${preset.baseUrl}\``), `docs/SERVICES.md 에 ${preset.key} 의 주소가 있어야 한다`);
+  });
+
+  it("모델이 아주 많은 서비스: 고른 것만 보이는 방식. 기본 모델은 늘 보이고, 직접 넣은 모델도 보인다", () => {
+    assert.deepEqual([picksModels(undefined, 500), picksModels("picked", 1), picksModels("auto", SERVICE_LIMITS.pickModelsOver), picksModels("auto", SERVICE_LIMITS.pickModelsOver + 1)], [false, true, false, true]);
+    const ids = Array.from({ length: 40 }, (_, i) => `m${i + 1}`);
+    const info: ChatTargetInfo = { id: "svc:1aaaaaaaa", label: "많은 서버", available: true, requiresModel: true, defaultModel: "m1", models: ids.map((id) => ({ id, label: id })) };
+    const base = { addedModels: [], hiddenModels: [] };
+    // 새로 추가한 서비스(auto)가 30개 넘게 돌려주면 처음에는 기본 모델만 보인다.
+    assert.deepEqual(applyToolSettings(info, { ...base, modelMode: "auto" }).models?.map((m) => m.id), ["m1"]);
+    const picked = applyToolSettings(info, { ...base, modelMode: "picked", shownModels: ["m7", "m30", "없는-모델"], addedModels: ["extra"] });
+    assert.deepEqual(picked.models?.map((m) => m.id), ["m1", "m7", "m30", "extra"]);
+    assert.equal(picked.defaultModel, "m1");
+    // 기본 모델을 정해 두면 그 모델이 늘 보인다(서버 목록의 첫 모델은 고르지 않았으면 빠진다).
+    const withDefault = applyToolSettings(info, { ...base, modelMode: "picked", defaultModel: "m9", shownModels: ["m7"] });
+    assert.deepEqual([withDefault.models?.map((m) => m.id), withDefault.defaultModel], [["m7", "m9"], "m9"]);
+    const hide = hiddenModelTest(info, { ...base, modelMode: "picked", shownModels: ["m7"] });
+    assert.deepEqual([hide("m1"), hide("m7"), hide("m8")], [false, false, true]);
+    // 방식이 없으면(예전 서비스) 숨긴 것만 빠진다 — 개수가 많아도 그대로다.
+    assert.equal(applyToolSettings(info, { ...base, hiddenModels: ["m2"] }).models?.length, 39);
+    // 저장: picked 와 shownModels 는 서비스 항목에 남고, all 로 돌리면 항목이 사라진다.
+    const one = add("a");
+    const id = one.services[0].id;
+    const saved = patch({ services: { [id]: { modelMode: "picked", shownModels: ["m7", "m7", "m8"] } } }, one);
+    assert.deepEqual([saved.services[0].modelMode, saved.services[0].shownModels], ["picked", ["m7", "m8"]]);
+    assert.deepEqual(parseSettingsFile(JSON.parse(JSON.stringify({ version: 2, services: saved.services }))).services, saved.services);
+    const back = patch({ services: { [id]: { modelMode: "all", shownModels: [] } } }, saved);
+    assert.deepEqual(["modelMode" in back.services[0], "shownModels" in back.services[0]], [false, false]);
+    rejects({ services: { [id]: { modelMode: "some" } } }, /보이는 방식/, one);
+    rejects({ services: { [id]: { shownModels: Array.from({ length: 201 }, (_, i) => `m${i}`) } } }, /200개까지/, one);
+    // 찾기: 이름·ID 어디에 있어도, 대소문자 없이.
+    assert.equal(MODEL_SEARCH_OVER, 12);
+    assert.deepEqual(["GPT", "luna", " ", "없음"].map((q) => matchesModelQuery({ id: "openai/gpt-6-luna", label: "GPT-6 Luna" }, q)), [true, true, true, false]);
+  });
 });
 
 // ── 파일·서비스 ────────────────────────────────────────────────────────
@@ -297,16 +350,34 @@ describe("설정 — 입력 검증(순수 함수)", () => {
 const KEY = "sk-settings-secret-98765";
 const KEY_B = "sk-second-secret-43210";
 let delayMs = 15;
-let requests: { method: string; url: string; auth: string | undefined; model?: string; messages?: number }[] = [];
+let requests: { method: string; url: string; auth: string | undefined; model?: string; messages?: number; last?: string }[] = [];
+/** /many/v1/models 가 돌려줄 모델 수. */
+let manyCount = 300;
+const manyIds = () => Array.from({ length: manyCount }, (_, i) => `vendor-${String.fromCharCode(97 + (i % 26))}/model-${String(i + 1).padStart(3, "0")}`);
 
-/** 가짜 서버 하나가 주소 둘(/v1, /b/v1)을 서로 다른 서비스처럼 받는다. /locked 는 키를 되돌려 적은 401. */
+/**
+ * 가짜 서버 하나가 주소 여럿을 서로 다른 서비스처럼 받는다: /v1, /b/v1(모델 한 개), /many/v1(모델 manyCount 개),
+ * /nolist/v1(`/models` 가 404 — 답은 한다). /locked 는 키를 되돌려 적은 401.
+ */
 function startFakeServer(): Promise<http.Server> {
   const server = http.createServer((req, res) => {
-    let raw = "";
-    req.on("data", (chunk) => { raw += chunk; });
+    // 조각 경계에서 한글이 깨지지 않게 바이트로 모아 한 번에 읽는다.
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => { chunks.push(chunk); });
     req.on("end", () => {
-      const body = raw ? (JSON.parse(raw) as { model?: string; messages?: unknown[] }) : null;
-      requests.push({ method: req.method ?? "", url: req.url ?? "", auth: req.headers.authorization, ...(body?.model ? { model: body.model } : {}), ...(body?.messages ? { messages: body.messages.length } : {}) });
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const body = raw ? (JSON.parse(raw) as { model?: string; messages?: { content?: string }[] }) : null;
+      requests.push({ method: req.method ?? "", url: req.url ?? "", auth: req.headers.authorization, ...(body?.model ? { model: body.model } : {}), ...(body?.messages ? { messages: body.messages.length, last: body.messages.at(-1)?.content ?? "" } : {}) });
+      if (req.url === "/many/v1/models") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: manyIds().map((id) => ({ id })) }));
+        return;
+      }
+      if (req.url === "/nolist/v1/models") {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ detail: "Not Found" }));
+        return;
+      }
       if (req.url === "/v1/models" || req.url === "/b/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ data: req.url.startsWith("/b/") ? [{ id: "b-one" }] : [{ id: "fake-small" }, { id: "fake-large" }] }));
@@ -450,6 +521,7 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     delete process.env.MMC_OPENAI_MODEL;
     runner.configureChat({ summarizer: null });
     delayMs = 15;
+    manyCount = 300;
     requests = [];
   });
 
@@ -634,9 +706,63 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     assert.equal(second.runs.at(-1)!.carry.mode, "verbatim");
     const carried = db.chatDb().prepare(`SELECT runtime_json FROM chat_runs WHERE id = ?`).get(second.runs.at(-1)!.id) as { runtime_json: string };
     assert.match(JSON.parse(carried.runtime_json).local.prompt, /\(가 서버 답\) 첫 조각 끝/, "다른 서비스의 답은 그 서비스 이름으로 붙는다");
-    // 서비스에는 첨부를 보낼 수 없다(서비스 이름으로 알린다).
-    const up = service.uploadAttachment({ name: "a.txt", mime: "text/plain", bytes: new TextEncoder().encode("x") });
-    await assert.rejects(service.sendTurn(conv.id, { text: "q", targets: [{ id: "codex" }, { id: b }], attachmentIds: [up.attachment.id], clientRequestId: rid() }), /나 서버: 첨부 파일을 읽지 못합니다/);
+  });
+
+  it("모델을 300개 돌려주는 서비스: 처음에는 기본 모델만 보이고, 고른 모델만 고르는 곳에 나온다", async () => {
+    const origin = base.replace(/\/v1$/, "");
+    const id = await addService("많은 서버", `${origin}/many/v1`);
+    assert.equal(settings.readSettings().services[0].modelMode, "picked", "목록을 처음 읽을 때 방식이 정해져 저장된다");
+    const ids = manyIds();
+    let view = (await settingsService.getSettingsView()).services[0];
+    assert.deepEqual([view.pickModels, view.models.length, view.models.filter((m) => !m.hidden).map((m) => m.id), view.listDefaultModel], [true, 300, [ids[0]], ids[0]]);
+    assert.deepEqual((await service.targetInfo(id)).models?.map((m) => m.id), [ids[0]]);
+    // 두 개를 골라 보이게 하고, 그중 하나를 기본으로.
+    await settingsService.updateSettings({ services: { [id]: { shownModels: [ids[41], ids[299]] } } });
+    assert.deepEqual((await service.targetInfo(id)).models?.map((m) => m.id), [ids[0], ids[41], ids[299]]);
+    await settingsService.updateSettings({ services: { [id]: { defaultModel: ids[299] } } });
+    const info = await service.targetInfo(id);
+    assert.deepEqual([info.models?.map((m) => m.id), info.defaultModel], [[ids[41], ids[299]], ids[299]]);
+    const conv = service.createConversation();
+    const sent = await service.sendTurn(conv.id, { text: "q", targets: [{ id }], clientRequestId: rid() });
+    assert.equal(sent.runs[0].model, ids[299]);
+    await assert.rejects(service.sendTurn(conv.id, { text: "q", targets: [{ id, model: ids[5] }], clientRequestId: rid() }), (e: unknown) => service.toHttpError(e).status === 400, "보이지 않는 모델로는 보내지 않는다");
+    await waitRunsDone(conv.id);
+    // 모두 보이기로 돌리면 300개가 다 나온다. 방식은 그 뒤로 개수와 상관없이 그대로다.
+    await settingsService.updateSettings({ services: { [id]: { modelMode: "all", hiddenModels: [] } } });
+    view = (await settingsService.getSettingsView()).services[0];
+    assert.deepEqual([view.pickModels, view.models.filter((m) => !m.hidden).length], [false, 300]);
+
+    // 30개 이하를 돌려주는 새 서비스는 모두 보인다(방식 항목이 지워진다).
+    manyCount = 30;
+    localTool.resetLocalModelsCache();
+    const small = await addService("작은 서버", `${origin}/many/v1`);
+    assert.equal(settings.readSettings().services.find((s) => s.id === small)!.modelMode, undefined);
+    assert.equal((await service.targetInfo(small)).models?.length, 30);
+  });
+
+  it("모델 목록을 주지 않는 서버: 연결 확인이 그 사실을 한 줄로 알리고, 모델 ID 를 직접 넣으면 답을 받는다", async () => {
+    const id = await addService("목록 없는 서버", `${base.replace(/\/v1$/, "")}/nolist/v1`);
+    assert.deepEqual(await settingsService.checkServiceConnection(id), { ok: false, noModelList: true, error: NO_MODEL_LIST_NOTE });
+    let info = await service.targetInfo(id);
+    assert.deepEqual([info.available, info.reason], [false, NO_MODEL_LIST_NOTE]);
+    let view = (await settingsService.getSettingsView()).services[0];
+    assert.deepEqual([view.available, view.reason, view.models.length], [false, NO_MODEL_LIST_NOTE, 0]);
+    assert.equal(settings.readSettings().services[0].modelMode, "auto", "목록을 읽은 적이 없으니 방식은 아직 정하지 않는다");
+    // 모델 ID 를 직접 넣으면 보낼 수 있다.
+    await settingsService.updateSettings({ services: { [id]: { addedModels: ["my-model"] } } });
+    info = await service.targetInfo(id);
+    assert.deepEqual([info.available, info.models?.map((m) => m.id), info.defaultModel, info.modelsNote], [true, ["my-model"], "my-model", NO_MODEL_LIST_NOTE]);
+    view = (await settingsService.getSettingsView()).services[0];
+    assert.deepEqual([view.available, view.models.map((m) => `${m.id}:${m.source}`)], [true, ["my-model:added"]]);
+    assert.deepEqual(await settingsService.checkServiceConnection(id), { ok: false, noModelList: true, error: "모델 목록을 주지 않는 서버입니다 — 직접 넣은 모델 1개를 씁니다" });
+    assert.ok((await service.listTargets()).some((t) => t.id === id && t.available));
+    requests = [];
+    const conv = service.createConversation();
+    const sent = await service.sendTurn(conv.id, { text: "안녕", targets: [{ id }], clientRequestId: rid() });
+    assert.equal(sent.runs[0].model, "my-model");
+    const snap = await waitRunsDone(conv.id);
+    assert.deepEqual([snap.runs[0].status, snap.runs[0].text], ["done", "첫 조각 끝"]);
+    assert.deepEqual(posts().map((r) => [r.url, r.model, r.last]), [["/nolist/v1/chat/completions", "my-model", "안녕"]]);
   });
 
   it("주소·키 저장 → 연결 확인. 응답과 오류 글에 키 값이 없다", async () => {

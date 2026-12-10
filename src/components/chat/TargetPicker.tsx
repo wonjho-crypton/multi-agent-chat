@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Search } from "lucide-react";
 import {
+  MODEL_SEARCH_OVER,
+  matchesModelQuery,
   type ChatTargetId,
   type ChatTargetInfo,
 } from "@/lib/chat/types";
@@ -52,6 +54,9 @@ export function ModelPopover({
     ref.current?.querySelector<HTMLButtonElement>("[aria-checked='true']")?.focus();
   }, []);
   const models = target.models ?? [];
+  const [query, setQuery] = useState("");
+  const searchable = models.length > MODEL_SEARCH_OVER;
+  const matched = searchable ? models.filter((option) => matchesModelQuery(option, query)) : models;
   const allowDefault = !targetRequiresModel(target);
   const defaultLabel = modelLabel(target, target.defaultModel);
   // "기본" 모델에서 강도를 고르면 도구 기본 모델을 명시해 보낸다(강도는 고른 모델의 목록으로만 검증된다).
@@ -77,14 +82,32 @@ export function ModelPopover({
           <strong className="min-w-0 break-words text-[11px]">{target.label}</strong>
         </div>
       )}
+      {searchable && (
+        <label className="relative flex min-w-0 shrink-0 items-center">
+          <span className="sr-only">{target.label} 모델 찾기</span>
+          <Search size={12} aria-hidden="true" className="pointer-events-none absolute left-2" style={{ color: "var(--chat-text-muted)" }} />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="모델 찾기"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            maxLength={200}
+            className="min-h-11 w-full min-w-0 rounded-md border bg-transparent pl-7 pr-2 text-[16px] transition-colors duration-150 hover:border-[var(--chat-text-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8 sm:text-[12px]"
+            style={{ borderColor: "var(--chat-border)" }}
+          />
+        </label>
+      )}
       <div role="radiogroup" aria-label="모델" className="flex min-w-0 flex-col">
-        {allowDefault && (
+        {allowDefault && !query.trim() && (
           <button type="button" role="radio" aria-checked={!pref.model} onClick={() => pickModel(undefined)} className={optionClass(!pref.model)}>
             <span className="min-w-0 flex-1 break-words">기본{defaultLabel ? ` · ${defaultLabel}` : ""}</span>
             {!pref.model && <Check size={12} aria-hidden="true" style={{ color: "var(--chat-accent)" }} />}
           </button>
         )}
-        {models.map((option) => {
+        {matched.map((option) => {
           const on = pref.model === option.id;
           return (
             <button key={option.id} type="button" role="radio" aria-checked={on} onClick={() => pickModel(option.id)} className={optionClass(on)}>
@@ -93,6 +116,9 @@ export function ModelPopover({
             </button>
           );
         })}
+        {models.length > 0 && matched.length === 0 && (
+          <p className="px-2 py-1 text-[10px]" style={{ color: "var(--chat-text-muted)" }}>맞는 모델이 없습니다.</p>
+        )}
         {models.length === 0 && (
           <p className="break-words px-2 py-1 text-[10px] [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>{target.modelsNote ?? "모델 목록 없음"}</p>
         )}

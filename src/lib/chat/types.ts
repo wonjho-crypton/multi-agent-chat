@@ -57,16 +57,52 @@ export function serviceColorSlot(id: string): number {
   return Number.isFinite(digit) ? digit % SERVICE_COLOR_SLOTS : 0;
 }
 
-/** 서비스를 추가할 때 고르는 출발점. 주소만 미리 채운다(이름은 고칠 수 있다). 단가는 채우지 않는다. */
-export const SERVICE_PRESETS: readonly { key: string; name: string; baseUrl: string }[] = [
-  { key: "ollama", name: "Ollama", baseUrl: "http://localhost:11434/v1" },
-  { key: "lmstudio", name: "LM Studio", baseUrl: "http://localhost:1234/v1" },
-  { key: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
-  { key: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
-  { key: "custom", name: "", baseUrl: "" },
+/** 출발점의 묶음: 내 컴퓨터에서 도는 서버 / 인터넷의 서비스 / 직접 입력. */
+export type ServicePresetGroup = "local" | "cloud" | "custom";
+
+export const SERVICE_PRESET_GROUPS: readonly { key: ServicePresetGroup; label: string }[] = [
+  { key: "local", label: "로컬 서버" },
+  { key: "cloud", label: "클라우드 서비스" },
+  { key: "custom", label: "직접 입력" },
 ];
 
-export const SERVICE_LIMITS = { maxServices: 20, nameChars: 40, maxPricePerM: 100_000 } as const;
+/**
+ * 서비스를 추가할 때 고르는 출발점. 주소만 미리 채운다(이름은 고칠 수 있다). 단가는 채우지 않는다.
+ * 주소는 각 서비스의 공식 문서에서 확인한 것만 둔다 — 근거 문서와 확인한 날은 docs/SERVICES.md.
+ */
+export const SERVICE_PRESETS: readonly { key: string; group: ServicePresetGroup; name: string; baseUrl: string }[] = [
+  { key: "ollama", group: "local", name: "Ollama", baseUrl: "http://localhost:11434/v1" },
+  { key: "lmstudio", group: "local", name: "LM Studio", baseUrl: "http://localhost:1234/v1" },
+  { key: "llamacpp", group: "local", name: "llama.cpp", baseUrl: "http://localhost:9931/v1" },
+  { key: "vllm", group: "local", name: "vLLM", baseUrl: "http://localhost:8000/v1" },
+  { key: "openrouter", group: "cloud", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+  { key: "openai", group: "cloud", name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+  { key: "anthropic", group: "cloud", name: "Anthropic", baseUrl: "https://api.anthropic.com/v1" },
+  { key: "gemini", group: "cloud", name: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  { key: "xai", group: "cloud", name: "xAI", baseUrl: "https://api.x.ai/v1" },
+  { key: "deepseek", group: "cloud", name: "DeepSeek", baseUrl: "https://api.deepseek.com" },
+  { key: "groq", group: "cloud", name: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
+  { key: "together", group: "cloud", name: "Together AI", baseUrl: "https://api.together.ai/v1" },
+  { key: "fireworks", group: "cloud", name: "Fireworks AI", baseUrl: "https://api.fireworks.ai/inference/v1" },
+  { key: "custom", group: "custom", name: "", baseUrl: "" },
+];
+
+export const SERVICE_LIMITS = {
+  maxServices: 20,
+  nameChars: 40,
+  maxPricePerM: 100_000,
+  /** 서버가 이보다 많은 모델을 돌려주면 처음에는 모두 숨기고 고른 것만 보인다. */
+  pickModelsOver: 30,
+} as const;
+
+/** 모델 목록이 이보다 길면 검색 칸을 보인다(설정의 모델 목록, 채팅의 모델 고르기). */
+export const MODEL_SEARCH_OVER = 12;
+
+/** 모델 이름·ID 에 찾는 글이 들어 있는지(대소문자 무시). 빈 글이면 모두 맞는다. */
+export function matchesModelQuery(model: { id: string; label: string }, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return !q || model.id.toLowerCase().includes(q) || model.label.toLowerCase().includes(q);
+}
 
 /**
  * 한 번의 전송에서 고른 대상.
@@ -153,6 +189,10 @@ export interface ChatServiceSettingsView {
   modelsNote?: string;
   /** source "tool" 은 서버가 알려 준 모델, "added" 는 직접 넣은 모델. */
   models: ChatSettingsModel[];
+  /** true 면 서버가 알려 준 모델은 고른 것만 보인다(모델이 아주 많은 서비스). false 면 숨긴 것만 빠진다. */
+  pickModels: boolean;
+  /** 기본 모델을 정하지 않았을 때 쓰이는 서버 목록의 기본(첫 모델). 숨길 수 없다. */
+  listDefaultModel?: string;
   /** 저장한 기본 모델. 없으면 목록의 첫 모델. */
   defaultModel?: string;
   /** 단가(100만 토큰당 달러). 둘 다 있을 때만 금액을 추정한다. */
@@ -184,6 +224,9 @@ export interface ChatServiceSettingsPatch {
   defaultModel?: string | null;
   addedModels?: string[];
   hiddenModels?: string[];
+  /** picked: 서버가 알려 준 모델 가운데 shownModels 만 보인다. all: hiddenModels 만 뺀다. */
+  modelMode?: "all" | "picked";
+  shownModels?: string[];
   /** 단가는 입력·출력을 함께 넣거나 함께 지운다(null). */
   priceInputPerM?: number | null;
   priceOutputPerM?: number | null;
@@ -200,7 +243,10 @@ export interface ChatSettingsPatch {
 }
 
 /** POST /api/chat/settings/check 응답. 저장된 서비스 설정으로 모델 목록을 읽어 본 결과. */
-export type ChatServiceCheckResult = { ok: true; modelCount: number; models: string[] } | { ok: false; error: string };
+export type ChatServiceCheckResult =
+  | { ok: true; modelCount: number; models: string[] }
+  /** noModelList: 서버는 답했지만 모델 목록(`/models`)을 주지 않는다 — 모델 ID 를 직접 넣으면 쓸 수 있다. */
+  | { ok: false; error: string; noModelList?: boolean };
 
 /** 질문에 붙인 사진·파일. 서버가 저장하고, 각 도구에는 저장된 파일 경로로 넘긴다. */
 export interface ChatAttachment {
@@ -405,6 +451,14 @@ export interface ChatCarryInfo {
   chars: number;
 }
 
+/** 서비스(글만 받는 서버)에 자료를 전한 결과. 이름은 화면에 그대로 보인다. */
+export interface ChatRunDelivery {
+  /** 내용을 전하지 못한 자료(사진, 글로 읽히지 않는 파일, 분량 한도로 빠진 파일). */
+  undelivered?: string[];
+  /** 앞부분만 잘라 전한 자료. */
+  truncated?: string[];
+}
+
 export interface ChatRunStep {
   at: string;
   text: string;
@@ -474,6 +528,8 @@ export interface ChatRun {
   steps: ChatRunStep[];
   errorText?: string;
   carry: ChatCarryInfo;
+  /** 서비스로 보낸 실행에서, 이 질문에 붙인 자료를 어떻게 전했는지. 모두 그대로 전했으면 없다. */
+  delivery?: ChatRunDelivery;
   usage?: ChatRunUsage;
   /** 회의 발언이면 자리·바퀴 정보. */
   meta?: ChatRunMeta;
@@ -555,7 +611,18 @@ export const CHAT_LIMITS = {
   maxAttachments: 5,
   maxImageBytes: 10 * 1024 * 1024,
   maxFileBytes: 20 * 1024 * 1024,
+  /** 서비스에 글 파일의 내용을 붙여 보낼 때 파일 하나에서 넣는 글자 수. 넘으면 앞부분만 넣고 잘랐다고 적는다. */
+  serviceFileChars: 20_000,
+  /** 한 요청에 붙여 보내는 글 파일 내용의 합계 글자 수. */
+  serviceFilesTotalChars: 40_000,
 } as const;
 
 export const CHAT_IMAGE_MIMES: readonly string[] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
-export const CHAT_FILE_EXTENSIONS: readonly string[] = [".pdf", ".txt", ".md", ".csv", ".json", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"];
+/** 글로 읽히는 파일. 서비스에는 이 파일들의 내용을 요청문에 붙여 보낸다. */
+export const CHAT_TEXT_EXTENSIONS: readonly string[] = [
+  ".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".log", ".yaml", ".yml", ".toml", ".ini", ".xml", ".html", ".css",
+  ".js", ".jsx", ".mjs", ".ts", ".tsx", ".py", ".rb", ".go", ".rs", ".java", ".kt", ".swift", ".c", ".h", ".cpp", ".cs", ".php", ".sql",
+];
+export const CHAT_FILE_EXTENSIONS: readonly string[] = [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ...CHAT_TEXT_EXTENSIONS];
+/** 올릴 수 있는 파일을 한 줄로 알릴 때 쓰는 글(확장자를 다 늘어놓지 않는다). */
+export const CHAT_FILE_HINT = "PDF·오피스 문서, 글 파일(txt·md·csv·json·코드 등)";
