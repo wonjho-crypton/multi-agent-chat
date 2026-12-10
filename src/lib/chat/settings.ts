@@ -51,6 +51,40 @@ export interface ToolSettings {
   hiddenModels: string[];
   /** 모델 ID → 직접 넣은 context length(토큰). 비었으면 항목을 두지 않는다. */
   modelContext?: Record<string, number>;
+  /** 추가한 구독 계정(설정 폴더를 따로 쓰는 로그인). 이름은 쓰는 사람이 적은 것이다. 계정 정보(이메일 등)는 두지 않는다. */
+  accounts?: ToolAccount[];
+  /** 쓰는 계정의 id. 없으면 이 컴퓨터의 로그인(터미널에서 쓰는 그 로그인). */
+  account?: string;
+}
+
+/** 추가한 구독 계정 하나. 설정 폴더는 <MMC_HOME>/accounts/<도구>/<id>. */
+export interface ToolAccount {
+  id: string;
+  name: string;
+}
+
+export const ACCOUNT_LIMITS = { perTool: 8, nameChars: 40 } as const;
+
+export function validAccountId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9]{8,24}$/.test(value);
+}
+
+/** 계정 이름: 앞뒤 공백을 떼고 1~40자. 줄바꿈 같은 제어 문자는 받지 않는다. */
+export function accountNameValue(value: unknown): string {
+  const name = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  if (!name || name.length > ACCOUNT_LIMITS.nameChars || CONTROL.test(name)) throw new SettingsError(400, t("account.error.name", { max: ACCOUNT_LIMITS.nameChars }));
+  return name;
+}
+
+/** 저장된 계정 목록을 읽는다. 모양이 틀리면 던진다(조용히 버리지 않는다). */
+function storedAccounts(raw: unknown, where: string): ToolAccount[] {
+  if (!Array.isArray(raw) || raw.length > ACCOUNT_LIMITS.perTool) throw new SettingsError(400, t("settings.error.format", { where }));
+  const out: ToolAccount[] = [];
+  for (const entry of raw) {
+    if (!isObject(entry) || !validAccountId(entry.id) || out.some((item) => item.id === entry.id)) throw new SettingsError(400, t("settings.error.format", { where }));
+    out.push({ id: entry.id, name: accountNameValue(entry.name) });
+  }
+  return out;
 }
 
 /** 모델 서비스(OpenAI 호환 서버) 하나. */
@@ -224,10 +258,25 @@ function targetList(value: unknown): ChatTargetId[] {
   return [...new Set(value)];
 }
 
-function applyTool(current: ToolSettings, raw: unknown, where: string): ToolSettings {
+const TOOL_PATCH_KEYS = ["enabled", "defaultModel", "defaultEffort", "addedModels", "hiddenModels", "modelContext"] as const;
+
+/**
+ * 도구 하나에 바꿀 항목을 얹는다. stored: 저장된 파일을 읽는 중이다 — 계정 목록과 고른 계정은 이때만 받는다.
+ * 화면의 설정 저장 요청으로는 계정을 바꾸지 못한다(계정은 로그인과 같은 제한을 거치는 요청으로만 바꾼다).
+ */
+function applyTool(current: ToolSettings, raw: unknown, where: string, stored = false): ToolSettings {
   if (!isObject(raw)) throw new SettingsError(400, t("settings.error.format", { where }));
-  onlyKeys(raw, ["enabled", "defaultModel", "defaultEffort", "addedModels", "hiddenModels", "modelContext"], where);
+  onlyKeys(raw, stored ? [...TOOL_PATCH_KEYS, "accounts", "account"] : TOOL_PATCH_KEYS, where);
   const next: ToolSettings = { ...current };
+  if (stored) {
+    const accounts = raw.accounts === undefined ? [] : storedAccounts(raw.accounts, where);
+    if (accounts.length) next.accounts = accounts;
+    // 목록에 없는 계정을 고른 채로 두지 않는다.
+    if (raw.account !== undefined && raw.account !== null) {
+      if (!validAccountId(raw.account) || !accounts.some((item) => item.id === raw.account)) throw new SettingsError(400, t("settings.error.format", { where }));
+      next.account = raw.account;
+    }
+  }
   if (raw.enabled !== undefined) next.enabled = booleanValue(raw.enabled, where);
   if (raw.defaultModel !== undefined) {
     const value = optional(raw.defaultModel, (v) => modelId(v, where));
@@ -463,7 +512,7 @@ export function parseSettingsFile(raw: unknown): Settings {
     if (!isObject(rest.tools)) throw new SettingsError(400, t("settings.error.toolsFormat"));
     for (const [id, value] of Object.entries(rest.tools)) {
       if (!isToolId(id)) throw new SettingsError(400, t("settings.error.unknownTool", { id: id.slice(0, 40) }));
-      next.tools[id] = applyTool(next.tools[id], value, id);
+      next.tools[id] = applyTool(next.tools[id], value, id, true);
     }
   }
   if (rest.services !== undefined) {

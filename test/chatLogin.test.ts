@@ -111,7 +111,13 @@ describe("도구 로그인 — 가짜 도구로 실행", () => {
       return false;
     }
   };
-  const view = async (tool: Tool, local = true) => (await login.loginView({ local, fresh: true })).tools.find((item) => item.id === tool)!;
+  /** 도구 줄에 보이는 것(지금 쓰는 계정의 상태). 계정 목록은 아래의 계정 시험에서 따로 본다. */
+  const head = <T extends { accounts: unknown; canAddAccount: unknown }>(tool: T) => {
+    const { accounts: _accounts, canAddAccount: _canAdd, ...rest } = tool;
+    void _accounts; void _canAdd;
+    return rest;
+  };
+  const view = async (tool: Tool, local = true) => head((await login.loginView({ local, fresh: true })).tools.find((item) => item.id === tool)!);
   const until = async (test: () => boolean | Promise<boolean>) => {
     for (let i = 0; i < 200; i += 1) {
       if (await test()) return;
@@ -162,7 +168,7 @@ describe("도구 로그인 — 가짜 도구로 실행", () => {
   it("응답에는 상태만 있고 계정 정보가 없다", async () => {
     for (const tool of TOOLS) set("state", tool, "in");
     const result = await login.loginView({ local: true, fresh: true });
-    assert.deepEqual(result, { tools: TOOLS.map((id) => ({ id, state: "in" })), canLogin: true });
+    assert.deepEqual(result, { tools: TOOLS.map((id) => ({ id, state: "in", accounts: [{ id: "", selected: true, state: "in" }], canAddAccount: id !== "agy" })), canLogin: true });
     assert.equal(/@|example|Example Org|Google|ChatGPT|max/.test(JSON.stringify(result)), false);
     assert.equal((await login.loginView({ local: false })).canLogin, false);
   });

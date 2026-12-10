@@ -32,6 +32,8 @@ export interface CarryRun {
   delivered?: boolean;
   /** 대상의 화면 이름. 서비스로 보낸 실행에는 기록에 남은 서비스 이름을 넣는다. 비면 대상 id 로 정한다. */
   label?: string;
+  /** 그 실행을 보낸 구독 계정의 id(이 컴퓨터의 로그인이면 비어 있다). 도구의 세션은 계정마다 따로다. */
+  account?: string;
 }
 
 export type CarryItem =
@@ -60,17 +62,24 @@ export function computeUnseen(input: {
   synthesis: boolean;
   /** 지금 만드는 run(아직 본 것으로 치지 않는다). */
   excludeRunId?: string;
+  /**
+   * 이번에 보낼 구독 계정의 id. 같은 도구라도 다른 계정으로 주고받은 것은 이 계정의 세션이 본 적이 없으므로
+   * 다른 대상의 답처럼 앞에 붙인다.
+   */
+  account?: string;
 }): CarryItem[] {
   const turnById = new Map(input.turns.map((t) => [t.id, t]));
   const current = turnById.get(input.currentTurnId);
   if (!current) return [];
   const runs = input.runs.filter((r) => r.id !== input.excludeRunId);
-  const own = runs.filter((r) => r.target === input.target);
+  const account = input.account ?? "";
+  const mine = (r: CarryRun) => r.target === input.target && (r.account ?? "") === account;
+  const own = runs.filter(mine);
   const seenTurns = new Set<string>();
   const seenRuns = new Set<string>();
   // 중단된 자기 답: 도구가 죽은 실행의 출력을 기억한다는 보장이 없다(2026-12-09 실측: claude·codex·agy 모두
   // 중단 뒤 이어가기에서 중단된 답을 기억하지 못함). 다음 질문에 "(중단된 답)"으로 한 번 붙인다.
-  const isOwnPartial = (r: CarryRun) => r.target === input.target && r.status === "interrupted" && r.text.trim().length > 0;
+  const isOwnPartial = (r: CarryRun) => mine(r) && r.status === "interrupted" && r.text.trim().length > 0;
   for (const r of own) {
     if (r.delivered === false) continue;
     seenTurns.add(r.turnId);
@@ -91,7 +100,7 @@ export function computeUnseen(input: {
       .filter((r) =>
         synthTurn
           ? r.status === "done" && r.kind === "answer"
-          : !seenRuns.has(r.id) && ((r.status === "done" && r.target !== input.target) || isOwnPartial(r))
+          : !seenRuns.has(r.id) && ((r.status === "done" && !mine(r)) || isOwnPartial(r))
       )
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
     for (const r of answers) {
@@ -271,6 +280,7 @@ export async function prepareCarry(input: {
   currentTurnId: string;
   synthesis: boolean;
   excludeRunId?: string;
+  account?: string;
   userText: string;
   summarizer?: CarrySummarizer | null;
 }): Promise<CarryResult> {

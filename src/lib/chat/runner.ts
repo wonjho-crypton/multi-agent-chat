@@ -25,7 +25,8 @@ import {
 } from "./db.ts";
 import { runDir, workRoot } from "./paths.ts";
 import { CHAT_LIMITS, isServiceId, type ChatRunStep, type ChatRunUsage } from "./types.ts";
-import { agyLimitsForModel, mergeLimits, readCodexLimits } from "./usageLimits.ts";
+import { agyLimitsForModel, codexSessionsDir, mergeLimits, readCodexLimits } from "./usageLimits.ts";
+import { accountDir, withAccountEnv } from "./accounts.ts";
 import { readAgyQuota, resetQuotaCache, runAgyUsageCommand } from "./toolQuota.ts";
 import { withEstimatedCost, withServiceCost, type ServicePrice } from "./pricing.ts";
 import { LocalRequestError, scrub, streamChatCompletion, type LocalConfig, type LocalMessage } from "./openaiCompat.ts";
@@ -230,8 +231,16 @@ export function cliEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** CLI 를 분리 실행하고 pid 를 돌려준다. stdin 은 반드시 닫는다(codex 가 입력을 기다리며 멈춘다 — 실측). */
-export function spawnCli(input: { runId: string; target: CliTarget; prompt: string; cwd: string; resumeSessionId: string | null; options?: CliRunOptions }): number {
+/**
+ * 그 계정으로 도구를 실행할 때의 환경. 추가한 계정이면 설정 폴더를 가리키는 값을 넣는다 —
+ * cliEnv 가 CODEX_* 를 지우므로 지운 뒤에 넣는다. account "" 는 이 컴퓨터의 로그인(아무것도 넣지 않는다).
+ */
+export function toolEnv(target: CliTarget, account = ""): NodeJS.ProcessEnv {
+  return withAccountEnv(cliEnv(), target, account);
+}
+
+/** CLI 를 분리 실행하고 pid 를 돌려준다. stdin 은 반드시 닫는다(codex 가 입력을 기다리며 멈춘다 — 실측). account: 추가한 계정의 id. */
+export function spawnCli(input: { runId: string; target: CliTarget; prompt: string; cwd: string; resumeSessionId: string | null; options?: CliRunOptions; account?: string }): number {
   const bin = cliBinPath(input.target);
   if (!bin) throw new Error(t("run.error.noBinary", { target: input.target }));
   const f = runFiles(input.runId);
@@ -243,7 +252,7 @@ export function spawnCli(input: { runId: string; target: CliTarget; prompt: stri
   try {
     const child = spawn("/bin/sh", ["-c", 'exit_file="$1"; shift; "$@"; echo $? > "$exit_file"', "mmc-run", f.exit, cmd, ...args], {
       cwd: spawnCwdFor(input.target, input.cwd),
-      env: cliEnv(),
+      env: toolEnv(input.target, input.account ?? ""),
       detached: true,
       stdio: ["ignore", out, err],
     });
@@ -375,7 +384,7 @@ function applyRecords(db: DatabaseSync, run: RunRow, records: StreamRecord[], pa
       if (rec.sessionId !== sessionId) {
         sessionId = rec.sessionId;
         // 보이는 즉시 저장한다 — 중단된 실행도 이어갈 수 있게. 회의 발언은 매번 새 세션이라 저장하지 않는다.
-        if (!run.meta) saveTargetSession(db, run.conversationId, run.target, { sessionId: rec.sessionId });
+        if (!run.meta) saveTargetSession(db, run.conversationId, run.target, { sessionId: rec.sessionId }, run.runtime.account?.id ?? "");
       }
     } else if (rec.kind === "status") {
       statusText = rec.text;
@@ -475,7 +484,7 @@ function finishRun(db: DatabaseSync, runId: string, patch: RunPatch): RunRow {
   // 도구가 알려 준 context length 는 모델별로 남겨, 그 모델을 고르는 곳에 "마지막 실행이 알려 준 값"으로 보인다.
   if (usage?.contextWindow) saveModelContext(db, done.target, done.model ?? "", done.servedModel, usage.contextWindow, finishedAt);
   // 도구가 알려 준 구독 한도는 마지막 값으로 남겨 설정 화면의 그 도구 줄에 보인다.
-  if (!service && usage?.limits?.length) saveToolQuota(db, done.target, "", usage.limits, finishedAt);
+  if (!service && usage?.limits?.length) saveToolQuota(db, done.target, done.runtime.account?.id ?? "", usage.limits, finishedAt);
   appendEvent(db, done.conversationId, done.id, { type: "run.finished", run: publicRun(done) });
   touchConversation(db, done.conversationId);
   return done;
@@ -562,7 +571,9 @@ export function syncCliRun(runId: string): void {
       const outcome = cliOutcome(run, code, files, patch);
       // Codex 는 구독 한도와 context length 를 출력이 아니라 세션 기록에 남긴다. 읽지 못해도 결과는 그대로다.
       const threadId = run.target === "codex" ? outcome.sessionId ?? patch.sessionId ?? run.sessionId : null;
-      const seen = threadId ? readCodexLimits(threadId, run.startedAt) : null;
+      // 추가한 계정으로 돈 실행의 기록은 그 계정의 설정 폴더 안에 있다.
+      const codexAccount = run.runtime.account?.id;
+      const seen = threadId ? readCodexLimits(threadId, run.startedAt, codexSessionsDir(codexAccount ? accountDir("codex", codexAccount) : undefined)) : null;
       if (seen && (seen.limits.length || seen.contextWindow)) {
         const base = outcome.usage !== undefined ? outcome.usage : patch.usage ?? run.usage;
         outcome.usage = {

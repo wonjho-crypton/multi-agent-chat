@@ -618,6 +618,8 @@ export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<Meet
   const billed = new Set<ChatTargetId>();
   // 금액이 서비스 단가로 셈한 값뿐인 대상(→ "추정"). 다른 종류의 금액이 하나라도 섞이면 뺀다.
   const guessed = new Map<ChatTargetId, boolean>();
+  // 도구별로 마지막 한도 값을 준 계정(추가한 계정의 이름, 이 컴퓨터의 로그인은 "").
+  const limitAccount = new Map<ChatTargetId, string>();
   for (const { run } of ordered) {
     let entry = byTarget.get(run.target);
     if (!entry) {
@@ -642,6 +644,12 @@ export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<Meet
     }
     if (isAmount(usage.costUsd)) entry.costUsd = (entry.costUsd ?? 0) + usage.costUsd;
     if (typeof usage.plan === "string" && usage.plan) entry.plan = usage.plan;
+    // 한도는 계정마다 따로다 — 이 도구의 계정이 바뀐 뒤의 값은 앞 계정의 값과 잇지 않고 새로 읽는다.
+    const account = run.accountName ?? "";
+    if (Array.isArray(usage.limits) && usage.limits.length > 0) {
+      if (limitAccount.has(run.target) && limitAccount.get(run.target) !== account) entry.limits = [];
+      limitAccount.set(run.target, account);
+    }
     for (const limit of Array.isArray(usage.limits) ? usage.limits : []) {
       if (!limit || typeof limit.window !== "string" || !limit.window || !isAmount(limit.usedPct)) continue;
       entry.subscription = true;

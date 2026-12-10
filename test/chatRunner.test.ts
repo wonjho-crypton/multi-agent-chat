@@ -25,6 +25,7 @@ if [ "$1" = usage ]; then
   [ -f "$D/usage-agy.json" ] && cat "$D/usage-agy.json" && exit 0
   exit 64
 fi
+printf '%s|%s|%s\\n' "$name" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" >> "$D/conf-$FAKE_CLI_CASE.log"
 { printf '%s' "$name"; for a in "$@"; do printf '\\037%s' "$a"; done; printf '\\036'; } >> "$D/args-$name-$FAKE_CLI_CASE.log"
 resume=0; last=""; prev=""
 for a in "$@"; do
@@ -706,6 +707,118 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     } finally {
       fs.rmSync(usageFile, { force: true });
       fs.rmSync(path.join(fakeDir, "usage-calls"), { force: true });
+    }
+  });
+
+  it("구독 계정: 계정을 바꾸면 새 세션으로 보내고 앞 대화를 붙인다. 도는 중인 실행은 시작할 때의 계정으로 끝난다", async () => {
+    const accounts = await import("../src/lib/chat/accounts.ts");
+    const quota = await import("../src/lib/chat/toolQuota.ts");
+    const personal = accounts.addAccount("claude", "개인");
+    const work = accounts.addAccount("codex", "회사");
+    const personalDir = accounts.accountDir("claude", personal.id);
+    const workDir = accounts.accountDir("codex", work.id);
+    const confLog = () => fs.readFileSync(path.join(fakeDir, `conf-${caseNo}.log`), "utf8").trim().split("\n").map((line) => line.split("|"));
+    const claudeCalls = () => argsLog().filter((a) => a[0] === "claude");
+    const promptOf = (call: string[]) => call[call.indexOf("-p") + 1];
+    const SYSTEM = "11111111-1111-4111-8111-111111111111";
+    const soon = Math.floor(Date.now() / 1000) + 3600;
+    // 계정 폴더에서 도는 Claude Code 는 다른 세션 id 를 주고, 창별 사용률을 알려 준다.
+    const accountOutput = (answer: string) => [
+      { type: "system", subtype: "init", session_id: "sess-personal" },
+      { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: answer } }, session_id: "sess-personal" },
+      { type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: { utilization: 0.2, resetsAt: soon }, seven_day: { utilization: 0.1, resetsAt: soon + 86_400 } } } },
+      { type: "result", subtype: "success", is_error: false, result: answer, session_id: "sess-personal" },
+    ].map((line) => JSON.stringify(line)).join("\n") + "\n";
+    try {
+      const conv = service.createConversation();
+      // 1) 이 컴퓨터의 로그인으로 첫 질문.
+      await service.sendTurn(conv.id, { text: "하나", targets: [{ id: "claude" }], clientRequestId: rid() });
+      const first = (await waitRunsDone(conv.id)).runs[0];
+      assert.equal(first.accountName, undefined);
+      assert.deepEqual(confLog().at(-1), ["claude", "", ""]);
+
+      // 2) 계정을 바꿔 둘째 질문: 옛 세션을 이어가지 않고(이어가기 인자 없음) 앞 질문과 답을 붙여 보낸다.
+      accounts.selectAccount("claude", personal.id);
+      fs.writeFileSync(path.join(fakeDir, "override-claude.jsonl"), accountOutput("둘째 답"));
+      const sent2 = await service.sendTurn(conv.id, { text: "둘", targets: [{ id: "claude" }], clientRequestId: rid() });
+      const run2 = (await waitRunsDone(conv.id)).runs.find((r) => r.id === sent2.runs[0].id)!;
+      assert.equal(run2.status, "done");
+      assert.equal(run2.accountName, "개인", "실행 기록에 계정 이름이 남는다");
+      assert.deepEqual(confLog().at(-1), ["claude", personalDir, ""], "그 계정의 설정 폴더로 실행한다");
+      assert.equal(claudeCalls()[1].includes("--resume"), false);
+      const p2 = promptOf(claudeCalls()[1]);
+      assert.ok(p2.includes("(질문 1) 하나") && p2.includes("(Claude Code 답) 5"), p2);
+      assert.ok(p2.endsWith("[현재 질문]\n둘"));
+      assert.equal(run2.carry.mode, "verbatim");
+      // 세션은 계정마다 따로 남는다.
+      assert.equal(db.getTargetSession(db.chatDb(), conv.id, "claude")?.sessionId, SYSTEM);
+      assert.equal(db.getTargetSession(db.chatDb(), conv.id, "claude", personal.id)?.sessionId, "sess-personal");
+      // 남은 한도도 그 계정의 것으로 남는다(이 컴퓨터의 로그인의 값이 되지 않는다).
+      assert.deepEqual(quota.quotaOf("claude", personal.id)?.windows.map((item) => [item.window, item.remainingPct]), [["5h", 80], ["7d", 90]]);
+      assert.equal(quota.quotaOf("claude"), undefined);
+
+      // 3) 같은 계정으로 셋째 질문: 그 계정의 세션을 이어가고 다시 붙이지 않는다.
+      const sent3 = await service.sendTurn(conv.id, { text: "셋", targets: [{ id: "claude" }], clientRequestId: rid() });
+      const run3 = (await waitRunsDone(conv.id)).runs.find((r) => r.id === sent3.runs[0].id)!;
+      assert.deepEqual(claudeCalls()[2].slice(-2), ["--resume", "sess-personal"]);
+      assert.equal(run3.carry.mode, "none");
+
+      // 4) 도는 중에 계정을 바꿔도 그 실행은 시작할 때의 계정으로 끝난다.
+      setMode("normal", "0.15");
+      const sent4 = await service.sendTurn(conv.id, { text: "넷", targets: [{ id: "claude" }], clientRequestId: rid() });
+      await waitRun(conv.id, sent4.runs[0].id, () => rawRun(sent4.runs[0].id).pid !== null);
+      accounts.selectAccount("claude", "");
+      const run4 = (await waitRunsDone(conv.id)).runs.find((r) => r.id === sent4.runs[0].id)!;
+      assert.equal(run4.status, "done");
+      assert.equal(run4.accountName, "개인");
+      assert.deepEqual(confLog().at(-1), ["claude", personalDir, ""]);
+      setMode("normal");
+
+      // 5) 이 컴퓨터의 로그인으로 돌아오면: 그 세션을 이어가고, 그 세션이 못 본 것(계정으로 주고받은 질문과 답)을 붙인다.
+      fs.rmSync(path.join(fakeDir, "override-claude.jsonl"));
+      const sent5 = await service.sendTurn(conv.id, { text: "다섯", targets: [{ id: "claude" }], clientRequestId: rid() });
+      const run5 = (await waitRunsDone(conv.id)).runs.find((r) => r.id === sent5.runs[0].id)!;
+      assert.equal(run5.accountName, undefined);
+      assert.deepEqual(confLog().at(-1), ["claude", "", ""]);
+      assert.deepEqual(claudeCalls()[4].slice(-2), ["--resume", SYSTEM]);
+      const p5 = promptOf(claudeCalls()[4]);
+      assert.ok(!p5.includes("(질문 1)"), "이 세션이 본 질문은 다시 붙이지 않는다");
+      for (const part of ["(질문 2) 둘", "(Claude Code 답) 둘째 답", "(질문 3) 셋", "(질문 4) 넷"]) assert.ok(p5.includes(part), part);
+
+      // Codex: 계정으로 돈 실행의 세션 기록(한도)은 그 계정의 폴더에서 읽는다. 모델 목록도 그 폴더의 것이다.
+      accounts.selectAccount("codex", work.id);
+      const noList = await service.targetInfo("codex");
+      assert.deepEqual(noList.models, [], "그 계정의 폴더에 모델 목록이 없으면 이 컴퓨터의 목록을 대신 쓰지 않는다");
+      assert.ok(noList.modelsNote);
+      fs.writeFileSync(path.join(workDir, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-account", display_name: "GPT Account", visibility: "list" }] }));
+      fs.writeFileSync(path.join(workDir, "config.toml"), 'model = "gpt-account"\n');
+      const listed = await service.targetInfo("codex");
+      assert.deepEqual(listed.models?.map((m) => m.id), ["gpt-account"]);
+      assert.equal(listed.defaultModel, "gpt-account");
+      const now = new Date();
+      const day = path.join(workDir, "sessions", String(now.getFullYear()), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0"));
+      fs.mkdirSync(day, { recursive: true });
+      fs.writeFileSync(path.join(day, "rollout-x-22222222-2222-7222-8222-222222222222.jsonl"), JSON.stringify({ timestamp: "2099-01-01T00:00:05.000Z", type: "event_msg", payload: { type: "token_count", rate_limits: { primary: { used_percent: 15, window_minutes: 10080, resets_at: soon + 86_400 }, secondary: null, plan_type: "plus" } } }) + "\n");
+      const sentCodex = await service.sendTurn(conv.id, { text: "여섯", targets: [{ id: "codex" }], clientRequestId: rid() });
+      const codexRun = (await waitRunsDone(conv.id)).runs.find((r) => r.id === sentCodex.runs[0].id)!;
+      assert.equal(codexRun.accountName, "회사");
+      assert.deepEqual(confLog().at(-1), ["codex", "", workDir]);
+      assert.deepEqual(codexRun.usage?.limits?.map((limit) => [limit.window, limit.usedPct]), [["7d", 15]]);
+      assert.deepEqual(quota.quotaOf("codex", work.id)?.windows.map((item) => [item.window, item.remainingPct]), [["7d", 85]]);
+      assert.equal(quota.quotaOf("codex"), undefined);
+      // 클로드의 모델 기본값도 쓰는 계정의 폴더에서 읽는다.
+      accounts.selectAccount("claude", personal.id);
+      assert.equal((await service.targetInfo("claude")).defaultModel, undefined);
+      fs.writeFileSync(path.join(personalDir, "settings.json"), JSON.stringify({ model: "sonnet" }));
+      assert.equal((await service.targetInfo("claude")).defaultModel, "sonnet");
+      accounts.selectAccount("claude", "");
+      assert.equal((await service.targetInfo("claude")).defaultModel, "opus");
+    } finally {
+      setMode("normal");
+      accounts.selectAccount("claude", "");
+      accounts.selectAccount("codex", "");
+      accounts.forgetAccount("claude", personal.id);
+      accounts.forgetAccount("codex", work.id);
     }
   });
 

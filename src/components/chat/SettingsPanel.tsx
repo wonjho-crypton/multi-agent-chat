@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Check, ChevronDown, Eye, EyeOff, KeyRound, Languages, Pencil, PlugZap, Plus, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Eye, EyeOff, KeyRound, Languages, LogOut, Pencil, PlugZap, Plus, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
 import { LANGS, LANG_NAMES, isLang, t, type Lang } from "@/lib/chat/i18n";
 import {
   MODEL_SEARCH_OVER,
@@ -9,6 +9,7 @@ import {
   SERVICE_PRESET_GROUPS,
   SERVICE_PRESETS,
   matchesModelQuery,
+  type ChatAccountLoginView,
   type ChatLoginView,
   type ChatQuota,
   type ChatServiceCheckResult,
@@ -537,21 +538,190 @@ function QuotaGauges({ name, quota, pending }: { name: string; quota: ChatQuota 
   );
 }
 
-/** 로그인 상태와, 그 상태에서 할 수 있는 일(로그인·취소). */
+type LoginActionName = "start" | "cancel" | "logout" | "addAccount" | "selectAccount" | "removeAccount";
+
+/** 로그인 상태와, 그 상태에서 할 수 있는 일(로그인·취소·로그아웃, 계정 추가·고르기·빼기). act 는 됐는지를 돌려준다. */
 interface LoginControl {
   view: ChatLoginView | null;
   busy: boolean;
-  act: (tool: ChatToolId, action: "start" | "cancel") => void;
+  act: (tool: ChatToolId, action: LoginActionName, extra?: { account?: string; name?: string; confirm?: boolean }) => Promise<boolean>;
 }
 
-function loginStatus(tool: ChatToolSettingsView, info: ChatToolLoginView | undefined, canLogin: boolean): { text: string; state: string; style: { color: string } } {
-  if (!info) return tool.available ? { text: t("login.checking"), state: "checking", style: MUTED } : { text: tool.reason ?? t("login.state.missing"), state: "missing", style: WARN };
+type LoginStatus = { text: string; state: string; style: { color: string } };
+
+function accountStatus(info: Pick<ChatAccountLoginView, "state" | "waiting">, canLogin: boolean): LoginStatus {
   if (info.waiting) return { text: t("login.waiting"), state: "waiting", style: SECONDARY };
   if (info.state === "in") return { text: t("login.state.in"), state: "in", style: SECONDARY };
   if (info.state === "missing") return { text: t("login.state.missing"), state: "missing", style: WARN };
   if (info.state === "unknown") return { text: t("login.state.unknown"), state: "unknown", style: MUTED };
   // 다른 이름으로 연 화면에서는 버튼 대신 어디서 로그인하는지 적는다.
   return { text: canLogin ? t("login.state.out") : `${t("login.state.out")} · ${t("login.onThisComputer")}`, state: "out", style: WARN };
+}
+
+function loginStatus(tool: ChatToolSettingsView, info: ChatToolLoginView | undefined, canLogin: boolean): LoginStatus {
+  if (!info) return tool.available ? { text: t("login.checking"), state: "checking", style: MUTED } : { text: tool.reason ?? t("login.state.missing"), state: "missing", style: WARN };
+  const status = accountStatus(info, canLogin);
+  // 추가한 계정을 쓰는 중이면 그 이름을 앞에 적는다.
+  return info.accountName ? { ...status, text: `${info.accountName} · ${status.text}` } : status;
+}
+
+const LOGIN_LINK = `min-w-0 break-all text-[11px] underline underline-offset-2 transition-opacity duration-150 hover:opacity-80 active:opacity-70 ${FOCUS}`;
+const ACCENT_BUTTON = { borderColor: "var(--chat-accent)", color: "var(--chat-accent)" } as const;
+const WARN_BUTTON = { borderColor: "var(--chat-warn)", color: "var(--chat-warn)" } as const;
+
+/**
+ * 계정 한 줄: 고르기(동그라미) · 이름 · 로그인 상태 · 로그인/취소/로그아웃 · (추가한 계정이면) 빼기.
+ * 아래에 남은 한도, 로그인 주소, 실패 이유, 로그아웃·빼기의 확인 글이 붙는다. 로그아웃과 빼기는 확인을 거친다.
+ */
+function AccountLine({ tool, account, canLogin, login }: { tool: ChatToolSettingsView; account: ChatAccountLoginView; canLogin: boolean; login: LoginControl }) {
+  const [confirming, setConfirming] = useState<"logout" | "remove" | null>(null);
+  const name = account.name ?? t("account.system");
+  const status = accountStatus(account, canLogin);
+  const extra = { account: account.id };
+  const confirmText = confirming === "remove"
+    ? t("account.confirm.remove", { name })
+    : account.id ? t("account.confirm.logoutAdded", { name }) : t("account.confirm.logoutSystem", { tool: tool.label });
+  return (
+    <li className="flex min-w-0 flex-col gap-1 border-t py-1 first:border-t-0" style={BORDER} data-role="account" data-account={account.id || "system"} data-selected={account.selected ? "1" : "0"}>
+      <div className="flex min-w-0 items-center gap-1">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={account.selected}
+          aria-label={t("account.use", { name })}
+          title={t("account.use", { name })}
+          disabled={login.busy}
+          onClick={() => { if (!account.selected) void login.act(tool.id, "selectAccount", extra); }}
+          className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 disabled:opacity-40 sm:h-8 sm:w-8 ${FOCUS}`}
+          data-role="account-select"
+        >
+          <span className="flex h-4 w-4 items-center justify-center rounded-full border-2 transition-colors duration-150" style={{ borderColor: account.selected ? "var(--chat-accent)" : "var(--chat-text-muted)" }} aria-hidden="true">
+            <span className="h-2 w-2 rounded-full transition-opacity duration-150" style={{ background: "var(--chat-accent)", opacity: account.selected ? 1 : 0 }} />
+          </span>
+        </button>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className={`min-w-0 truncate text-[13px] ${account.selected ? "font-semibold" : ""}`}>{name}</span>
+          <span className="min-w-0 break-words text-[11px]" style={status.style} role={status.state === "waiting" ? "status" : undefined} data-role="account-state" data-state={status.state}>{status.text}</span>
+        </div>
+        {canLogin && account.waiting && (
+          <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={login.busy} aria-label={t("login.cancelOf", { name })} title={t("login.cancel")} onClick={() => void login.act(tool.id, "cancel", extra)} data-role="account-login-cancel">
+            <X size={14} aria-hidden="true" />
+          </button>
+        )}
+        {canLogin && !account.waiting && account.state === "out" && (
+          <button type="button" className={BUTTON} style={ACCENT_BUTTON} disabled={login.busy} aria-label={t("login.buttonOf", { name })} onClick={() => void login.act(tool.id, "start", extra)} data-role="account-login">
+            {t("login.button")}
+          </button>
+        )}
+        {canLogin && !account.waiting && account.state === "in" && (
+          <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={login.busy} aria-expanded={confirming === "logout"} aria-label={t("account.logoutOf", { name })} title={t("account.logout")} onClick={() => setConfirming((current) => (current === "logout" ? null : "logout"))} data-role="account-logout">
+            <LogOut size={14} aria-hidden="true" />
+          </button>
+        )}
+        {canLogin && account.id && (
+          <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={login.busy} aria-expanded={confirming === "remove"} aria-label={t("account.removeOf", { name })} title={t("account.remove")} onClick={() => setConfirming((current) => (current === "remove" ? null : "remove"))} data-role="account-remove">
+            <Trash2 size={14} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      {confirming && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 pb-1 pl-11 sm:pl-9" role="alertdialog" aria-label={confirming === "remove" ? t("account.removeOf", { name }) : t("account.logoutOf", { name })} data-role="account-confirm">
+          <p className="min-w-0 flex-1 basis-40 break-words text-[12px]" style={WARN}>{confirmText}</p>
+          {/* 두 버튼은 함께 움직인다 — 좁은 화면에서 취소만 따로 한 줄을 차지하지 않게. */}
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              className={BUTTON}
+              style={WARN_BUTTON}
+              disabled={login.busy}
+              onClick={() => { const action = confirming === "remove" ? "removeAccount" : "logout"; setConfirming(null); void login.act(tool.id, action, { ...extra, confirm: true }); }}
+              data-role="account-confirm-yes"
+            >
+              {confirming === "remove" ? t("account.remove") : t("account.logout")}
+            </button>
+            <button type="button" className={ICON_BUTTON} style={SECONDARY} aria-label={t("common.cancel")} title={t("common.cancel")} onClick={() => setConfirming(null)} data-role="account-confirm-no">
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+      {(account.waiting?.url || account.error || (account.state === "in" && !account.waiting && (account.quota || account.quotaPending))) && (
+        <div className="flex min-w-0 flex-col gap-1 pb-1 pl-11 sm:pl-9">
+          {account.state === "in" && !account.waiting && <QuotaGauges name={account.name ? `${tool.label} ${account.name}` : tool.label} quota={account.quota} pending={account.quotaPending ?? false} />}
+          {account.waiting?.url && (
+            <a href={account.waiting.url} target="_blank" rel="noreferrer noopener" className={LOGIN_LINK} style={{ color: "var(--chat-accent)" }} aria-label={`${t("login.openUrl")}: ${account.waiting.url}`} data-role="account-login-url">
+              {account.waiting.url}
+            </a>
+          )}
+          {account.error && <p role="alert" className="min-w-0 break-words text-[11px]" style={WARN} data-role="account-error">{account.error}</p>}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/**
+ * 펼침 안의 "계정": 첫 줄은 이 컴퓨터의 로그인(터미널에서 쓰는 그 로그인), 그 아래 추가한 계정들, 끝에 계정 추가.
+ * 계정을 추가할 수 없는 도구(Agy)에는 추가가 없다. 로그인·로그아웃·추가·빼기는 이 컴퓨터에서 연 화면에서만 나온다.
+ */
+function AccountSection({ tool, info, canLogin, login }: { tool: ChatToolSettingsView; info: ChatToolLoginView; canLogin: boolean; login: LoginControl }) {
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (adding) inputRef.current?.focus();
+  }, [adding]);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!name.trim()) return;
+    if (await login.act(tool.id, "addAccount", { name })) {
+      setName("");
+      setAdding(false);
+    }
+  };
+  return (
+    <div className="flex min-w-0 flex-col" data-role="accounts">
+      <span className={LABEL}>{t("account.section")}</span>
+      <ul role="radiogroup" aria-label={t("account.sectionOf", { name: tool.label })} className="flex min-w-0 flex-col">
+        {info.accounts.map((account) => <AccountLine key={account.id || "system"} tool={tool} account={account} canLogin={canLogin} login={login} />)}
+      </ul>
+      {info.canAddAccount && canLogin && (adding ? (
+        <form onSubmit={(event) => void submit(event)} className="flex min-w-0 items-center gap-1 border-t pt-1" style={BORDER} data-role="account-add-form">
+          <input
+            ref={inputRef}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            maxLength={40}
+            placeholder={t("account.namePlaceholder")}
+            aria-label={t("account.nameLabel")}
+            autoComplete="off"
+            className={FIELD}
+            style={BORDER}
+            data-role="account-name"
+          />
+          <button type="submit" className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} disabled={login.busy || !name.trim()} aria-label={t("account.addConfirm")} title={t("account.addConfirm")} data-role="account-add-yes">
+            <Check size={16} aria-hidden="true" />
+          </button>
+          <button type="button" className={ICON_BUTTON} style={SECONDARY} aria-label={t("common.cancel")} title={t("common.cancel")} onClick={() => { setAdding(false); setName(""); }} data-role="account-add-no">
+            <X size={14} aria-hidden="true" />
+          </button>
+        </form>
+      ) : (
+        <button
+          type="button"
+          className={`inline-flex min-h-11 min-w-0 items-center gap-2 self-start rounded-md border-t px-1 text-[12px] font-semibold transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 disabled:opacity-40 sm:min-h-8 ${FOCUS}`}
+          style={{ borderColor: "transparent", color: "var(--chat-accent)" }}
+          disabled={login.busy}
+          aria-label={t("account.addOf", { name: tool.label })}
+          onClick={() => setAdding(true)}
+          data-role="account-add"
+        >
+          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center sm:h-6 sm:w-6"><Plus size={14} aria-hidden="true" /></span>
+          {t("account.add")}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 function ToolRow({ tool, busy, firstPick, login, onSave, onFirstPick }: { tool: ChatToolSettingsView; busy: boolean; firstPick: boolean; login: LoginControl; onSave: SaveSettings; onFirstPick: (next: boolean) => void }) {
@@ -570,12 +740,14 @@ function ToolRow({ tool, busy, firstPick, login, onSave, onFirstPick }: { tool: 
   };
   const pref: TargetPreference = { ...(tool.defaultModel ? { model: tool.defaultModel } : {}), ...(tool.defaultEffort ? { effort: tool.defaultEffort } : {}) };
 
+  // 줄의 로그인·취소는 지금 쓰는 계정의 것이다.
+  const current = { account: info?.accounts.find((item) => item.selected)?.id ?? "" };
   const action = info?.waiting ? (
-    <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={login.busy} aria-label={t("login.cancelOf", { name: tool.label })} title={t("login.cancel")} onClick={() => login.act(tool.id, "cancel")} data-role="login-cancel">
+    <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={login.busy} aria-label={t("login.cancelOf", { name: tool.label })} title={t("login.cancel")} onClick={() => void login.act(tool.id, "cancel", current)} data-role="login-cancel">
       <X size={14} aria-hidden="true" />
     </button>
   ) : info?.state === "out" && canLogin ? (
-    <button type="button" className={BUTTON} style={{ borderColor: "var(--chat-accent)", color: "var(--chat-accent)" }} disabled={login.busy} aria-label={t("login.buttonOf", { name: tool.label })} onClick={() => login.act(tool.id, "start")} data-role="login">
+    <button type="button" className={BUTTON} style={{ borderColor: "var(--chat-accent)", color: "var(--chat-accent)" }} disabled={login.busy} aria-label={t("login.buttonOf", { name: tool.label })} onClick={() => void login.act(tool.id, "start", current)} data-role="login">
       {t("login.button")}
     </button>
   ) : null;
@@ -608,6 +780,7 @@ function ToolRow({ tool, busy, firstPick, login, onSave, onFirstPick }: { tool: 
       onPick={(next) => void saveTool({ defaultModel: next.model ?? null, defaultEffort: next.effort ?? null })}
       onSwitch={(next) => void saveTool({ enabled: next })}
     >
+      {info && <AccountSection tool={tool} info={info} canLogin={canLogin} login={login} />}
       <FirstPick name={tool.label} on={firstPick} disabled={busy || !tool.enabled} onChange={onFirstPick} />
       <ModelList owner={tool.label} fieldId={`settings-${tool.id}-add`} models={tool.models} defaultModel={tool.defaultModel} modelsNote={tool.modelsNote} busy={busy} onSave={saveTool} />
     </Row>
@@ -1023,7 +1196,7 @@ export function SettingsPanel({
     const timer = setInterval(() => void loadLogin(), LOGIN_POLL_MS);
     return () => clearInterval(timer);
   }, [quotaPending, loadLogin]);
-  const waiting = login?.tools.some((item) => item.waiting) ?? false;
+  const waiting = login?.tools.some((item) => item.accounts.some((account) => account.waiting)) ?? false;
   const wasWaiting = useRef(false);
   useEffect(() => {
     if (waiting) {
@@ -1037,13 +1210,24 @@ export function SettingsPanel({
     return () => clearTimeout(timer);
   }, [waiting, load, loadLogin, onChanged]);
 
-  const actLogin = useCallback((tool: ChatToolId, action: "start" | "cancel") => {
+  const actLogin = useCallback<LoginControl["act"]>(async (tool, action, extra) => {
     setLoginBusy(true);
-    request<{ login: ChatLoginView }>(LOGIN_API, { ...JSON_POST, body: JSON.stringify({ tool, action }) })
-      .then((data) => { setLogin(data.login); setError(null); })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : t("login.error.read")))
-      .finally(() => setLoginBusy(false));
-  }, []);
+    try {
+      const data = await request<{ login: ChatLoginView }>(LOGIN_API, { ...JSON_POST, body: JSON.stringify({ tool, action, ...extra }) });
+      setLogin(data.login);
+      setError(null);
+      // 계정을 고르거나 빼거나 로그아웃하면 모델 목록과 쓸 수 있는지가 달라질 수 있다 — 설정과 고르는 곳을 다시 읽는다.
+      if (action !== "start" && action !== "cancel" && action !== "addAccount") { void load(); onChanged(); }
+      return true;
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("login.error.read"));
+      // 거절된 뒤의 상태(로그아웃하지 못했다는 이유 등)를 다시 읽는다.
+      void loadLogin();
+      return false;
+    } finally {
+      setLoginBusy(false);
+    }
+  }, [load, loadLogin, onChanged]);
 
   const save = useCallback<SaveSettings>(async (patch) => {
     setBusy(true);

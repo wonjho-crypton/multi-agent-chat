@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
-/** 구독 도구의 로그인 상태. 상태만 돌려준다 — 계정 정보는 싣지 않는다. */
+/** 구독 도구의 계정별 로그인 상태와 남은 한도. 쓰는 사람이 적은 계정 이름과 상태만 돌려준다 — 계정 정보(이메일 등)는 싣지 않는다. */
 export async function GET(request: NextRequest) {
   const guard = requestGuard(request);
   if (guard) return NextResponse.json({ error: guard }, { status: 403, headers: NO_STORE });
@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({ login: await loginView({ local: isLocalRequest(request), fresh }) }, { headers: NO_STORE });
 }
 
-/** 로그인 시작·취소. 시작은 이 컴퓨터에서 연 화면에서만 받는다. */
+/** 로그인 시작·취소, 로그아웃, 계정 추가·고르기·빼기. 고르기와 취소 말고는 이 컴퓨터에서 연 화면에서만 받는다. */
 export async function POST(request: NextRequest) {
   const guard = requestGuard(request);
   if (guard) return NextResponse.json({ error: guard }, { status: 403, headers: NO_STORE });

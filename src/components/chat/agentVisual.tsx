@@ -249,7 +249,8 @@ export function describeRunModel(target: ChatTargetInfo | undefined, run: ChatRu
   // 서비스: 고른 이름과 서버가 답했다고 알려 준 이름이 다르면 둘 다 보인다(조용히 바뀌지 않게).
   if (isServiceId(run.target) && run.model && run.servedModel && run.servedModel !== run.model) return [t("model.servedRequested", { served: run.servedModel, requested: run.model }), context].filter(Boolean).join(" · ");
   const model = modelLabel(target, run.model) ?? run.servedModel ?? t("model.default");
-  return [model, run.effort, context].filter(Boolean).join(" · ");
+  // 추가한 구독 계정으로 보낸 답이면 그 계정의 이름도 적는다.
+  return [model, run.effort, context, run.accountName ? t("account.runLabel", { name: run.accountName }) : null].filter(Boolean).join(" · ");
 }
 
 /** 답 머리의 모델 글에 붙이는 풀이(title): 실제 모델 이름과 context length 의 출처. */

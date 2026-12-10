@@ -293,9 +293,14 @@ export interface ChatQuota {
   windows: ChatQuotaWindow[];
 }
 
-/** 도구 하나의 로그인 상태. 계정 정보(이메일 등)는 싣지 않는다. */
-export interface ChatToolLoginView {
-  id: ChatToolId;
+/** 계정 하나의 로그인 상태. 계정 정보(이메일 등)는 싣지 않는다. */
+export interface ChatAccountLoginView {
+  /** 추가한 계정의 id. 이 컴퓨터의 로그인(터미널에서 쓰는 그 로그인)은 "". */
+  id: string;
+  /** 추가한 계정의 이름(쓰는 사람이 적은 이름). 이 컴퓨터의 로그인에는 없다. */
+  name?: string;
+  /** 지금 쓰는 계정인지. 도구마다 하나다. */
+  selected: boolean;
   state: ChatLoginState;
   /** 남은 구독 한도(로그인돼 있고 근거가 있을 때만). */
   quota?: ChatQuota;
@@ -303,8 +308,19 @@ export interface ChatToolLoginView {
   quotaPending?: boolean;
   /** 로그인 명령이 돌고 있을 때: 시작한 때(ms)와, 명령이 알려 준 주소(브라우저가 열리지 않았을 때 직접 여는 곳). */
   waiting?: { since: number; url?: string };
-  /** 마지막 로그인이 실패한 이유(도구가 준 글). */
+  /** 마지막 로그인·로그아웃이 실패한 이유(도구가 준 글). */
   error?: string;
+}
+
+/** 도구 하나의 로그인 상태. state·quota·waiting·error 는 지금 쓰는 계정의 것이다. */
+export interface ChatToolLoginView extends Omit<ChatAccountLoginView, "id" | "name" | "selected"> {
+  id: ChatToolId;
+  /** 지금 쓰는 계정이 추가한 계정이면 그 이름. */
+  accountName?: string;
+  /** 첫 줄은 이 컴퓨터의 로그인, 그 아래는 추가한 계정들. */
+  accounts: ChatAccountLoginView[];
+  /** 이 도구에 계정을 추가할 수 있는지(설정 폴더를 따로 받는 도구만). */
+  canAddAccount: boolean;
 }
 
 /** GET/POST /api/chat/login 응답. */
@@ -729,6 +745,8 @@ export interface ChatRun {
   usage?: ChatRunUsage;
   /** 회의 발언이면 자리·바퀴 정보. */
   meta?: ChatRunMeta;
+  /** 추가한 구독 계정으로 보낸 실행이면 그 계정의 이름(쓰는 사람이 적은 이름). 이 컴퓨터의 로그인이면 없다. */
+  accountName?: string;
   startedAt: string;
   finishedAt?: string;
 }

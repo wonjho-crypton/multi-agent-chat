@@ -118,6 +118,13 @@ CREATE TABLE IF NOT EXISTS chat_model_context (
   served TEXT,
   PRIMARY KEY (target, model)
 );
+CREATE TABLE IF NOT EXISTS chat_account_sessions (
+  conversation_id TEXT NOT NULL,
+  target TEXT NOT NULL,
+  account TEXT NOT NULL,
+  session_id TEXT,
+  PRIMARY KEY (conversation_id, target, account)
+);
 CREATE TABLE IF NOT EXISTS chat_tool_quota (
   target TEXT NOT NULL,
   account TEXT NOT NULL DEFAULT '',
@@ -229,6 +236,8 @@ export interface RunRuntimeState {
   local?: { prompt: string };
   /** local: 붙인 자료 가운데 그대로 전하지 못한 것. 화면에는 ChatRun.delivery 로 나간다. */
   delivery?: ChatRunDelivery;
+  /** 추가한 구독 계정으로 보낸 실행: 시작할 때의 계정. 이 컴퓨터의 로그인으로 보냈으면 없다. 이름은 그때 적혀 있던 이름이다. */
+  account?: { id: string; name: string };
   /** 도구가 마지막으로 알린 일(생각·단계 작업·대화 정리). 앱 상태 표시가 읽는다. */
   phase?: ChatRunPhase;
 }
@@ -277,6 +286,7 @@ export function rowToRun(row: Row): RunRow {
   if (usage) run.usage = usage;
   if (row.finished_at) run.finishedAt = String(row.finished_at);
   if (run.runtime.delivery) run.delivery = run.runtime.delivery;
+  if (run.runtime.account?.name) run.accountName = run.runtime.account.name;
   return run;
 }
 
@@ -304,6 +314,7 @@ export function publicRun(run: RunRow | ChatRun): ChatRun {
   if (run.finishedAt) out.finishedAt = run.finishedAt;
   if (run.meta) out.meta = run.meta;
   if (run.delivery) out.delivery = run.delivery;
+  if (run.accountName) out.accountName = run.accountName;
   return out;
 }
 
@@ -491,19 +502,41 @@ export function patchRun(db: DatabaseSync, runId: string, patch: RunPatch) {
   db.prepare(`UPDATE chat_runs SET ${sets.join(", ")} WHERE id = ?`).run(...values, runId);
 }
 
-export function getTargetSession(db: DatabaseSync, conversationId: string, target: ChatTargetId): { sessionId: string | null; cwd: string | null } | null {
+/**
+ * 이 대화에서 그 도구와 이어 온 세션과 작업 폴더. 도구의 세션은 그 도구의 설정 폴더에 묶이므로 계정마다 따로 둔다 —
+ * account 는 추가한 계정의 id, 이 컴퓨터의 로그인은 "". 작업 폴더는 계정과 상관없이 하나다.
+ */
+export function getTargetSession(db: DatabaseSync, conversationId: string, target: ChatTargetId, account = ""): { sessionId: string | null; cwd: string | null } | null {
   const row = db.prepare(`SELECT * FROM chat_target_sessions WHERE conversation_id = ? AND target = ?`).get(conversationId, target) as Row | undefined;
-  return row ? { sessionId: (row.session_id as string | null) ?? null, cwd: (row.cwd as string | null) ?? null } : null;
+  if (!account) return row ? { sessionId: (row.session_id as string | null) ?? null, cwd: (row.cwd as string | null) ?? null } : null;
+  const own = db.prepare(`SELECT session_id FROM chat_account_sessions WHERE conversation_id = ? AND target = ? AND account = ?`).get(conversationId, target, account) as Row | undefined;
+  if (!row && !own) return null;
+  return { sessionId: (own?.session_id as string | null | undefined) ?? null, cwd: (row?.cwd as string | null | undefined) ?? null };
 }
 
-export function saveTargetSession(db: DatabaseSync, conversationId: string, target: ChatTargetId, patch: { sessionId?: string | null; cwd?: string | null }) {
-  const current = getTargetSession(db, conversationId, target);
-  const sessionId = patch.sessionId !== undefined ? patch.sessionId : current?.sessionId ?? null;
-  const cwd = patch.cwd !== undefined ? patch.cwd : current?.cwd ?? null;
-  db.prepare(
-    `INSERT INTO chat_target_sessions (conversation_id, target, session_id, cwd) VALUES (?, ?, ?, ?)
-     ON CONFLICT(conversation_id, target) DO UPDATE SET session_id = excluded.session_id, cwd = excluded.cwd`
-  ).run(conversationId, target, sessionId, cwd);
+export function saveTargetSession(db: DatabaseSync, conversationId: string, target: ChatTargetId, patch: { sessionId?: string | null; cwd?: string | null }, account = "") {
+  const row = db.prepare(`SELECT * FROM chat_target_sessions WHERE conversation_id = ? AND target = ?`).get(conversationId, target) as Row | undefined;
+  const baseSession = !account && patch.sessionId !== undefined ? patch.sessionId : (row?.session_id as string | null | undefined) ?? null;
+  const cwd = patch.cwd !== undefined ? patch.cwd : (row?.cwd as string | null | undefined) ?? null;
+  if (!account || patch.cwd !== undefined) {
+    db.prepare(
+      `INSERT INTO chat_target_sessions (conversation_id, target, session_id, cwd) VALUES (?, ?, ?, ?)
+       ON CONFLICT(conversation_id, target) DO UPDATE SET session_id = excluded.session_id, cwd = excluded.cwd`
+    ).run(conversationId, target, baseSession, cwd);
+  }
+  if (account && patch.sessionId !== undefined) {
+    db.prepare(
+      `INSERT INTO chat_account_sessions (conversation_id, target, account, session_id) VALUES (?, ?, ?, ?)
+       ON CONFLICT(conversation_id, target, account) DO UPDATE SET session_id = excluded.session_id`
+    ).run(conversationId, target, account, patch.sessionId);
+  }
+}
+
+/** 뺀 계정에 남은 것(세션, 마지막 한도)을 지운다. */
+export function deleteAccountData(db: DatabaseSync, target: string, account: string) {
+  if (!account) return;
+  db.prepare(`DELETE FROM chat_account_sessions WHERE target = ? AND account = ?`).run(target, account);
+  db.prepare(`DELETE FROM chat_tool_quota WHERE target = ? AND account = ?`).run(target, account);
 }
 
 /** 도구가 실행에서 알려 준 context length 한 칸. at 은 그 실행이 끝난 시각. */

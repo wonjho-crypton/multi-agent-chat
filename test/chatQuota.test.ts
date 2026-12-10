@@ -122,6 +122,17 @@ describe("남은 한도 — 글과 머리줄 합계", () => {
     assert.deepEqual(texts(), ["1m", "12m", "3h 12m", "5h", "2d 5h", "7d", "Weekly", "Gemini 5-hour", "resets in 3h 12m", null, null, null]);
   });
 
+  it("머리줄: 도구의 계정이 바뀌면 앞 계정의 값과 잇지 않는다", () => {
+    const at = (n: number) => new Date(Date.parse("2026-12-11T00:00:00Z") + n * 60_000).toISOString();
+    const run = (id: string, n: number, usedPct: number, accountName?: string): ChatRun => ({ id, conversationId: "c", turnId: "t", target: "claude", kind: "answer", status: "done", text: "", steps: [], carry: { mode: "none", turns: 0, chars: 0 }, startedAt: at(n), usage: { limits: [{ window: "7d", usedPct }] }, ...(accountName ? { accountName } : {}) });
+    const pair = (runs: ChatRun[]) => meetingCost(runs).targets[0].limits.map((limit) => `${limit.fromPct}→${limit.toPct}`);
+    assert.deepEqual(pair([run("a", 1, 40), run("b", 2, 42)]), ["40→42"]);
+    // 이 컴퓨터의 로그인(40 → 42) 뒤에 "개인" 계정(5 → 7)으로 바꿨다: 42 → 5 로 잇지 않고 그 계정의 값만 보인다.
+    assert.deepEqual(pair([run("a", 1, 40), run("b", 2, 42), run("c", 3, 5, "개인"), run("d", 4, 7, "개인")]), ["5→7"]);
+    // 다시 돌아오면 그때부터 새로 읽는다.
+    assert.deepEqual(pair([run("a", 1, 40), run("c", 3, 5, "개인"), run("e", 5, 44)]), ["44→44"]);
+  });
+
   it("머리줄: 묶음별로 따로 모으고, 초기화 시각이 지난 창은 남은 양을 따질 때 보지 않는다", () => {
     const at = (n: number) => new Date(Date.parse("2026-12-11T00:00:00Z") + n * 60_000).toISOString();
     const run = (id: string, startedAt: string, limits: NonNullable<ChatRun["usage"]>["limits"]): ChatRun => ({ id, conversationId: "c", turnId: "t", target: "agy", kind: "answer", status: "done", text: "", steps: [], carry: { mode: "none", turns: 0, chars: 0 }, startedAt, usage: { limits } });
@@ -254,7 +265,7 @@ describe("남은 한도 — 저장과 설정 화면의 값(가짜 도구)", () =
     // 로그아웃 상태: 저장해 둔 값이 있어도 보이지 않고, 도구에 묻지 않는다.
     fs.writeFileSync(path.join(bin, "state-agy"), "out");
     const out = (await login.loginView({ local: true, fresh: true })).tools.find((tool) => tool.id === "agy")!;
-    assert.deepEqual(out, { id: "agy", state: "out" });
+    assert.deepEqual(out, { id: "agy", state: "out", accounts: [{ id: "", selected: true, state: "out" }], canAddAccount: false });
     assert.equal(calls(), 1);
   });
 
@@ -263,7 +274,7 @@ describe("남은 한도 — 저장과 설정 화면의 값(가짜 도구)", () =
     fs.writeFileSync(path.join(bin, "usage-delay"), "1");
     const agy = async (fresh = false) => (await login.loginView({ local: true, fresh })).tools.find((tool) => tool.id === "agy")!;
     const started = Date.now();
-    assert.deepEqual(await agy(true), { id: "agy", state: "in", quotaPending: true });
+    assert.deepEqual(await agy(true), { id: "agy", state: "in", quotaPending: true, accounts: [{ id: "", selected: true, state: "in", quotaPending: true }], canAddAccount: false });
     assert.ok(Date.now() - started < 900, "한도 읽기를 끝까지 기다리지 않는다");
     for (let i = 0; i < 100 && (await agy()).quotaPending; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
     assert.deepEqual((await agy()).quota?.windows[0], { group: "Gemini", window: "5h", remainingPct: 50, resetsAt: far });
@@ -274,6 +285,6 @@ describe("남은 한도 — 저장과 설정 화면의 값(가짜 도구)", () =
     db.tx((d) => db.deleteToolQuota(d, "agy", ""));
     fs.rmSync(path.join(bin, "usage.json"));
     fs.writeFileSync(path.join(bin, "usage-delay"), "0");
-    assert.deepEqual(await agy(true), { id: "agy", state: "in" });
+    assert.deepEqual(await agy(true), { id: "agy", state: "in", accounts: [{ id: "", selected: true, state: "in" }], canAddAccount: false });
   });
 });

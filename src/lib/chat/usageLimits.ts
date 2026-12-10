@@ -72,7 +72,9 @@ export function mergeLimits(prev: ChatUsageLimit[] | undefined, next: ChatUsageL
   return out;
 }
 
-export function codexSessionsDir(): string {
+/** Codex 세션 기록 폴더. configDir: 추가한 계정의 설정 폴더(CODEX_HOME) — 그 계정으로 돈 실행의 기록은 그 안에 있다. */
+export function codexSessionsDir(configDir?: string): string {
+  if (configDir) return path.join(configDir, "sessions");
   return process.env.MMC_CODEX_SESSIONS_DIR || path.join(os.homedir(), ".codex/sessions");
 }
 

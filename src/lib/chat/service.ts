@@ -51,6 +51,7 @@ import {
 } from "./meetingPlan.ts";
 import { reportedContexts, withModelContext } from "./modelContext.ts";
 import { agyModels, claudeModels, codexModels, runAgyModelsCommand, type ModelList } from "./models.ts";
+import { accountDir, accountName, selectedAccount } from "./accounts.ts";
 import {
   catchUp,
   cliBinPath,
@@ -181,8 +182,11 @@ export async function detectTarget(id: ChatToolId, opts: { quick?: boolean } = {
   const bin = cliBinPath(id);
   if (!bin) return { id, label, available: false, reason: notInstalled() };
   let list: ModelList;
-  if (id === "claude") list = claudeModels();
-  else if (id === "codex") list = codexModels();
+  // 모델 목록과 기본 모델은 쓰는 계정의 설정 폴더에서 읽는다.
+  const account = selectedAccount(id);
+  const configDir = account ? accountDir(id, account) : undefined;
+  if (id === "claude") list = claudeModels(configDir);
+  else if (id === "codex") list = codexModels(configDir);
   else {
     const pending = agyModels(() => runAgyModelsCommand(bin, spawnCwdFor("agy", defaultChatCwd()), cliEnv()));
     if (opts.quick) {
@@ -617,7 +621,11 @@ async function launch(runId: string): Promise<void> {
       id: r.id, turnId: r.turnId, target: r.target, kind: r.kind, status: r.status, text: r.text, startedAt: r.startedAt, carriedTurnIds: r.carriedTurnIds, carriedRunIds: r.carriedRunIds,
       delivered: isServiceId(r.target) ? r.runtime.local !== undefined : r.pid !== null,
       label: r.targetLabel ?? labels.get(r.target) ?? currentTargetLabel(r.target),
+      ...(r.runtime.account ? { account: r.runtime.account.id } : {}),
     }));
+    // 구독 도구: 이 실행을 보낼 계정은 여기서 정해 끝까지 쓴다(도는 중에 설정을 바꿔도 이 실행은 그대로다).
+    const account = isLocal ? "" : selectedAccount(ctx.run.target as CliTarget);
+    const accountRecord = account ? { id: account, name: accountName(ctx.run.target as CliTarget, account) ?? account } : null;
     // 꺼 둔 서비스도 이미 접수한 실행(열려 있던 회의의 자리)은 보낸다 — 도구를 껐을 때와 같다. 지운 서비스는 보낼 곳이 없다.
     const service = isLocal ? findService(ctx.run.target) : null;
     const serviceLabel = ctx.run.targetLabel ?? service?.name ?? targetLabel(ctx.run.target);
@@ -675,6 +683,7 @@ async function launch(runId: string): Promise<void> {
         currentTurnId: ctx.turn.id,
         synthesis: ctx.run.kind === "synthesis",
         excludeRunId: runId,
+        account,
         userText,
         summarizer: getSummarizer(),
       });
@@ -710,7 +719,8 @@ async function launch(runId: string): Promise<void> {
     tx((db) => {
       const cur = getRun(db, runId);
       if (!cur || cur.status !== "running") return;
-      const session = getTargetSession(db, cur.conversationId, cur.target);
+      // 세션은 계정마다 따로 둔다 — 다른 계정의 세션을 이어가려 하면 도구가 그 세션을 찾지 못한다.
+      const session = getTargetSession(db, cur.conversationId, cur.target, account);
       const cwd = session?.cwd || defaultChatCwd();
       if (!session?.cwd) saveTargetSession(db, cur.conversationId, cur.target, { cwd });
       const resume = cur.meta ? null : session?.sessionId ?? null;
@@ -727,8 +737,9 @@ async function launch(runId: string): Promise<void> {
           ...(images.length ? { images } : {}),
           ...(hasAttachments && cur.target !== "codex" ? { addDirs: [uploadDir()] } : {}),
         },
+        account,
       });
-      patchRun(db, runId, { ...carryPatch, pid, cwd, sessionId: resume, outOffset: 0, statusText: t("status.waiting") });
+      patchRun(db, runId, { ...carryPatch, pid, cwd, sessionId: resume, outOffset: 0, statusText: t("status.waiting"), ...(accountRecord ? { runtime: { ...cur.runtime, account: accountRecord } } : {}) });
       appendEvent(db, cur.conversationId, runId, { type: "run.started", run: publicRun(getRun(db, runId)!) });
     });
   } catch (error) {

@@ -38,11 +38,12 @@ function homeDir() {
   return process.env.MMC_TOOL_HOME || os.homedir();
 }
 
-export function claudeModels(): ModelList {
+/** configDir: 추가한 계정의 설정 폴더. 없으면 이 컴퓨터의 로그인이 쓰는 폴더(~/.claude)에서 읽는다. */
+export function claudeModels(configDir?: string): ModelList {
   const models = CLAUDE_ALIASES.map((m) => ({ ...m, efforts: [...CLAUDE_EFFORTS] }));
   let defaultModel: string | undefined;
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(homeDir(), ".claude", "settings.json"), "utf8")) as { model?: unknown };
+    const raw = JSON.parse(fs.readFileSync(path.join(configDir ?? path.join(homeDir(), ".claude"), "settings.json"), "utf8")) as { model?: unknown };
     if (typeof raw.model === "string" && models.some((m) => m.id === raw.model)) defaultModel = raw.model;
   } catch {
     /* 설정이 없으면 기본 모델을 모른다 */
@@ -64,8 +65,9 @@ function positiveNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-export function codexModels(): ModelList {
-  const dir = path.join(homeDir(), ".codex");
+/** configDir: 추가한 계정의 설정 폴더. 없으면 이 컴퓨터의 로그인이 쓰는 폴더(~/.codex)에서 읽는다. */
+export function codexModels(configDir?: string): ModelList {
+  const dir = configDir ?? path.join(homeDir(), ".codex");
   let cache: { models?: unknown };
   try {
     cache = JSON.parse(fs.readFileSync(path.join(dir, "models_cache.json"), "utf8")) as { models?: unknown };
