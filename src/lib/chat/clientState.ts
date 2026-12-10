@@ -161,6 +161,18 @@ export function applyRunAccepted(state: ChatClientState, run: ChatRun): ChatClie
   return { ...state, runs: { ...state.runs, [run.id]: preferRun(state.runs[run.id], run, true) } };
 }
 
+/**
+ * 이 대화의 실행들이 알려 준 context length 를 한 글로 줄인 것(대상·모델·값). 이 글이 바뀌면 새 값이 온 것이다 —
+ * 화면은 그때 대상 목록을 다시 읽어 고르는 곳의 값을 맞춘다. 알려 준 값이 없으면 빈 글.
+ */
+export function reportedContextKey(state: ChatClientState): string {
+  const seen = new Set<string>();
+  for (const run of Object.values(state.runs)) {
+    if (run.usage?.contextWindow) seen.add(`${run.target}|${run.model ?? ""}|${run.servedModel ?? ""}|${run.usage.contextWindow}`);
+  }
+  return [...seen].sort().join("\n");
+}
+
 export function hasRunningRun(state: ChatClientState): boolean {
   return Object.values(state.runs).some((run) => run.status === "running");
 }

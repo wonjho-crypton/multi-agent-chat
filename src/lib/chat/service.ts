@@ -49,6 +49,7 @@ import {
   type StoredMeeting,
   type TranscriptEntry,
 } from "./meetingPlan.ts";
+import { reportedContexts, withModelContext } from "./modelContext.ts";
 import { agyModels, claudeModels, codexModels, runAgyModelsCommand, type ModelList } from "./models.ts";
 import {
   catchUp,
@@ -203,9 +204,9 @@ export async function detectTarget(id: ChatToolId, opts: { quick?: boolean } = {
 
 /** 서비스 정보에 그 서비스의 설정(숨김·직접 넣은 모델·기본 모델)을 얹는다. 직접 넣은 모델만 있어도 보낼 수 있다. */
 export async function serviceTargetInfo(service: ResolvedService, opts: { quick?: boolean } = {}): Promise<ChatTargetInfo> {
-  const info = applyToolSettings(await detectService(service, opts), service);
-  if (info.available && !info.defaultModel && info.models?.[0]) return { ...info, defaultModel: info.models[0].id };
-  return info;
+  const settled = applyToolSettings(await detectService(service, opts), service);
+  const info = settled.available && !settled.defaultModel && settled.models?.[0] ? { ...settled, defaultModel: settled.models[0].id } : settled;
+  return withModelContext(info, service.modelContext, reportedContexts(service.id));
 }
 
 /** 대상의 화면 이름. 서비스는 지금 설정의 이름, 지워졌으면 기본 글. */
@@ -225,7 +226,7 @@ export async function targetInfo(id: ChatTargetId, opts: { quick?: boolean } = {
   if (isToolId(id)) {
     const tool = readSettings().tools[id];
     if (!tool.enabled) return { id, label: CHAT_TOOL_LABEL[id], available: false, reason: TOOL_DISABLED };
-    return applyToolSettings(await detectTarget(id, opts), tool);
+    return withModelContext(applyToolSettings(await detectTarget(id, opts), tool), tool.modelContext, reportedContexts(id));
   }
   const service = findService(id);
   if (!service) return { id, label: targetLabel(id), available: false, reason: missingServiceReason(id) };

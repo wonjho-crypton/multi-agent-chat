@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ChevronDown, Eye, EyeOff, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Eye, EyeOff, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import {
   MODEL_SEARCH_OVER,
   SERVICE_LIMITS,
@@ -18,6 +18,7 @@ import {
   type ChatToolSettingsPatch,
   type ChatToolSettingsView,
 } from "@/lib/chat/types";
+import { contextSourceText, contextText, effortRangeText, parseContextInput } from "@/lib/chat/modelMeta";
 import { ICON_BUTTON, TargetLogo } from "./agentVisual";
 
 const API = "/api/chat/settings";
@@ -88,7 +89,73 @@ function Switch({ on, label, disabled, onChange }: { on: boolean; label: string;
   );
 }
 
-type ModelPatch = { addedModels?: string[]; hiddenModels?: string[]; modelMode?: "all" | "picked"; shownModels?: string[] };
+type ModelPatch = { addedModels?: string[]; hiddenModels?: string[]; modelMode?: "all" | "picked"; shownModels?: string[]; modelContext?: Record<string, number | null> };
+
+/** 모델 이름 아래 한 줄: context length(직접 넣은 값은 "직접 입력")와 받는 생각 수준의 범위. 둘 다 없으면 그리지 않는다. */
+function ModelMetaLine({ model }: { model: ChatSettingsModel }) {
+  const context = contextText(model.context, { markManual: true });
+  const efforts = effortRangeText(model.efforts);
+  if (!context && !efforts) return null;
+  return (
+    <span className="block text-[11px] leading-4" style={SECONDARY} data-role="model-meta">
+      {context && <span title={model.context ? contextSourceText(model.context) : undefined} data-context-source={model.context?.source}>{context}</span>}
+      {context && efforts && " · "}
+      {efforts && <span title="받는 생각 수준">{efforts}</span>}
+    </span>
+  );
+}
+
+/** context length 를 직접 넣는 칸(모델 한 줄 안에서 이름 자리를 대신한다). 비우고 저장하면 직접 넣은 값을 지운다. */
+function ContextEditor({ model, busy, onSave, onClose }: { model: ChatSettingsModel; busy: boolean; onSave: (value: number | null) => Promise<unknown>; onClose: () => void }) {
+  const [text, setText] = useState(model.context?.source === "manual" ? String(model.context.tokens) : "");
+  const [bad, setBad] = useState(false);
+  const name = `${model.label} context length`;
+  const errorId = `ctx-error-${domId(model.id)}`;
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = text.trim();
+    const value = trimmed ? parseContextInput(trimmed) : null;
+    if (trimmed && value === null) {
+      setBad(true);
+      return;
+    }
+    if (await onSave(value)) onClose();
+  };
+  return (
+    <form className="flex min-w-0 flex-1 items-center gap-1 py-1" onSubmit={(event) => void submit(event)} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        {/* 칸 위의 한 줄: 평소에는 칸의 이름, 잘못 적었으면 그 자리에 이유(칸 아래에 줄을 더하지 않는다 — 버튼이 칸과 나란히 남는다). */}
+        {bad ? (
+          <span id={errorId} className="text-[11px]" style={{ color: "var(--chat-warn)" }}>토큰 수를 숫자로 적어 주십시오 (200000, 200K, 1M).</span>
+        ) : (
+          <span className="truncate text-[11px]" style={SECONDARY} aria-hidden="true">{name}</span>
+        )}
+        <input
+          autoFocus
+          className={FIELD}
+          style={bad ? { borderColor: "var(--chat-warn)" } : BORDER}
+          value={text}
+          onChange={(event) => { setText(event.target.value); setBad(false); }}
+          placeholder="토큰 수 (예: 200K, 1M)"
+          inputMode="text"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          maxLength={20}
+          aria-label={name}
+          aria-invalid={bad}
+          aria-describedby={bad ? errorId : undefined}
+        />
+      </div>
+      <button type="submit" className={`${ICON_BUTTON} self-end`} style={SECONDARY} disabled={busy} aria-label={`${model.label} context length 저장`} title="저장">
+        <Check size={14} aria-hidden="true" />
+      </button>
+      <button type="button" className={`${ICON_BUTTON} self-end`} style={SECONDARY} aria-label="취소" title="취소" onClick={onClose}>
+        <X size={14} aria-hidden="true" />
+      </button>
+    </form>
+  );
+}
 
 /**
  * 고르는 곳에 보일 모델 목록: 숨기기·직접 넣은 모델 지우기·모델 ID 추가. 도구와 서비스가 함께 쓴다.
@@ -115,6 +182,7 @@ function ModelList({
 }) {
   const [newModel, setNewModel] = useState("");
   const [query, setQuery] = useState("");
+  const [editingContext, setEditingContext] = useState<string | null>(null);
   const added = models.filter((model) => model.source === "added").map((model) => model.id);
   const hidden = models.filter((model) => model.hidden).map((model) => model.id);
   const listed = models.filter((model) => model.source === "tool");
@@ -177,14 +245,35 @@ function ModelList({
       <ul className="flex max-h-80 min-w-0 flex-col overflow-y-auto">
         {matched.map((model) => {
           const isDefault = model.id === fixedId;
+          if (editingContext === model.id) {
+            return (
+              <li key={model.id} className="flex min-w-0 items-center gap-2 border-b last:border-b-0" style={BORDER} data-model={model.id}>
+                <ContextEditor model={model} busy={busy} onSave={(value) => onSave({ modelContext: { [model.id]: value } })} onClose={() => setEditingContext(null)} />
+              </li>
+            );
+          }
           return (
             <li key={model.id} className="flex min-w-0 items-center gap-2 border-b last:border-b-0" style={BORDER} data-model={model.id}>
-              <span className={`min-w-0 flex-1 break-all py-1 text-[12px] ${model.hidden ? "line-through" : ""}`} style={model.hidden ? MUTED : undefined}>
-                {model.label}
-                {model.label !== model.id && <span className="ml-1 text-[11px]" style={MUTED}>{model.id}</span>}
+              <span className="min-w-0 flex-1 py-1">
+                <span className={`block break-all text-[12px] ${model.hidden ? "line-through" : ""}`} style={model.hidden ? MUTED : undefined}>
+                  {model.label}
+                  {model.label !== model.id && <span className="ml-1 text-[11px]" style={MUTED}>{model.id}</span>}
+                </span>
+                <ModelMetaLine model={model} />
               </span>
               {model.source === "added" && <span className="shrink-0 text-[11px]" style={MUTED}>직접 넣음</span>}
               {isDefault && <span className="shrink-0 text-[11px]" style={SECONDARY}>기본</span>}
+              <button
+                type="button"
+                className={ICON_BUTTON}
+                style={SECONDARY}
+                disabled={busy}
+                aria-label={`${model.label} context length 직접 입력`}
+                title="context length 직접 입력"
+                onClick={() => setEditingContext(model.id)}
+              >
+                <Pencil size={14} aria-hidden="true" />
+              </button>
               {model.source === "added" ? (
                 <button
                   type="button"
@@ -240,6 +329,12 @@ function ModelList({
   );
 }
 
+/** 기본 모델 고르기의 한 줄: 모델 이름 뒤에 context length(알 때만). */
+function optionText(model: ChatSettingsModel): string {
+  const context = contextText(model.context);
+  return context ? `${model.label} · ${context}` : model.label;
+}
+
 function ToolCard({ tool, busy, onSave }: { tool: ChatToolSettingsView; busy: boolean; onSave: SaveSettings }) {
   const saveTool = (patch: ChatToolSettingsPatch) => onSave({ tools: { [tool.id]: patch } });
   const visible = tool.models.filter((model) => !model.hidden);
@@ -247,6 +342,9 @@ function ToolCard({ tool, busy, onSave }: { tool: ChatToolSettingsView; busy: bo
   const efforts = baseModel ? baseModel.efforts ?? [] : [...new Set(visible.flatMap((model) => model.efforts ?? []))];
   const effortOptions = tool.defaultEffort && !efforts.includes(tool.defaultEffort) ? [...efforts, tool.defaultEffort] : efforts;
   const fieldId = (name: string) => `settings-${tool.id}-${name}`;
+  // 도구가 정하는 기본 모델: 이름을 알면 이름, context length 를 알면 그 값.
+  const toolDefaultLabel = tool.models.find((model) => model.id === tool.toolDefaultModel)?.label ?? tool.toolDefaultModel;
+  const toolDefaultMeta = [toolDefaultLabel, contextText(tool.toolDefaultContext)].filter(Boolean).join(" · ");
 
   return (
     <section className="flex min-w-0 flex-col gap-3 rounded-lg border p-3 sm:p-4" style={{ ...BORDER, background: "var(--chat-surface)" }} aria-label={`${tool.label} 설정`} data-tool={tool.id}>
@@ -271,8 +369,8 @@ function ToolCard({ tool, busy, onSave }: { tool: ChatToolSettingsView; busy: bo
             disabled={busy}
             onChange={(event) => void saveTool({ defaultModel: event.target.value || null })}
           >
-            <option value="">정하지 않음 (도구가 정함)</option>
-            {visible.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+            <option value="">{toolDefaultMeta ? `도구가 정함 · ${toolDefaultMeta}` : "정하지 않음 (도구가 정함)"}</option>
+            {visible.map((model) => <option key={model.id} value={model.id}>{optionText(model)}</option>)}
           </select>
         </label>
         {effortOptions.length > 0 && (
@@ -515,7 +613,7 @@ function ServiceCard({
               onChange={(event) => void saveService({ defaultModel: event.target.value || null })}
             >
               <option value="">정하지 않음 (목록의 첫 모델)</option>
-              {visible.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+              {visible.map((model) => <option key={model.id} value={model.id}>{optionText(model)}</option>)}
             </select>
           </label>
 

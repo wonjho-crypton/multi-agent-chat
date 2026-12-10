@@ -43,6 +43,34 @@ API 키는 `Authorization: Bearer` 머리로만 보냅니다.
 
 목록에 없는 서비스는 "직접 입력"으로 주소를 적어 추가할 수 있습니다.
 
+## context length 를 읽는 곳
+
+모델 이름 옆의 context length(토큰 수)는 근거가 있는 값만 보입니다. 값이 없으면 그 칸을 비웁니다. 짐작한 값이나 모델 이름에서 미뤄 본 값은 쓰지 않습니다.
+한 모델에 값이 여럿이면 설정에서 직접 넣은 값, 그 모델의 마지막 실행이 알려 준 값, 모델 목록에 적힌 값 순서로 씁니다.
+
+서비스는 `GET <주소>/models` 응답의 각 항목에 아래 이름이 숫자로 있을 때만 읽습니다(위의 것이 먼저). 다른 주소를 따로 부르지 않습니다.
+
+| 읽는 이름 | 어디서 봤나 | 확인한 방법 (2026-12-10) |
+|---|---|---|
+| `context_length` | OpenRouter | `GET https://openrouter.ai/api/v1/models` 의 실제 응답(키 없이 열리는 목록). 474개 항목 모두에 숫자로 있었음 |
+| `max_context_length` | LM Studio 의 `/api/v0/models` | 실제 로컬 응답과 문서(https://lmstudio.ai/docs/developer/rest/endpoints)의 예시. 출발점 주소(`/v1`)의 `/v1/models` 실제 응답에는 `id`, `object`, `owned_by` 뿐이어서 출발점 그대로 쓰면 값이 비어 있음 |
+| `context_window` | Groq | API 문서(https://console.groq.com/docs/api-reference)의 모델 목록 예시 응답. 실제 요청으로 확인하지 않음 |
+| `max_model_len` | OpenAI 호환 로컬 서버 한 곳 | 그 서버의 `/v1/models` 실제 응답. vLLM 이 같은 이름을 쓰는지는 문서에서 확인하지 못함 |
+
+확인하지 못한 것: Ollama(확인할 때 서버가 꺼져 있었음), llama.cpp, vLLM, OpenAI, Anthropic, Google Gemini, xAI, DeepSeek, Together AI(읽은 문서에 응답 모양이 없었음), Fireworks AI.
+이 서비스들은 목록에 위 이름이 실제로 있으면 값이 보이고, 없으면 비어 있습니다. 비어 있는 모델은 설정의 모델 줄에서 직접 넣을 수 있고, 그렇게 넣은 값에는 "직접 입력"이 붙습니다.
+
+모델 서비스의 답에는 context length 가 실려 오지 않으므로 서비스는 "실행이 알려 준 값"이 없습니다.
+
+도구는 이렇게 읽습니다.
+
+| 도구 | 읽는 곳 | 확인한 방법 (2026-12-10) |
+|---|---|---|
+| Claude Code | 실행 끝 줄(`result`)의 `modelUsage.<모델 이름>.contextWindow` | 실제 출력. 그 모델로 한 번 실행한 뒤부터 보임 |
+| Codex | 세션 기록의 `task_started` 줄 `payload.model_context_window`, `token_count` 줄 `payload.info.model_context_window` | 실제 세션 기록 |
+| Codex(실행 전) | `~/.codex/models_cache.json` 의 `context_window` × `effective_context_window_percent` ÷ 100. 둘 다 있을 때만 | 실제 파일. 셈한 값이 같은 모델의 세션 기록 값과 같았음(두 모델) |
+| Antigravity | 없음 | 출력과 모델 목록에 값이 없음. 직접 넣지 않으면 비어 있음 |
+
 ## 출발점을 더하거나 고칠 때
 
 1. 그 서비스의 공식 문서에서 OpenAI 호환 주소를 직접 읽습니다. 기억이나 다른 글의 인용으로 적지 않습니다.

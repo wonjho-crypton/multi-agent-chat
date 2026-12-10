@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { AddressInfo } from "node:net";
 import { MODEL_SEARCH_OVER, SERVICE_LIMITS, SERVICE_PRESET_GROUPS, SERVICE_PRESETS, matchesModelQuery, serviceBadgeHue, serviceBadgeLetter, serviceColorSlot, SERVICE_BADGE_HUES, targetLabel, type ChatMeeting, type ChatSnapshot, type ChatTargetInfo, type MeetingState } from "../src/lib/chat/types.ts";
 import { applySettingsPatch, applyToolSettings, emptySettings, hiddenModelTest, parseSettingsFile, picksModels, resolveServices, serviceConfig, SettingsError, type Settings } from "../src/lib/chat/settings.ts";
-import { NO_MODEL_LIST_NOTE, normalizeBaseUrl } from "../src/lib/chat/openaiCompat.ts";
+import { MODEL_CONTEXT_FIELDS, NO_MODEL_LIST_NOTE, normalizeBaseUrl } from "../src/lib/chat/openaiCompat.ts";
 import { estimateServiceCostUsd, withServiceCost } from "../src/lib/chat/pricing.ts";
 import { meetingCost, usageCostLabel } from "../src/lib/chat/clientState.ts";
 import { parsePipelineText } from "../src/lib/chat/pipelineParse.ts";
@@ -307,6 +307,34 @@ describe("설정 — 입력 검증(순수 함수)", () => {
     assert.deepEqual(applyToolSettings(off, tool({ addedModels: ["x"] })), off);
   });
 
+  it("context length 직접 넣기: 모델마다 토큰 수(정수)를 넣고, null 로 지운다. 틀린 값은 거절한다", () => {
+    const one = patch({ tools: { claude: { modelContext: { opus: 1_000_000, "org/m2:q4": 32_768 } } } });
+    assert.deepEqual(one.tools.claude.modelContext, { opus: 1_000_000, "org/m2:q4": 32_768 });
+    assert.equal(one.tools.codex.modelContext, undefined);
+    // 적은 모델만 바꾸고 나머지는 그대로.
+    const two = patch({ tools: { claude: { modelContext: { opus: 200_000 } } } }, one);
+    assert.deepEqual(two.tools.claude.modelContext, { opus: 200_000, "org/m2:q4": 32_768 });
+    const three = patch({ tools: { claude: { modelContext: { opus: null, "never-there": null } } } }, two);
+    assert.deepEqual(three.tools.claude.modelContext, { "org/m2:q4": 32_768 });
+    // 남은 것이 없으면 항목을 두지 않는다.
+    assert.equal("modelContext" in patch({ tools: { claude: { modelContext: { "org/m2:q4": null } } } }, three).tools.claude, false);
+    for (const bad of [0, -1, 1.5, "200000", true, Number.NaN, 100_000_001, [1]]) rejects({ tools: { claude: { modelContext: { opus: bad } } } }, /context length/);
+    for (const bad of ["200000", 5, [], null]) rejects({ tools: { claude: { modelContext: bad } } }, /context length/);
+    rejects({ tools: { claude: { modelContext: { "띄어 쓴 이름": 1000 } } } }, /모델/);
+    rejects({ tools: { claude: { modelContext: Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`m-${i}`, 1000])) } } }, /200개까지/);
+
+    // 서비스도 같다. 파일에 적고 다시 읽어도 남는다.
+    const base = add("A");
+    const id = base.services[0].id;
+    const svc = patch({ services: { [id]: { modelContext: { "fake-small": 8192 } } } }, base);
+    assert.deepEqual(svc.services[0].modelContext, { "fake-small": 8192 });
+    assert.deepEqual(resolveServices(svc, {})[0].modelContext, { "fake-small": 8192 });
+    assert.deepEqual(parseSettingsFile(JSON.parse(JSON.stringify({ version: 2, ...svc }))).services[0].modelContext, { "fake-small": 8192 });
+    assert.equal("modelContext" in patch({ services: { [id]: { modelContext: { "fake-small": null } } } }, svc).services[0], false);
+    rejects({ services: { [id]: { modelContext: { "fake-small": "8K" } } } }, /context length/, base);
+    assert.throws(() => parseSettingsFile({ version: 2, tools: { claude: { modelContext: { opus: "많음" } } } }), /context length/);
+  });
+
   it("출발점: 묶음 셋으로 나뉘고, 주소는 다듬지 않아도 되는 http(s) 주소다. docs/SERVICES.md 의 표와 같은 주소다", () => {
     assert.deepEqual(SERVICE_PRESET_GROUPS.map((g) => g.key), ["local", "cloud", "custom"]);
     assert.equal(new Set(SERVICE_PRESETS.map((p) => p.key)).size, SERVICE_PRESETS.length);
@@ -391,6 +419,21 @@ function startFakeServer(): Promise<http.Server> {
       if (req.url === "/nolist/v1/models") {
         res.writeHead(404, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ detail: "Not Found" }));
+        return;
+      }
+      if (req.url === "/ctx/v1/models") {
+        // context length 를 싣는 이름들(docs/SERVICES.md). 없는 항목, 숫자가 아닌 값, 0 은 값이 없는 것으로 읽는다.
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [
+          { id: "ctx-a", context_length: 131072 },
+          { id: "ctx-b", max_context_length: 32768 },
+          { id: "ctx-c", context_window: 8192 },
+          { id: "ctx-d", max_model_len: 65536 },
+          { id: "ctx-e" },
+          { id: "ctx-f", context_length: "큰 값" },
+          { id: "ctx-g", context_length: 0, n_ctx: 4096 },
+          { id: "ctx-h", context_length: 200000, max_model_len: 1 },
+        ] }));
         return;
       }
       if (req.url === "/v1/models" || req.url === "/b/v1/models") {
@@ -894,6 +937,44 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     await settingsService.updateSettings({ services: { [down]: { addedModels: ["hand:1"] } } });
     const hand = await service.targetInfo(down);
     assert.deepEqual([hand.available, hand.defaultModel, hand.models?.map((m) => m.id)], [true, "hand:1", ["hand:1"]]);
+  });
+
+  it("context length: 서비스 목록에 있는 값만 읽고, 직접 넣은 값이 먼저다. 없으면 비어 있다", async () => {
+    const id = await addService("값 있는 서버", `${base.replace(/\/v1$/, "")}/ctx/v1`);
+    const tag = (m: { id: string; context?: { tokens: number; source: string } }) => `${m.id}:${m.context ? `${m.context.tokens}/${m.context.source}` : "-"}`;
+    const info = await service.targetInfo(id);
+    assert.deepEqual(info.models?.map(tag), ["ctx-a:131072/list", "ctx-b:32768/list", "ctx-c:8192/list", "ctx-d:65536/list", "ctx-e:-", "ctx-f:-", "ctx-g:-", "ctx-h:200000/list"]);
+    assert.deepEqual(info.defaultContext, { tokens: 131072, source: "list" }, "늘 기본 모델을 적어 보내므로 그 모델의 값");
+    // 목록에 값이 없는 서버(/v1)는 비어 있다.
+    // 읽는 이름은 근거와 함께 docs/SERVICES.md 에 적혀 있다.
+    const doc = fs.readFileSync(path.join(import.meta.dirname, "../docs/SERVICES.md"), "utf8");
+    for (const field of MODEL_CONTEXT_FIELDS) assert.ok(doc.includes(`| \`${field}\` |`), `docs/SERVICES.md 에 ${field} 가 있어야 한다`);
+    const plain = await addService("값 없는 서버", base);
+    const none = await service.targetInfo(plain);
+    assert.equal(none.models?.some((m) => m.context), false);
+    assert.equal(none.defaultContext, undefined);
+
+    // 직접 넣은 값: 목록의 값보다 먼저고, 값이 없던 모델에도 붙는다. 설정 화면의 줄에도 같은 값이 온다.
+    await settingsService.updateSettings({ services: { [id]: { modelContext: { "ctx-a": 64_000, "ctx-e": 16_000 } }, [plain]: { modelContext: { "fake-small": 8192 } } } });
+    localTool.resetLocalModelsCache();
+    const typed = await service.targetInfo(id);
+    assert.deepEqual(typed.models?.slice(0, 5).map(tag), ["ctx-a:64000/manual", "ctx-b:32768/list", "ctx-c:8192/list", "ctx-d:65536/list", "ctx-e:16000/manual"]);
+    assert.deepEqual(typed.defaultContext, { tokens: 64_000, source: "manual" });
+    assert.deepEqual((await service.targetInfo(plain)).models?.map(tag), ["fake-small:8192/manual", "fake-large:-"]);
+    const view = await settingsService.getSettingsView();
+    assert.deepEqual(view.services.find((s) => s.id === id)?.models.slice(0, 5).map(tag), ["ctx-a:64000/manual", "ctx-b:32768/list", "ctx-c:8192/list", "ctx-d:65536/list", "ctx-e:16000/manual"]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(settings.settingsPath(), "utf8")).services.map((s: { modelContext?: unknown }) => s.modelContext), [{ "ctx-a": 64_000, "ctx-e": 16_000 }, { "fake-small": 8192 }]);
+    // 지우면 목록의 값(없으면 빈 칸)으로 돌아간다.
+    await settingsService.updateSettings({ services: { [id]: { modelContext: { "ctx-a": null, "ctx-e": null } } } });
+    assert.deepEqual((await service.targetInfo(id)).models?.slice(0, 5).map(tag), ["ctx-a:131072/list", "ctx-b:32768/list", "ctx-c:8192/list", "ctx-d:65536/list", "ctx-e:-"]);
+
+    // 도구: 직접 넣은 값은 설정 화면과 고르는 곳에 함께 보인다(Codex 만 설치된 것으로 꾸민 환경).
+    await settingsService.updateSettings({ tools: { codex: { addedModels: ["hand-model"], modelContext: { "hand-model": 400_000 } } } });
+    const codex = await service.targetInfo("codex");
+    assert.deepEqual(codex.models?.find((m) => m.id === "hand-model")?.context, { tokens: 400_000, source: "manual" });
+    const tools = (await settingsService.getSettingsView()).tools.find((t) => t.id === "codex");
+    assert.deepEqual(tools?.models.find((m) => m.id === "hand-model")?.context, { tokens: 400_000, source: "manual" });
+    await assert.rejects(settingsService.updateSettings({ tools: { codex: { modelContext: { "hand-model": 0 } } } }), /context length/);
   });
 
   it("단가: 넣어 둔 서비스의 답에만 추정 금액이 붙고, 비운 서비스는 토큰만 남는다", async () => {

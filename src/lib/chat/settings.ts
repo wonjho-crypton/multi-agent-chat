@@ -6,6 +6,7 @@ import { mmcHome } from "./paths.ts";
 import {
   CHAT_TOOL_IDS,
   CHAT_TOOL_LABEL,
+  CONTEXT_LIMITS,
   LOCAL_SERVICE_ID,
   SERVICE_COLOR_SLOTS,
   SERVICE_LIMITS,
@@ -47,6 +48,8 @@ export interface ToolSettings {
   addedModels: string[];
   /** 도구가 알려 준 목록에서 숨길 모델 ID. */
   hiddenModels: string[];
+  /** 모델 ID → 직접 넣은 context length(토큰). 비었으면 항목을 두지 않는다. */
+  modelContext?: Record<string, number>;
 }
 
 /** 모델 서비스(OpenAI 호환 서버) 하나. */
@@ -73,6 +76,8 @@ export interface ServiceSettings {
   /** 단가(100만 토큰당 달러). 둘 다 있을 때만 금액을 추정한다. */
   priceInputPerM?: number;
   priceOutputPerM?: number;
+  /** 모델 ID → 직접 넣은 context length(토큰). 비었으면 항목을 두지 않는다. */
+  modelContext?: Record<string, number>;
 }
 
 export interface Settings {
@@ -180,6 +185,29 @@ function priceValue(value: unknown): number {
   return value;
 }
 
+/**
+ * 직접 넣는 context length 를 얹는다: 숫자는 넣고 null 은 지운다. 적지 않은 모델은 그대로 둔다.
+ * 값은 토큰 수(정수)만 받는다. 남은 것이 없으면 undefined(항목을 두지 않는다).
+ */
+function mergeModelContext(current: Record<string, number> | undefined, raw: unknown, where: string): Record<string, number> | undefined {
+  if (!isObject(raw)) throw new SettingsError(400, `${where}: context length 형식이 올바르지 않습니다.`);
+  const next: Record<string, number> = { ...(current ?? {}) };
+  for (const [id, value] of Object.entries(raw)) {
+    modelId(id, where);
+    if (value === null) {
+      delete next[id];
+      continue;
+    }
+    if (typeof value !== "number" || !Number.isInteger(value) || value < CONTEXT_LIMITS.min || value > CONTEXT_LIMITS.max) {
+      throw new SettingsError(400, `${where}: context length 는 ${CONTEXT_LIMITS.min} 이상 ${CONTEXT_LIMITS.max.toLocaleString("en-US")} 이하의 토큰 수(정수)여야 합니다.`);
+    }
+    next[id] = value;
+  }
+  const count = Object.keys(next).length;
+  if (count > CONTEXT_LIMITS.models) throw new SettingsError(400, `${where}: context length 는 모델 ${CONTEXT_LIMITS.models}개까지 넣을 수 있습니다.`);
+  return count ? next : undefined;
+}
+
 function targetList(value: unknown): ChatTargetId[] {
   if (value === null) return [];
   if (!Array.isArray(value) || !value.every(isTargetId)) throw new SettingsError(400, "처음 고를 도구 목록이 올바르지 않습니다.");
@@ -188,7 +216,7 @@ function targetList(value: unknown): ChatTargetId[] {
 
 function applyTool(current: ToolSettings, raw: unknown, where: string): ToolSettings {
   if (!isObject(raw)) throw new SettingsError(400, `${where}: 형식이 올바르지 않습니다.`);
-  onlyKeys(raw, ["enabled", "defaultModel", "defaultEffort", "addedModels", "hiddenModels"], where);
+  onlyKeys(raw, ["enabled", "defaultModel", "defaultEffort", "addedModels", "hiddenModels", "modelContext"], where);
   const next: ToolSettings = { ...current };
   if (raw.enabled !== undefined) next.enabled = booleanValue(raw.enabled, where);
   if (raw.defaultModel !== undefined) {
@@ -203,6 +231,11 @@ function applyTool(current: ToolSettings, raw: unknown, where: string): ToolSett
   }
   if (raw.addedModels !== undefined) next.addedModels = modelList(raw.addedModels, SETTINGS_LIMITS.addedModels, where);
   if (raw.hiddenModels !== undefined) next.hiddenModels = modelList(raw.hiddenModels, SETTINGS_LIMITS.hiddenModels, where);
+  if (raw.modelContext !== undefined) {
+    const merged = mergeModelContext(current.modelContext, raw.modelContext, where);
+    if (merged) next.modelContext = merged;
+    else delete next.modelContext;
+  }
   return next;
 }
 
@@ -213,7 +246,7 @@ function assertNameFree(services: readonly ServiceSettings[], name: string, self
   if (taken) throw new SettingsError(400, `같은 이름(${name})의 도구나 서비스가 이미 있습니다.`);
 }
 
-const SERVICE_PATCH_KEYS = ["name", "baseUrl", "apiKey", "clearApiKey", "enabled", "defaultModel", "addedModels", "hiddenModels", "modelMode", "shownModels", "priceInputPerM", "priceOutputPerM"] as const;
+const SERVICE_PATCH_KEYS = ["name", "baseUrl", "apiKey", "clearApiKey", "enabled", "defaultModel", "addedModels", "hiddenModels", "modelMode", "shownModels", "priceInputPerM", "priceOutputPerM", "modelContext"] as const;
 
 /**
  * 서비스 하나에 바꿀 항목을 얹는다.
@@ -268,6 +301,11 @@ function applyService(current: ServiceSettings, raw: unknown, others: readonly S
   }
   if ((next.priceInputPerM === undefined) !== (next.priceOutputPerM === undefined)) {
     throw new SettingsError(400, `${where}: 단가는 입력과 출력을 함께 넣거나 함께 비워 주십시오.`);
+  }
+  if (raw.modelContext !== undefined) {
+    const merged = mergeModelContext(current.modelContext, raw.modelContext, where);
+    if (merged) next.modelContext = merged;
+    else delete next.modelContext;
   }
   return next;
 }
@@ -350,7 +388,7 @@ export function applySettingsPatch(current: Settings, raw: unknown, env: Env = p
 
 // ── 파일 ─────────────────────────────────────────────────────────────
 
-const STORED_SERVICE_KEYS = ["id", "name", "baseUrl", "apiKey", "enabled", "defaultModel", "addedModels", "hiddenModels", "modelMode", "shownModels", "priceInputPerM", "priceOutputPerM"] as const;
+const STORED_SERVICE_KEYS = ["id", "name", "baseUrl", "apiKey", "enabled", "defaultModel", "addedModels", "hiddenModels", "modelMode", "shownModels", "priceInputPerM", "priceOutputPerM", "modelContext"] as const;
 
 function parseStoredService(raw: unknown, seen: readonly ServiceSettings[]): ServiceSettings {
   if (!isObject(raw)) throw new SettingsError(400, "서비스 형식이 올바르지 않습니다.");
@@ -488,6 +526,7 @@ export interface ResolvedService {
   shownModels?: string[];
   priceInputPerM?: number;
   priceOutputPerM?: number;
+  modelContext?: Record<string, number>;
 }
 
 /**
@@ -526,6 +565,7 @@ export function resolveServices(settings: Settings = readSettings(), env: Env = 
       ...(service.shownModels?.length ? { shownModels: service.shownModels } : {}),
       ...(service.priceInputPerM !== undefined ? { priceInputPerM: service.priceInputPerM } : {}),
       ...(service.priceOutputPerM !== undefined ? { priceOutputPerM: service.priceOutputPerM } : {}),
+      ...(service.modelContext ? { modelContext: service.modelContext } : {}),
     });
   }
   return out;

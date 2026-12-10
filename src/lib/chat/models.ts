@@ -11,6 +11,9 @@ import type { ChatTargetModel } from "./types.ts";
  *   새 세션·이어가기 모두 실행, init 의 model 이 바뀜). 기본 모델은 ~/.claude/settings.json 의 model 만 읽는다.
  * - codex: `-m <slug>`, `-c model_reasoning_effort="<level>"`. 목록은 ~/.codex/models_cache.json(visibility=list),
  *   기본값은 ~/.codex/config.toml 의 model·model_reasoning_effort 두 키만 읽는다(다른 값은 읽지도 출력하지도 않는다).
+ *   context length 는 같은 목록의 context_window × effective_context_window_percent ÷ 100 이다(둘 다 있을 때만).
+ *   2026-12-10 실제 목록과 실제 세션 기록으로 확인: 500000 × 95% = 475000, 272000 × 95% = 258400 — 실행이 알려 준
+ *   model_context_window 와 같다.
  * - agy: `agy models` 의 `id<TAB>이름` 줄. id 끝의 강도(-low 등)를 떼어 "계열 + 강도"로 보여 주고
  *   실행 때 `--model <계열>-<강도>` 로 합친다. 서버 메모리에 10분 캐시, 실패하면 models: [] + 이유.
  * 지어낸 목록을 넣지 않는다 — 읽지 못하면 비우고 이유를 적는다.
@@ -56,6 +59,10 @@ function readTopLevelTomlString(raw: string, key: string): string | undefined {
   return undefined;
 }
 
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 export function codexModels(): ModelList {
   const dir = path.join(homeDir(), ".codex");
   let cache: { models?: unknown };
@@ -86,11 +93,15 @@ export function codexModels(): ModelList {
     // 강도를 비우면 codex 는 config 의 model_reasoning_effort(있으면)를, 없으면 모델 기본값을 쓴다.
     const modelDefault = typeof m.default_reasoning_level === "string" ? m.default_reasoning_level : undefined;
     const defaultEffort = configEffort && efforts.includes(configEffort) ? configEffort : modelDefault;
+    const window = positiveNumber(m.context_window);
+    const percent = positiveNumber(m.effective_context_window_percent);
+    const tokens = window && percent && percent <= 100 ? Math.round((window * percent) / 100) : undefined;
     models.push({
       id: m.slug,
       label: typeof m.display_name === "string" && m.display_name ? m.display_name : m.slug,
       ...(efforts.length ? { efforts } : {}),
       ...(defaultEffort ? { defaultEffort } : {}),
+      ...(tokens ? { context: { tokens, source: "list" as const } } : {}),
     });
   }
   if (!models.length) return { models: [], modelsNote: "Codex 모델 목록이 비어 있습니다." };

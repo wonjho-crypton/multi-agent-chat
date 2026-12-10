@@ -5,11 +5,13 @@ import { Check, ChevronDown, Search } from "lucide-react";
 import {
   MODEL_SEARCH_OVER,
   matchesModelQuery,
+  type ChatModelContext,
   type ChatTargetId,
   type ChatTargetInfo,
 } from "@/lib/chat/types";
 import { sanitizePreference, targetRequiresModel, type TargetPreference } from "@/lib/chat/clientState";
-import { TargetLogo, modelLabel, useTargetNames } from "./agentVisual";
+import { contextSourceText, contextText } from "@/lib/chat/modelMeta";
+import { TargetLogo, modelLabel, pickDetail, useTargetNames } from "./agentVisual";
 
 const POPOVER_MAX_PX = 240;
 
@@ -24,6 +26,13 @@ export function chipDetail(target: ChatTargetInfo, pref: TargetPreference): stri
   const model = modelLabel(target, pref.model);
   if (!model) return "";
   return pref.effort ? `${model} · ${pref.effort}` : model;
+}
+
+/** 모델 줄 오른쪽의 context length("200K"). 근거가 없으면 그리지 않는다. 직접 넣은 값은 title 로 가린다. */
+function ContextTag({ context }: { context: ChatModelContext | undefined }) {
+  const text = contextText(context);
+  if (!context || !text) return null;
+  return <span className="shrink-0 text-[10px] font-normal tabular-nums" style={{ color: "var(--chat-text-muted)" }} title={contextSourceText(context)} data-role="model-context">{text}</span>;
 }
 
 /**
@@ -108,6 +117,7 @@ export function ModelPopover({
         {allowDefault && !query.trim() && (
           <button type="button" role="radio" aria-checked={!pref.model} onClick={() => pickModel(undefined)} className={optionClass(!pref.model)}>
             <span className="min-w-0 flex-1 break-words">기본{defaultLabel ? ` · ${defaultLabel}` : ""}</span>
+            <ContextTag context={target.defaultContext} />
             {!pref.model && <Check size={12} aria-hidden="true" style={{ color: "var(--chat-accent)" }} />}
           </button>
         )}
@@ -116,6 +126,7 @@ export function ModelPopover({
           return (
             <button key={option.id} type="button" role="radio" aria-checked={on} onClick={() => pickModel(option.id)} className={optionClass(on)}>
               <span className="min-w-0 flex-1 break-words">{option.label}</span>
+              <ContextTag context={option.context} />
               {on && <Check size={12} aria-hidden="true" style={{ color: "var(--chat-accent)" }} />}
             </button>
           );
@@ -221,6 +232,8 @@ export function TargetPicker({
           const busy = busyTargets.has(target.id);
           const pref = sanitizePreference(target, prefs[target.id]);
           const detail = target.available ? chipDetail(target, pref) : "";
+          // 보낼 모델·생각 수준·context length 한 줄. 칩에는 넓을 때만 일부가 보이고, 전체는 읽어 주는 이름과 꺾쇠의 title 에 있다.
+          const meta = target.available ? pickDetail(target, pref) : null;
           const name = target.label;
           return (
             <div
@@ -236,7 +249,7 @@ export function TargetPicker({
               <button
                 type="button"
                 aria-pressed={on}
-                aria-label={`${name}${detail ? ` (${detail})` : ""}${busy ? " · 답하는 중" : ""}`}
+                aria-label={`${name}${meta ? ` (${meta.text})` : ""}${busy ? " · 답하는 중" : ""}`}
                 disabled={!target.available}
                 onClick={() => onToggle(target.id)}
                 title={!target.available ? target.reason ?? "쓸 수 없음" : on ? `${name} 선택 해제` : `${name} 선택`}
@@ -251,6 +264,7 @@ export function TargetPicker({
                     42rem 이상 모델·강도(길면 말줄임). 모델·강도는 팝오버에서 늘 보인다. */}
                 <span className="hidden max-w-[14ch] truncate whitespace-nowrap @sm:inline" aria-hidden="true">{naming.short(target.id)}</span>
                 {detail && <span className="hidden max-w-24 truncate text-[10px] font-normal @2xl:inline" style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">{detail}</span>}
+                {meta?.context && <span className="hidden shrink-0 text-[10px] font-normal tabular-nums @2xl:inline" style={{ color: "var(--chat-text-muted)" }} aria-hidden="true" data-role="chip-context">{meta.context}</span>}
               </button>
               {target.available && (
                 <button
@@ -263,7 +277,7 @@ export function TargetPicker({
                   aria-expanded={openId === target.id}
                   aria-haspopup="dialog"
                   aria-label={`${name} 모델·추론 강도 고르기`}
-                  title="모델·추론 강도"
+                  title={meta ? `모델·추론 강도 · ${meta.text}` : "모델·추론 강도"}
                   className="inline-flex min-h-11 min-w-9 items-center justify-center rounded-r-full border-l pr-0.5 transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:min-w-5"
                   style={{ borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)", color: "var(--chat-text-muted)" }}
                 >

@@ -122,6 +122,9 @@ export const SERVICE_PRESETS: readonly { key: string; group: ServicePresetGroup;
   { key: "custom", group: "custom", name: "", baseUrl: "" },
 ];
 
+/** 직접 넣는 context length 의 범위(토큰). */
+export const CONTEXT_LIMITS = { min: 1, max: 100_000_000, models: 200 } as const;
+
 export const SERVICE_LIMITS = {
   maxServices: 20,
   nameChars: 40,
@@ -151,6 +154,19 @@ export interface ChatTargetSelection {
   effort?: string;
 }
 
+/**
+ * 모델의 context length(토큰)와 그 값의 출처. 근거가 있는 값만 싣는다 — 모르면 항목 자체가 없다.
+ * - run: 그 모델로 돈 마지막 실행에서 도구가 알려 준 값(Claude Code 결과의 contextWindow, Codex 세션 기록의 model_context_window)
+ * - list: 도구·서비스의 모델 목록에 적혀 있는 값(Codex 모델 목록, 서비스 `/models` 응답의 항목)
+ * - manual: 설정 화면에서 직접 넣은 값
+ */
+export type ChatContextSource = "run" | "list" | "manual";
+
+export interface ChatModelContext {
+  tokens: number;
+  source: ChatContextSource;
+}
+
 export interface ChatTargetModel {
   id: string;
   /** 화면에 보여 줄 짧은 이름(예: "GPT-6.1 Terra"). */
@@ -159,6 +175,8 @@ export interface ChatTargetModel {
   efforts?: string[];
   /** 강도를 비웠을 때 도구가 쓰는 값을 알면 적는다(표시용). */
   defaultEffort?: string;
+  /** 이 모델의 context length. 근거가 있을 때만. */
+  context?: ChatModelContext;
 }
 
 export interface ChatTargetInfo {
@@ -178,6 +196,8 @@ export interface ChatTargetInfo {
   requiresModel?: boolean;
   /** 설정에서 정한 기본 생각 수준. 생각 수준을 비우면, 보낼 모델이 이 값을 받을 때 이 값으로 보낸다. */
   defaultEffort?: string;
+  /** 모델을 비우고 보낼 때(도구가 정하는 모델)의 context length. 근거가 있을 때만. */
+  defaultContext?: ChatModelContext;
 }
 
 /** 설정 화면에 보이는 모델 한 줄. */
@@ -189,6 +209,8 @@ export interface ChatSettingsModel {
   source: "tool" | "added";
   /** true 면 고르는 곳에 보이지 않는다. */
   hidden: boolean;
+  /** 이 모델의 context length. 근거가 있을 때만. source 가 manual 이면 설정에서 직접 넣은 값이다. */
+  context?: ChatModelContext;
 }
 
 export interface ChatToolSettingsView {
@@ -204,6 +226,8 @@ export interface ChatToolSettingsView {
   defaultModel?: string;
   /** 도구가 알려 준 기본 모델(표시용). */
   toolDefaultModel?: string;
+  /** 기본 모델을 정하지 않았을 때(도구가 정하는 모델)의 context length. 근거가 있을 때만. */
+  toolDefaultContext?: ChatModelContext;
   defaultEffort?: string;
 }
 
@@ -248,6 +272,8 @@ export interface ChatToolSettingsPatch {
   defaultEffort?: string | null;
   addedModels?: string[];
   hiddenModels?: string[];
+  /** 모델 ID → 직접 넣는 context length(토큰). null 이면 그 모델의 값을 지운다. 적지 않은 모델은 그대로 둔다. */
+  modelContext?: Record<string, number | null>;
 }
 
 export interface ChatServiceSettingsPatch {
@@ -265,6 +291,8 @@ export interface ChatServiceSettingsPatch {
   /** 단가는 입력·출력을 함께 넣거나 함께 지운다(null). */
   priceInputPerM?: number | null;
   priceOutputPerM?: number | null;
+  /** 모델 ID → 직접 넣는 context length(토큰). null 이면 그 모델의 값을 지운다. 적지 않은 모델은 그대로 둔다. */
+  modelContext?: Record<string, number | null>;
 }
 
 /** PUT /api/chat/settings 요청. 바꿀 항목만 싣는다. null 은 "지움". */
@@ -608,6 +636,8 @@ export interface ChatRunUsage {
   limits?: ChatUsageLimit[];
   /** 도구가 알려 준 구독 요금제 이름(예: Codex "prolite"). */
   plan?: string;
+  /** 이 실행에서 도구가 알려 준, 답한 모델의 context length(토큰). Claude Code 와 Codex 만 알려 준다. */
+  contextWindow?: number;
   /** 보이는 답 글이 처음 나온 시각(생각이 끝난 뒤다). */
   firstOutputAt?: string;
   /** true 면 서비스가 생각 조각을 흘려 줬지만 생각 토큰 수는 알려 주지 않았다 — 답 글의 토큰 수를 알 수 없어 속도를 셈하지 않는다. */

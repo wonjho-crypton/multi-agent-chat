@@ -110,6 +110,14 @@ CREATE TABLE IF NOT EXISTS chat_events (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chat_events_conv ON chat_events(conversation_id, id);
+CREATE TABLE IF NOT EXISTS chat_model_context (
+  target TEXT NOT NULL,
+  model TEXT NOT NULL,
+  tokens INTEGER NOT NULL,
+  at TEXT NOT NULL,
+  served TEXT,
+  PRIMARY KEY (target, model)
+);
 CREATE TABLE IF NOT EXISTS chat_attachments (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -143,6 +151,9 @@ function migrate(db: DatabaseSync) {
   const columns = (db.prepare(`PRAGMA table_info(chat_runs)`).all() as Row[]).map((row) => String(row.name));
   // target_label: 서비스로 보낸 실행에 그때의 서비스 이름을 남긴다(서비스를 지운 뒤에도 읽히게). 옛 기록은 비어 있다.
   if (!columns.includes("target_label")) db.exec(`ALTER TABLE chat_runs ADD COLUMN target_label TEXT`);
+  // served: 그 값을 알려 준 실행이 실제로 쓴 모델 이름.
+  const contextColumns = (db.prepare(`PRAGMA table_info(chat_model_context)`).all() as Row[]).map((row) => String(row.name));
+  if (!contextColumns.includes("served")) db.exec(`ALTER TABLE chat_model_context ADD COLUMN served TEXT`);
 }
 
 /** 시험용: 연결을 닫아 다음 호출이 새로 연다(재시작 흉내). */
@@ -483,4 +494,34 @@ export function saveTargetSession(db: DatabaseSync, conversationId: string, targ
     `INSERT INTO chat_target_sessions (conversation_id, target, session_id, cwd) VALUES (?, ?, ?, ?)
      ON CONFLICT(conversation_id, target) DO UPDATE SET session_id = excluded.session_id, cwd = excluded.cwd`
   ).run(conversationId, target, sessionId, cwd);
+}
+
+/** 도구가 실행에서 알려 준 context length 한 칸. at 은 그 실행이 끝난 시각. */
+export interface ReportedContext {
+  tokens: number;
+  at: string;
+  /** 그 실행이 실제로 쓴 모델 이름(도구가 알려 줬을 때). */
+  served?: string;
+}
+
+/**
+ * 끝난 실행이 알려 준 context length 를 모델별로 남긴다(같은 모델은 마지막 값으로 바뀐다).
+ * 요청한 모델(비우고 보냈으면 "")과 실제로 쓴 모델, 두 이름 아래에 남긴다 — 다음에 어느 이름으로 골라도 찾을 수 있게.
+ */
+export function saveModelContext(db: DatabaseSync, target: string, requested: string, served: string | undefined, tokens: number, at: string) {
+  if (!Number.isFinite(tokens) || tokens <= 0) return;
+  const statement = db.prepare(
+    `INSERT INTO chat_model_context (target, model, tokens, at, served) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(target, model) DO UPDATE SET tokens = excluded.tokens, at = excluded.at, served = excluded.served`
+  );
+  for (const model of new Set([requested, ...(served ? [served] : [])])) statement.run(target, model, Math.round(tokens), at, served ?? null);
+}
+
+/** 대상 하나의, 실행이 알려 준 context length. 키는 모델 ID("" 는 모델을 비우고 보낸 실행). */
+export function listModelContext(db: DatabaseSync, target: string): Record<string, ReportedContext> {
+  const out: Record<string, ReportedContext> = {};
+  for (const row of db.prepare(`SELECT model, tokens, at, served FROM chat_model_context WHERE target = ?`).all(target) as Row[]) {
+    out[String(row.model)] = { tokens: Number(row.tokens), at: String(row.at), ...(row.served ? { served: String(row.served) } : {}) };
+  }
+  return out;
 }

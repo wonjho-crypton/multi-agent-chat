@@ -15,6 +15,7 @@ import {
   nowIso,
   patchRun,
   publicRun,
+  saveModelContext,
   saveTargetSession,
   touchConversation,
   tx,
@@ -403,6 +404,12 @@ function applyRecords(db: DatabaseSync, run: RunRow, records: StreamRecord[], pa
       usage = { ...(usage ?? {}), limits: mergeLimits(usage?.limits, rec.limits) };
     } else if (rec.kind === "model") {
       servedModel = rec.model;
+    } else if (rec.kind === "context") {
+      // 답한 모델의 값만 쓴다. 이름이 맞는 칸이 없으면 칸이 하나뿐일 때만 그 값을 쓴다(여럿이면 어느 것인지 알 수 없다).
+      const sizes = Object.values(rec.windows);
+      const named = servedModel && Object.hasOwn(rec.windows, servedModel) ? rec.windows[servedModel] : undefined;
+      const size = named ?? (sizes.length === 1 ? sizes[0] : undefined);
+      if (size) usage = { ...(usage ?? {}), contextWindow: size };
     } else if (rec.kind === "error") {
       runtime.errors = [...(runtime.errors ?? []), rec.text].slice(-10);
       const line = `오류: ${rec.text.slice(0, 300)}`;
@@ -461,6 +468,8 @@ function finishRun(db: DatabaseSync, runId: string, patch: RunPatch): RunRow {
   const usage = service ? withServiceCost(timed, servicePrice(cur.target)) : withEstimatedCost(timed, model);
   patchRun(db, runId, { ...patch, usage, statusText: null, finishedAt });
   const done = getRun(db, runId)!;
+  // 도구가 알려 준 context length 는 모델별로 남겨, 그 모델을 고르는 곳에 "마지막 실행이 알려 준 값"으로 보인다.
+  if (usage?.contextWindow) saveModelContext(db, done.target, done.model ?? "", done.servedModel, usage.contextWindow, finishedAt);
   appendEvent(db, done.conversationId, done.id, { type: "run.finished", run: publicRun(done) });
   touchConversation(db, done.conversationId);
   return done;
@@ -545,12 +554,16 @@ export function syncCliRun(runId: string): void {
     }
     if (code !== null) {
       const outcome = cliOutcome(run, code, files, patch);
-      // Codex 는 구독 한도를 출력이 아니라 세션 기록에 남긴다. 읽지 못해도 결과는 그대로다.
+      // Codex 는 구독 한도와 context length 를 출력이 아니라 세션 기록에 남긴다. 읽지 못해도 결과는 그대로다.
       const threadId = run.target === "codex" ? outcome.sessionId ?? patch.sessionId ?? run.sessionId : null;
       const seen = threadId ? readCodexLimits(threadId, run.startedAt) : null;
-      if (seen?.limits.length) {
+      if (seen && (seen.limits.length || seen.contextWindow)) {
         const base = outcome.usage !== undefined ? outcome.usage : patch.usage ?? run.usage;
-        outcome.usage = { ...(base ?? {}), limits: seen.limits, ...(seen.plan ? { plan: seen.plan } : {}) };
+        outcome.usage = {
+          ...(base ?? {}),
+          ...(seen.limits.length ? { limits: seen.limits, ...(seen.plan ? { plan: seen.plan } : {}) } : {}),
+          ...(seen.contextWindow ? { contextWindow: seen.contextWindow } : {}),
+        };
       }
       if (seen?.model && !outcome.servedModel && !run.servedModel) outcome.servedModel = seen.model;
       finishRun(db, runId, outcome);

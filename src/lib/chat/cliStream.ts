@@ -29,6 +29,8 @@ export type StreamRecord =
   | { kind: "usage"; usage: ChatRunUsage; mode?: "set" | "add" | "fallback" }
   /** 도구가 응답에서 알려 준 실제 모델 이름. */
   | { kind: "model"; model: string }
+  /** 모델별 context length(claude result 의 modelUsage.<모델>.contextWindow). 답한 모델의 값만 쓴다. */
+  | { kind: "context"; windows: Record<string, number> }
   | { kind: "error"; text: string };
 
 type Obj = Record<string, unknown>;
@@ -149,6 +151,13 @@ function parseClaude(obj: Obj): StreamRecord[] {
       cachedInputTokens: num(usage?.cache_read_input_tokens),
     });
     if (cleaned) out.push({ kind: "usage", usage: cleaned });
+    // 형식 근거: 2026-12-10 실제 출력 — result.modelUsage["<모델>"].contextWindow (숫자, 토큰).
+    const windows: Record<string, number> = {};
+    for (const [model, raw] of Object.entries(asObj(obj.modelUsage) ?? {})) {
+      const size = num(asObj(raw)?.contextWindow);
+      if (size !== undefined && size > 0) windows[model] = size;
+    }
+    if (Object.keys(windows).length) out.push({ kind: "context", windows });
     return out;
   }
   return [];

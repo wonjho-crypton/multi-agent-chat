@@ -22,8 +22,8 @@ import {
   type StoredMeetingSetup,
   type TargetPreference,
 } from "@/lib/chat/clientState";
-import { ModelPopover, SOFT_ACCENT_BORDER, chipDetail } from "./TargetPicker";
-import { ICON_BUTTON, TargetLogo, useTargetNames } from "./agentVisual";
+import { ModelPopover, SOFT_ACCENT_BORDER } from "./TargetPicker";
+import { ICON_BUTTON, TargetLogo, pickDetail, useTargetNames } from "./agentVisual";
 
 const STORAGE_KEY = "mmc:meetingSetup";
 
@@ -201,7 +201,8 @@ function SeatModelPicker({
   const info: ChatTargetInfo = known ?? { id: value.target, label: name, available: false };
   const pref = sanitizePreference(info, value);
   const reason = info.available ? null : info.reason ?? "쓸 수 없음";
-  const detail = reason ?? chipDetail(info, pref);
+  const meta = reason ? null : pickDetail(info, pref);
+  const detail = reason ?? meta?.text ?? "";
 
   const pickTarget = (id: ChatTargetId) => {
     const next = targets.find((target) => target.id === id);
@@ -222,13 +223,14 @@ function SeatModelPicker({
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={`${label}: ${name}${detail ? ` (${detail})` : ""} · 모델 고르기`}
-        title={reason ?? "모델·추론 강도"}
+        title={reason ?? `모델·추론 강도 · ${detail}`}
         className={`inline-flex min-h-11 min-w-0 items-center gap-1 rounded-md border px-2 text-left text-[11px] font-medium transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8 ${className}`}
         style={{ borderColor: open ? SOFT_ACCENT_BORDER : "var(--chat-border)", color: "var(--chat-text)" }}
       >
         <TargetLogo target={value.target} name={name} size={16} className={reason ? "opacity-60 grayscale" : ""} />
         <span className="max-w-[12ch] shrink-0 truncate whitespace-nowrap">{known ? naming.short(value.target) : name}</span>
-        <span className="min-w-0 flex-1 truncate text-[10px] font-normal" style={{ color: reason ? "var(--chat-warn)" : "var(--chat-text-secondary)" }}>{detail}</span>
+        <span className="min-w-0 flex-1 truncate text-[10px] font-normal" style={{ color: reason ? "var(--chat-warn)" : "var(--chat-text-secondary)" }}>{reason ?? meta?.main}</span>
+        {meta?.context && <span className="shrink-0 text-[10px] font-normal tabular-nums" style={{ color: "var(--chat-text-muted)" }} data-role="seat-context">{meta.context}</span>}
         <ChevronDown size={12} aria-hidden="true" className={`shrink-0 transition-transform duration-150 ${open ? "rotate-180" : ""}`} style={{ color: "var(--chat-text-muted)" }} />
       </button>
       {open && (

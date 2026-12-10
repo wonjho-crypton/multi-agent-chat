@@ -87,7 +87,21 @@ function connectReason(error: unknown): string {
 }
 
 /** noList: 서버는 답했지만 모델 목록을 주지 않는다(경로가 없거나 목록 형식이 아니다). 연결 실패·키 거절과는 다르다. */
-export type ModelsResult = { ok: true; ids: string[] } | { ok: false; error: string; noList?: boolean };
+export type ModelsResult = { ok: true; ids: string[]; context?: Record<string, number> } | { ok: false; error: string; noList?: boolean };
+
+/**
+ * 모델 목록의 항목에서 context length 로 읽는 이름. 앞의 것이 먼저다. 항목에 실제로 있을 때만 읽고, 없으면 값을 만들지 않는다.
+ * 어느 서비스가 어느 이름을 쓰는지와 확인한 근거는 docs/SERVICES.md 에 있다.
+ */
+export const MODEL_CONTEXT_FIELDS = ["context_length", "max_context_length", "context_window", "max_model_len"] as const;
+
+function contextFromModelItem(item: Record<string, unknown>): number | undefined {
+  for (const field of MODEL_CONTEXT_FIELDS) {
+    const value = item[field];
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.round(value);
+  }
+  return undefined;
+}
 
 /** 모델 목록(`/models`)이 없는 서버에 붙는 글. 화면에 그대로 보인다. */
 export const NO_MODEL_LIST_NOTE = "모델 목록을 주지 않는 서버입니다 — 모델 ID 를 직접 추가해 주세요";
@@ -111,8 +125,16 @@ export async function fetchLocalModels(config: LocalConfig, timeoutMs = 4000): P
     const data = JSON.parse(body) as { data?: unknown };
     const list = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? (data as unknown[]) : null;
     if (!list) return { ok: false, error: "모델 목록 형식을 읽지 못했습니다", noList: true };
-    const ids = list.flatMap((item) => (item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string" ? [(item as { id: string }).id] : []));
-    return { ok: true, ids: [...new Set(ids)] };
+    const ids: string[] = [];
+    const context: Record<string, number> = {};
+    for (const item of list) {
+      if (!item || typeof item !== "object" || typeof (item as { id?: unknown }).id !== "string") continue;
+      const id = (item as { id: string }).id;
+      ids.push(id);
+      const size = contextFromModelItem(item as Record<string, unknown>);
+      if (size !== undefined) context[id] = size;
+    }
+    return { ok: true, ids: [...new Set(ids)], ...(Object.keys(context).length ? { context } : {}) };
   } catch {
     return { ok: false, error: "모델 목록 형식을 읽지 못했습니다", noList: true };
   }
@@ -130,7 +152,10 @@ export function buildLocalModelList(config: LocalConfig, result: ModelsResult): 
   if (config.model && !ids.includes(config.model)) ids.unshift(config.model);
   const defaultModel = config.model ?? ids[0];
   return {
-    models: ids.map((id) => ({ id, label: id })),
+    models: ids.map((id) => {
+      const tokens = result.ok ? result.context?.[id] : undefined;
+      return { id, label: id, ...(tokens ? { context: { tokens, source: "list" as const } } : {}) };
+    }),
     ...(defaultModel ? { defaultModel } : {}),
     ...(result.ok ? {} : { modelsNote: result.noList ? NO_MODEL_LIST_NOTE : `모델 목록을 읽지 못했습니다: ${result.error}` }),
   };

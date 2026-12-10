@@ -11,6 +11,7 @@ import {
   applySendResponse,
   autoMeetingResult,
   hasRunningRun,
+  reportedContextKey,
   isChatLive,
   isMeetingReady,
   isOpenMeeting,
@@ -284,6 +285,16 @@ export function ChatApp() {
     }, 3000);
     return () => clearTimeout(timer);
   }, [modelsPending, targets, loadTargets]);
+
+  // 실행이 context length 를 새로 알려 주면 대상 목록을 다시 읽는다 — 고르는 곳에 "마지막 실행이 알려 준 값"이 바로 보인다.
+  const contextKey = useMemo(() => reportedContextKey(state), [state]);
+  const contextKeyRef = useRef("");
+  useEffect(() => {
+    if (!contextKey || contextKey === contextKeyRef.current) return;
+    contextKeyRef.current = contextKey;
+    const timer = setTimeout(() => void loadTargets(), 0);
+    return () => clearTimeout(timer);
+  }, [contextKey, loadTargets]);
 
   const onOpenModels = useCallback((id: ChatTargetId) => {
     const target = targets.find((item) => item.id === id);

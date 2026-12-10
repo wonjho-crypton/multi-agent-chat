@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { ChatEvent, ChatRun, ChatSnapshot } from "../src/lib/chat/types.ts";
 
 /**
@@ -122,8 +123,9 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     fs.writeFileSync(path.join(home, ".claude", "settings.json"), JSON.stringify({ model: "opus" }));
     fs.writeFileSync(path.join(home, ".codex", "config.toml"), 'model = "gpt-6.1-terra"\nmodel_reasoning_effort = "high"\n[profiles.x]\nmodel = "nope"\n');
     fs.writeFileSync(path.join(home, ".codex", "models_cache.json"), JSON.stringify({ models: [
-      { slug: "gpt-6.1-terra", display_name: "GPT-6.1 Terra", visibility: "list", default_reasoning_level: "low", supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }] },
-      { slug: "gpt-6-luna", display_name: "GPT-6-Luna", visibility: "list", default_reasoning_level: "medium", supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }] },
+      // context_window × effective_context_window_percent ÷ 100 = 475000. luna 는 둘 중 하나만 있어 값을 만들지 않는다.
+      { slug: "gpt-6.1-terra", display_name: "GPT-6.1 Terra", visibility: "list", default_reasoning_level: "low", supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }], context_window: 500000, effective_context_window_percent: 95 },
+      { slug: "gpt-6-luna", display_name: "GPT-6-Luna", visibility: "list", default_reasoning_level: "medium", supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }], context_window: 272000 },
       { slug: "gpt-hidden", display_name: "Hidden", visibility: "hide", supported_reasoning_levels: [{ effort: "low" }] },
     ] }));
     process.env.MMC_TOOL_HOME = home;
@@ -566,6 +568,72 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     assert.equal(runner.withSpeed({ outputTokens: 30, thinkingUncounted: true, firstOutputAt: "2026-12-09T00:00:00.000Z" }, "2026-12-09T00:00:03.000Z")?.tokensPerSec, undefined);
     assert.equal(runner.withSpeed({ outputTokens: 30, thinkingTokens: 30, firstOutputAt: "2026-12-09T00:00:00.000Z" }, "2026-12-09T00:00:03.000Z")?.tokensPerSec, undefined);
     assert.equal(runner.withSpeed({ outputTokens: 30, thinkingTokens: 45, firstOutputAt: "2026-12-09T00:00:00.000Z" }, "2026-12-09T00:00:03.000Z")?.tokensPerSec, undefined);
+  });
+
+  it("context length: 목록의 값 → 실행이 알려 주면 그 값으로 바뀐다. 알려 주지 않는 도구는 비어 있다", async () => {
+    // 실행 전: Codex 는 모델 목록(models_cache)의 값만, Claude Code·Agy 는 값이 없다.
+    const before = Object.fromEntries((await service.listTargets()).map((t) => [t.id, t]));
+    assert.deepEqual(before.codex.models?.map((m) => m.context), [{ tokens: 475_000, source: "list" }, undefined]);
+    assert.deepEqual(before.codex.defaultContext, { tokens: 475_000, source: "list" });
+    assert.equal(before.claude.defaultContext, undefined);
+    assert.equal(before.claude.models?.some((m) => m.context), false);
+    assert.equal(before.agy.defaultContext, undefined);
+    assert.equal(before.agy.models?.some((m) => m.context), false);
+
+    // Claude Code 는 끝 줄(modelUsage), Codex 는 세션 기록(model_context_window)으로 알려 준다.
+    fs.copyFileSync(path.join(FIXTURES, "claude-result-context.jsonl"), path.join(fakeDir, "override-claude.jsonl"));
+    const sessions = path.join(root, `codex-sessions-${caseNo}`);
+    const now = new Date();
+    const day = path.join(sessions, String(now.getFullYear()), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0"));
+    fs.mkdirSync(day, { recursive: true });
+    fs.writeFileSync(path.join(day, "rollout-x-22222222-2222-7222-8222-222222222222.jsonl"), [
+      { timestamp: "2099-01-01T00:00:00.000Z", type: "turn_context", payload: { model: "gpt-6.1-terra", effort: "high" } },
+      { timestamp: "2099-01-01T00:00:00.100Z", type: "event_msg", payload: { type: "task_started", model_context_window: 258_400 } },
+      { timestamp: "2099-01-01T00:00:05.000Z", type: "event_msg", payload: { type: "token_count", info: { model_context_window: 258_400 } } },
+    ].map((l) => JSON.stringify(l)).join("\n") + "\n");
+    process.env.MMC_CODEX_SESSIONS_DIR = sessions;
+    try {
+      const conv = service.createConversation();
+      await service.sendTurn(conv.id, { text: "여섯", targets: [{ id: "claude" }, { id: "codex" }, { id: "agy" }], clientRequestId: rid() });
+      const snap = await waitRunsDone(conv.id);
+      const run = (id: string) => snap.runs.find((r) => r.target === id)!;
+      assert.equal(run("claude").usage?.contextWindow, 1_000_000);
+      assert.equal(run("claude").servedModel, "claude-opus-5-5");
+      assert.equal(run("codex").usage?.contextWindow, 258_400);
+      assert.equal(run("codex").servedModel, "gpt-6.1-terra");
+      assert.equal(run("agy").usage?.contextWindow, undefined, "Agy 는 알려 주지 않는다");
+
+      // 저장: 대상 + 요청한 모델(비웠으면 "") + 실제 모델.
+      const stored = (id: string) => Object.fromEntries(Object.entries(db.readTx((d) => db.listModelContext(d, id))).map(([model, value]) => [model, value.tokens]));
+      assert.deepEqual(stored("claude"), { "": 1_000_000, "claude-opus-5-5": 1_000_000 });
+      assert.deepEqual(stored("codex"), { "": 258_400, "gpt-6.1-terra": 258_400 });
+      assert.deepEqual(stored("agy"), {});
+      // 그 값을 알려 준 실행이 실제로 쓴 모델도 함께 남는다.
+      assert.deepEqual(Object.values(db.readTx((d) => db.listModelContext(d, "codex"))).map((value) => value.served), ["gpt-6.1-terra", "gpt-6.1-terra"]);
+
+      // 고르는 곳: 모델을 비우고 보낼 때의 값이 생기고, Codex 의 그 모델은 목록의 값 대신 실행이 알려 준 값을 쓴다.
+      const after = Object.fromEntries((await service.listTargets()).map((t) => [t.id, t]));
+      assert.deepEqual(after.claude.defaultContext, { tokens: 1_000_000, source: "run" });
+      assert.equal(after.claude.models?.some((m) => m.context), false, "별칭(opus)으로 보낸 적이 없으면 그 줄은 비어 있다");
+      assert.deepEqual(after.codex.models?.map((m) => m.context), [{ tokens: 258_400, source: "run" }, undefined]);
+      assert.deepEqual(after.codex.defaultContext, { tokens: 258_400, source: "run" });
+      assert.equal(after.agy.defaultContext, undefined);
+
+      // 모델을 골라 보내면 그 모델 줄에 값이 붙는다.
+      await service.sendTurn(conv.id, { text: "한 번 더", targets: [{ id: "claude", model: "opus" }], clientRequestId: rid() });
+      await waitRunsDone(conv.id);
+      const picked = await service.targetInfo("claude");
+      assert.deepEqual(picked.models?.map((m) => `${m.id}:${m.context?.tokens ?? "-"}:${m.context?.source ?? "-"}`), ["fable:-:-", "opus:1000000:run", "sonnet:-:-", "haiku:-:-"]);
+      // served 칸이 없던 표(이 기능의 첫 모양)도 열린다: 칸을 더하고 있던 값은 그대로 읽는다.
+      db.closeChatDb();
+      const raw = new DatabaseSync(process.env.MMC_DB!);
+      raw.exec(`ALTER TABLE chat_model_context DROP COLUMN served`);
+      raw.close();
+      assert.deepEqual(stored("claude"), { "": 1_000_000, "claude-opus-5-5": 1_000_000, opus: 1_000_000 });
+      assert.deepEqual((await service.targetInfo("claude")).defaultContext, { tokens: 1_000_000, source: "run" });
+    } finally {
+      delete process.env.MMC_CODEX_SESSIONS_DIR;
+    }
   });
 
   it("agy 사용량은 이 실행의 단계 합(result 의 대화 누적 값을 쓰지 않는다)", async () => {

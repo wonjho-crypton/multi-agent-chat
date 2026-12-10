@@ -12,6 +12,7 @@ import {
   AgentAvatar,
   ICON_BUTTON,
   describeRunModel,
+  describeRunModelTitle,
   formatTokens,
   runAgentState,
   extraStatusText,
@@ -91,7 +92,7 @@ export function RunPanel({
   const carry = run.carry;
   const carryTitle = carry.mode !== "none" ? `앞 대화 ${carry.turns}건을 붙여 보냄 · ${carry.chars.toLocaleString("ko-KR")}자 · ${CARRY_LABEL[carry.mode]}` : "";
   const modelText = describeRunModel(target, run);
-  const modelTitle = run.servedModel && run.servedModel !== modelText ? `실제 모델: ${run.servedModel}` : undefined;
+  const modelTitle = describeRunModelTitle(target, run);
 
   const copy = async () => {
     try {

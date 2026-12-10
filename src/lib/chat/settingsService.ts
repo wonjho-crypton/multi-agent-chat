@@ -1,4 +1,5 @@
 import { resetLocalModelsCache } from "./localTool.ts";
+import { modelWithContext, reportedContexts, withModelContext } from "./modelContext.ts";
 import { fetchLocalModels, NO_MODEL_LIST_NOTE } from "./openaiCompat.ts";
 import { detectService, detectTarget } from "./service.ts";
 import { applySettingsPatch, findService, hiddenModelTest, picksModels, readSettings, resolveServices, serviceConfig, SERVICE_NOT_FOUND, SettingsError, writeSettings, type ModelVisibility, type ResolvedService, type Settings } from "./settings.ts";
@@ -19,8 +20,11 @@ import {
  * 설정 화면이 읽고 쓰는 것. 응답에는 API 키 값을 싣지 않는다 — 저장 여부만.
  */
 
-/** 읽어 온 모델에 숨김 표시를 얹고, 직접 넣은 모델(과 저장한 기본 모델)을 뒤에 더한다. */
-function modelRows(info: ChatTargetInfo, saved: ModelVisibility): ChatSettingsModel[] {
+/**
+ * 읽어 온 모델에 숨김 표시를 얹고, 직접 넣은 모델(과 저장한 기본 모델)을 뒤에 더한다.
+ * 각 줄에는 context length 를 얹는다(직접 넣은 값 > 마지막 실행이 알려 준 값 > 목록의 값, 없으면 비운다).
+ */
+function modelRows(info: ChatTargetInfo, saved: ModelVisibility & { modelContext?: Record<string, number> }): ChatSettingsModel[] {
   const isHidden = hiddenModelTest(info, saved);
   const models: ChatSettingsModel[] = (info.models ?? []).map((model) => ({
     id: model.id,
@@ -28,6 +32,7 @@ function modelRows(info: ChatTargetInfo, saved: ModelVisibility): ChatSettingsMo
     ...(model.efforts?.length ? { efforts: model.efforts } : {}),
     source: "tool",
     hidden: isHidden(model.id),
+    ...(model.context ? { context: model.context } : {}),
   }));
   const known = new Set(models.map((model) => model.id));
   for (const added of [...(saved.defaultModel ? [saved.defaultModel] : []), ...saved.addedModels]) {
@@ -35,13 +40,15 @@ function modelRows(info: ChatTargetInfo, saved: ModelVisibility): ChatSettingsMo
     known.add(added);
     models.push({ id: added, label: added, source: "added", hidden: false });
   }
-  return models;
+  const reported = reportedContexts(info.id);
+  return models.map((model) => modelWithContext(model, saved.modelContext, reported));
 }
 
 async function toolView(id: ChatToolId, settings: Settings): Promise<ChatToolSettingsView> {
   const tool = settings.tools[id];
   // 끈 도구도 설치·설정 상태는 보여 준다.
   const info = await detectTarget(id, { quick: true });
+  const toolDefault = withModelContext(info, tool.modelContext, reportedContexts(id)).defaultContext;
   return {
     id,
     label: CHAT_TOOL_LABEL[id],
@@ -52,6 +59,7 @@ async function toolView(id: ChatToolId, settings: Settings): Promise<ChatToolSet
     models: modelRows(info, tool),
     ...(tool.defaultModel ? { defaultModel: tool.defaultModel } : {}),
     ...(info.defaultModel ? { toolDefaultModel: info.defaultModel } : {}),
+    ...(toolDefault ? { toolDefaultContext: toolDefault } : {}),
     ...(tool.defaultEffort ? { defaultEffort: tool.defaultEffort } : {}),
   };
 }

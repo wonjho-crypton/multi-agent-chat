@@ -208,6 +208,40 @@ describe("채팅 — 구독 한도 사용률", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("context length — Claude Code: 끝 줄의 modelUsage.<모델>.contextWindow 를 모델 이름과 함께 읽는다(없으면 기록도 없다)", () => {
+    // 실제 끝 줄에서 본 모양(값만 남기고 줄인 것).
+    const records = parseFixture("claude", "claude-result-context.jsonl");
+    assert.deepEqual(records.filter((r) => r.kind === "context"), [{ kind: "context", windows: { "claude-opus-5-5": 1_000_000 } }]);
+    assert.equal(parseFixture("claude", "claude-turn1.jsonl").some((r) => r.kind === "context"), false);
+    const result = (modelUsage: unknown) => parseCliLine("claude", JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "x", session_id: "s", modelUsage })).filter((r) => r.kind === "context");
+    assert.deepEqual(result({ a: { contextWindow: 200_000 }, b: { contextWindow: 1_000_000 }, c: { outputTokens: 5 } }), [{ kind: "context", windows: { a: 200_000, b: 1_000_000 } }]);
+    for (const none of [undefined, null, "x", {}, { a: {} }, { a: { contextWindow: 0 } }, { a: { contextWindow: "200000" } }, { a: { contextWindow: -1 } }]) assert.deepEqual(result(none), [], JSON.stringify(none));
+  });
+
+  it("context length — Codex: 세션 기록의 model_context_window(실행 시작 뒤의 마지막 값)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-codex-context-"));
+    try {
+      const day = path.join(dir, "2026", "12", "10");
+      fs.mkdirSync(day, { recursive: true });
+      // 실제 기록에서 본 줄 모양: task_started 의 payload.model_context_window, token_count 의 payload.info.model_context_window.
+      fs.copyFileSync(path.join(FIXTURES, "codex-rollout-context.jsonl"), path.join(day, "rollout-2026-12-10T14-00-00-ctx-0001.jsonl"));
+      const seen = readCodexLimits("ctx-0001", "2026-12-10T05:00:00.000Z", dir);
+      assert.equal(seen?.contextWindow, 258_400);
+      assert.equal(seen?.model, "gpt-6.1-terra");
+      assert.equal(seen?.limits?.[0].usedPct, 1);
+      // 한도 줄이 없어도 context length 만으로 값이 온다.
+      const only = (payload: unknown) => JSON.stringify({ timestamp: "2026-12-10T05:00:01.000Z", type: "event_msg", payload });
+      fs.writeFileSync(path.join(day, "rollout-2026-12-10T14-00-00-ctx-0002.jsonl"), [only({ type: "task_started", model_context_window: 475_000 }), "깨진 줄 \"model_context_window\""].join("\n"));
+      assert.deepEqual(readCodexLimits("ctx-0002", "2026-12-10T05:00:00.000Z", dir), { limits: [], contextWindow: 475_000 });
+      // 실행 시작 전의 줄, 숫자가 아닌 값은 읽지 않는다.
+      assert.equal(readCodexLimits("ctx-0002", "2026-12-10T06:00:00.000Z", dir), null);
+      fs.writeFileSync(path.join(day, "rollout-2026-12-10T14-00-00-ctx-0003.jsonl"), [only({ type: "task_started", model_context_window: "많음" }), only({ type: "token_count", info: { model_context_window: 0 } })].join("\n"));
+      assert.equal(readCodexLimits("ctx-0003", "2026-12-10T05:00:00.000Z", dir), null);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("채팅 — 토큰을 달러로 환산", () => {

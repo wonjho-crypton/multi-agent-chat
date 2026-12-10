@@ -5,8 +5,8 @@ import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Columns3, ListOrdered, Sli
 import type { ChatMeeting, ChatTargetId, ChatTargetInfo, MeetingSeat, MeetingSpeak } from "@/lib/chat/types";
 import { isPipelineMeeting, meetingSpeakToggle, movedSeatOrder, sanitizePreference, type TargetPreference } from "@/lib/chat/clientState";
 import { TargetRadios } from "./MeetingSetup";
-import { ModelPopover, SOFT_ACCENT_BORDER, chipDetail } from "./TargetPicker";
-import { ICON_BUTTON, TargetLogo, useTargetNames } from "./agentVisual";
+import { ModelPopover, SOFT_ACCENT_BORDER } from "./TargetPicker";
+import { ICON_BUTTON, TargetLogo, pickDetail, useTargetNames, type PickDetail } from "./agentVisual";
 
 export interface SeatModelChoice {
   target: ChatTargetId;
@@ -155,10 +155,8 @@ export function MeetingSeatsButton({
   const facilitatorSeat = meeting.facilitator.type === "seat" ? meeting.facilitator.seat : null;
   const infoOf = (seat: MeetingSeat): ChatTargetInfo =>
     targets.find((target) => target.id === seat.target) ?? { id: seat.target, label: seat.targetLabel ?? naming.label(seat.target), available: false };
-  const detailOf = (seat: MeetingSeat): string => {
-    const info = infoOf(seat);
-    return chipDetail(info, { model: seat.model, effort: seat.effort }) || [seat.model, seat.effort].filter(Boolean).join(" · ") || "기본";
-  };
+  // 그 자리가 보낼 모델 · 생각 수준 · context length.
+  const detailOf = (seat: MeetingSeat): PickDetail => pickDetail(infoOf(seat), { model: seat.model, effort: seat.effort });
 
   const editingSeat = editing ? (facilitatorSeat?.id === editing ? facilitatorSeat : meeting.seats.find((seat) => seat.id === editing)) ?? null : null;
 
@@ -196,10 +194,11 @@ export function MeetingSeatsButton({
           }}
           className="inline-flex min-h-11 w-[36%] min-w-0 shrink-0 items-center gap-1 rounded-md px-2 text-left text-[11px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:w-40"
           style={{ color: "var(--chat-text-secondary)" }}
-          aria-label={`${seat.name} 모델: ${targetName} (${detail}) · 바꾸기`}
-          title={`${targetName} · ${detail}`}
+          aria-label={`${seat.name} 모델: ${targetName} (${detail.text}) · 바꾸기`}
+          title={`${targetName} · ${detail.text}`}
         >
-          <span className="min-w-0 flex-1 truncate">{detail}</span>
+          <span className="min-w-0 flex-1 truncate">{detail.main}</span>
+          {detail.context && <span className="shrink-0 tabular-nums" style={{ color: "var(--chat-text-muted)" }} data-role="seat-context">{detail.context}</span>}
           <ChevronRight size={12} aria-hidden="true" className="shrink-0" style={{ color: "var(--chat-text-muted)" }} />
         </button>
         {facilitator || !onToggleSeat ? (

@@ -39,7 +39,7 @@ import { RoundStepper } from "./MeetingSetup";
 import { RunPanel } from "./RunPanel";
 import { SOFT_ACCENT_BORDER } from "./TargetPicker";
 import { UserBubble, answerGridStyle } from "./TurnView";
-import { AGENT_STATE_LABEL, AgentAvatar, ICON_BUTTON, TargetLogo, formatTokens, runAgentState, useTargetNames } from "./agentVisual";
+import { AGENT_STATE_LABEL, AgentAvatar, ICON_BUTTON, TargetLogo, formatTokens, pickDetail, runAgentState, useTargetNames } from "./agentVisual";
 import { AttachButton, AttachmentChips, InputIconButton, StopGlyph, pasteImageInto, type ComposerAttachment } from "./ComposerParts";
 
 const LINE_PX = 20;
@@ -470,7 +470,9 @@ export function MeetingSeatStrip({
         const active = run?.status === "running" || speakingIds.includes(seat.id);
         const usage = usageBySeat[seat.id];
         const breakdown = usageBreakdown(usage);
-        const detail = [pipeline ? `${index + 1}단계` : null, seat.name, facilitator ? "간사" : null, seat.targetLabel ?? naming.label(seat.target), seat.role, !facilitator && seat.off ? "쉼" : null, AGENT_STATE_LABEL[state], breakdown].filter(Boolean).join(" · ");
+        // 그 자리가 보낼 모델 · 생각 수준 · context length. 640px 이상에서만 이름 아래 한 줄로 보이고, 좁은 화면에서는 풀이 글(title·읽어 주는 글)에만 있다 — 자리 줄이 높아지지 않게.
+        const model = pickDetail(seatEdit?.targets.find((target) => target.id === seat.target), { model: seat.model, effort: seat.effort });
+        const detail = [pipeline ? `${index + 1}단계` : null, seat.name, facilitator ? "간사" : null, seat.targetLabel ?? naming.label(seat.target), model.text, seat.role, !facilitator && seat.off ? "쉼" : null, AGENT_STATE_LABEL[state], breakdown].filter(Boolean).join(" · ");
         // 참석자 자리만 켜고 끈다. 간사 자리는 버튼이 아니다.
         const toggle = facilitator ? undefined : onToggleSeat;
         const off = !facilitator && seat.off === true;
@@ -489,6 +491,10 @@ export function MeetingSeatStrip({
               aria-hidden="true"
             >
               {facilitator ? `간사 ${seat.name}` : seat.name}
+            </span>
+            <span className={`hidden h-3 w-full min-w-0 items-center justify-center gap-1 text-[10px] leading-3 transition-opacity duration-150 sm:flex ${dim}`} style={{ color: "var(--chat-text-muted)" }} aria-hidden="true" data-role="seat-model">
+              <span className="min-w-0 truncate">{model.main}</span>
+              {model.context && <span className="shrink-0 tabular-nums">{model.context}</span>}
             </span>
           </>
         );
