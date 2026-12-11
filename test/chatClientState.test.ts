@@ -1078,16 +1078,16 @@ test("자동 회의: 머리줄은 지금 바퀴/최대 바퀴와 하는 일을 �
   assert.equal(isAutoMeeting(meetingOf()), false);
   assert.equal(isAutoMeeting(null), false);
   assert.equal(meetingStatusText(autoMeetingOf({ state: "ready", topic: "", round: 0, next: undefined })), "주제를 기다리는 중");
-  assert.equal(meetingStatusText(autoMeetingOf()), "자동 진행 · 1/5 바퀴 · 간사 여는 중");
-  assert.equal(meetingStatusText(autoMeetingOf({ round: 2, next: { round: 2, seatId: "s2", part: "speak" } })), "자동 진행 · 2/5 바퀴 · Codex 2 발언 중");
-  assert.equal(meetingStatusText(autoMeetingOf({ round: 2, next: { round: 2, seatId: "f", part: "facilitate" } })), "자동 진행 · 2/5 바퀴 · 간사 정리 중");
-  assert.equal(meetingStatusText(autoMeetingOf({ round: 3, next: { round: 3, seatId: "f", part: "conclude" } })), "자동 진행 · 3/5 바퀴 · 간사 결론 작성 중");
-  assert.equal(meetingStatusText(autoMeetingOf({ next: { round: 1, seatId: "s1", part: "speak" }, speaking: ["s1", "s2"] })), "자동 진행 · 1/5 바퀴 · 2명 답하는 중 · 0/2");
-  assert.equal(meetingStatusText(autoMeetingOf({ state: "stopped", round: 2 })), "자동 진행 · 2/5 바퀴 · 멈춤");
-  assert.equal(meetingStatusText(autoMeetingOf({ state: "error", round: 2 })), "자동 진행 · 2/5 바퀴 · 오류로 멈춤");
+  assert.equal(meetingStatusText(autoMeetingOf()), "에이전트 회의 · 1/5 바퀴 · 간사 여는 중");
+  assert.equal(meetingStatusText(autoMeetingOf({ round: 2, next: { round: 2, seatId: "s2", part: "speak" } })), "에이전트 회의 · 2/5 바퀴 · Codex 2 발언 중");
+  assert.equal(meetingStatusText(autoMeetingOf({ round: 2, next: { round: 2, seatId: "f", part: "facilitate" } })), "에이전트 회의 · 2/5 바퀴 · 간사 정리 중");
+  assert.equal(meetingStatusText(autoMeetingOf({ round: 3, next: { round: 3, seatId: "f", part: "conclude" } })), "에이전트 회의 · 3/5 바퀴 · 간사 결론 작성 중");
+  assert.equal(meetingStatusText(autoMeetingOf({ next: { round: 1, seatId: "s1", part: "speak" }, speaking: ["s1", "s2"] })), "에이전트 회의 · 1/5 바퀴 · 2명 답하는 중 · 0/2");
+  assert.equal(meetingStatusText(autoMeetingOf({ state: "stopped", round: 2 })), "에이전트 회의 · 2/5 바퀴 · 멈춤");
+  assert.equal(meetingStatusText(autoMeetingOf({ state: "error", round: 2 })), "에이전트 회의 · 2/5 바퀴 · 오류로 멈춤");
   const ended = autoMeetingOf({ state: "done", round: 2, rounds: 2, next: undefined, auto: { goal: "출시 여부를 정한다", maxRounds: 5, on: false, ended: { rounds: 2 } } });
   assert.equal(isAutoRunning(ended), false);
-  assert.equal(meetingStatusText(ended), "자동 회의 끝남 · 2바퀴");
+  assert.equal(meetingStatusText(ended), "에이전트 회의 끝남 · 2바퀴");
   // 끝난 뒤 글을 보내 다시 돌면 보통 회의처럼 바퀴로 적는다.
   assert.equal(meetingStatusText({ ...ended, state: "running", round: 3, rounds: 3, next: { round: 3, seatId: "s1", part: "speak" } }), "3/3바퀴 · Codex 발언 중");
   assert.equal(meetingStatusText({ ...ended, round: 3, rounds: 3 }), "3/3바퀴 · 끝남");

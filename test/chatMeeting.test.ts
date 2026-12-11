@@ -857,7 +857,7 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     const opened = await meetings.createMeeting({ mode: "pipeline", seats: [{ target: "codex", role: "조사" }, { target: "claude", role: "정리" }], facilitator: { type: "none" }, rounds: 1, clientRequestId: rid() });
     assert.equal(opened.meeting.state, "ready");
     assert.equal(opened.meeting.mode, "pipeline");
-    assert.equal(opened.conversation.title, "단계 진행 · Codex, Claude Code");
+    assert.equal(opened.conversation.title, "릴레이 작업 · Codex, Claude Code");
     assert.ok(opened.meeting.workDir && fs.existsSync(opened.meeting.workDir));
     await assert.rejects(meetings.meetingAction(opened.conversation.id, { action: "remark", text: "", clientRequestId: rid() }), /보낼 내용을 입력해 주세요|과제를 입력해 주세요/);
     await meetings.meetingAction(opened.conversation.id, { action: "remark", text: "경쟁사 가격표 정리", clientRequestId: rid() });
@@ -1000,7 +1000,7 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     assert.equal(snap.runs[3].meta?.outputs, undefined);
     assert.equal(snap.meeting!.auto?.on, false);
     const pipeline = await meetings.createMeeting({ mode: "pipeline", seats: [{ target: "codex", role: "조사" }, { target: "codex", role: "정리" }], clientRequestId: rid() });
-    await assert.rejects(meetings.meetingAction(pipeline.conversation.id, { action: "writer", seatId: "s1" }), bad(400, /단계 진행/));
+    await assert.rejects(meetings.meetingAction(pipeline.conversation.id, { action: "writer", seatId: "s1" }), bad(400, /릴레이 작업/));
   });
 
   it("모델 간사: 바퀴마다 정리하고 마지막에 결론을 쓴다", async () => {
@@ -1203,7 +1203,7 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
 
     // 단계 진행은 단계 순서를 바꾸지 않는다.
     const pipe = await meetings.createMeeting({ mode: "pipeline", seats: [{ target: "codex", role: "초안" }, { target: "codex", role: "검토" }], clientRequestId: rid() });
-    await assert.rejects(meetings.meetingAction(pipe.conversation.id, { action: "reorder", seatIds: ["s2", "s1"] }), bad(400, "단계 진행에서는 순서를 바꾸지 않습니다."));
+    await assert.rejects(meetings.meetingAction(pipe.conversation.id, { action: "reorder", seatIds: ["s2", "s1"] }), bad(400, "릴레이 작업에서는 순서를 바꾸지 않습니다."));
     assert.deepEqual((await service.getSnapshot(pipe.conversation.id)).meeting!.seats.map((s) => s.role), ["초안", "검토"]);
     await assert.rejects(meetings.meetingAction("00000000-0000-4000-8000-000000000000", { action: "reorder", seatIds: [] }), bad(404, "대화를 찾지 못했습니다."));
   });
@@ -1693,7 +1693,7 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     await assert.rejects(meetings.createMeeting({ seats, facilitator: fac, auto: { goal: "목표", rules: "가".repeat(2001) }, clientRequestId: rid() }), bad(400, /2000자까지/));
     await assert.rejects(meetings.createMeeting({ seats, facilitator: fac, auto: { goal: "목표", maxRounds: 13 }, clientRequestId: rid() }), bad(400, /최대 바퀴는 1~12/));
     await assert.rejects(meetings.createMeeting({ seats, facilitator: fac, auto: { goal: "목표", maxRounds: 0 }, clientRequestId: rid() }), bad(400, /최대 바퀴는 1~12/));
-    await assert.rejects(meetings.createMeeting({ mode: "pipeline", seats: [{ target: "codex", role: "가" }, { target: "codex", role: "나" }], auto: { goal: "목표" }, clientRequestId: rid() }), bad(400, /단계 진행에는/));
+    await assert.rejects(meetings.createMeeting({ mode: "pipeline", seats: [{ target: "codex", role: "가" }, { target: "codex", role: "나" }], auto: { goal: "목표" }, clientRequestId: rid() }), bad(400, /릴레이 작업에는/));
     assert.equal((await meetings.createMeeting({ seats, facilitator: fac, auto: { goal: "목표", maxRounds: 12 }, clientRequestId: rid() })).meeting.rounds, 12);
   });
 
@@ -1714,7 +1714,7 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     assert.deepEqual(snap.meeting!.next, { round: 1, seatId: "f", part: "open" });
     assert.equal(snap.meeting!.auto?.on, true);
     assert.equal(snap.conversation.concluded, undefined);
-    await assert.rejects(meetings.meetingAction(id, { action: "more" }), bad(409, /자동 회의가 도는 중에는 바퀴를 더하지/));
+    await assert.rejects(meetings.meetingAction(id, { action: "more" }), bad(409, /에이전트 회의가 도는 중에는 바퀴를 더하지/));
     // 이어서: 간사(claude)는 되고 참석자 기획(codex)이 실패한다 — 간사가 연 뒤 그 자리에서 멈춘다.
     setMode("fail-codex");
     await meetings.meetingAction(id, { action: "resume" });
