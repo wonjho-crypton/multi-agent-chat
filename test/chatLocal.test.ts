@@ -713,6 +713,42 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     await assert.rejects(meetings.meetingAction(id, { action: "seatModel", seatId: "s2", target: "claude" }), (e: unknown) => service.toHttpError(e).status === 400 && service.toHttpError(e).body.error === "Claude Code: 설치 안 됨");
   });
 
+  it("작성 맡기기: 모델 서비스에는 회의록만 맡긴다 — 워드·엑셀·PPT 는 거절하고, 서비스가 받는 글에는 파일을 만들라는 말이 없다", async () => {
+    const created = await meetings.createMeeting({ seats: [{ target: "local", name: "가" }, { target: "codex", name: "나" }], clientRequestId: rid() });
+    const id = created.conversation.id;
+    await meetings.meetingAction(id, { action: "remark", text: "점심 메뉴", clientRequestId: rid() });
+    await waitMeetingDone(id);
+    const needsTool = (e: unknown) => service.toHttpError(e).status === 400 && /명령줄 도구.*만 만들 수 있습니다.*회의록만/.test(String(service.toHttpError(e).body.error));
+    // 서비스 자리·회의 밖 서비스 모두 파일은 거절한다. 거절한 요청은 아무것도 바꾸지 않는다.
+    await assert.rejects(meetings.meetingAction(id, { action: "conclude", seatId: "s1", outputs: ["docx"] }), needsTool);
+    await assert.rejects(meetings.meetingAction(id, { action: "conclude", seatId: "s1", outputs: ["minutes", "pptx"] }), needsTool);
+    await assert.rejects(meetings.meetingAction(id, { action: "conclude", writer: { target: "local" }, outputs: ["xlsx"] }), needsTool);
+    let snap = await service.getSnapshot(id);
+    assert.deepEqual([snap.meeting!.state, snap.meeting!.writer, snap.runs.length], ["done", undefined, 2]);
+    // 회의록은 서비스에 맡길 수 있다. 서비스가 받는 글: 앞 발언 전부, 도구가 없다는 말, 파일·작업 폴더 이야기는 없다.
+    const before = chats().length;
+    await meetings.meetingAction(id, { action: "conclude", seatId: "s1", outputs: ["minutes"], note: "세 줄로" });
+    snap = await waitMeetingDone(id);
+    assert.deepEqual(snap.runs.map((r) => `${r.meta?.seatName}:${r.meta?.part}:${r.target}:${r.status}`), ["가:speak:local:done", "나:speak:codex:done", "가:conclude:local:done"]);
+    assert.deepEqual(snap.runs[2].meta?.outputs, ["minutes"]);
+    assert.equal(chats().length, before + 1);
+    const minutes = chats().at(-1)!.body!.messages![0].content;
+    assert.ok(minutes.includes("회의 전체를 정리하십시오") && minutes.includes("사용자의 추가 지시: 세 줄로"));
+    assert.ok(minutes.includes(`(1바퀴 · 가) ${PIECES.join("")}`) && minutes.includes("(1바퀴 · 나) 코덱스의 답"));
+    assert.ok(minutes.includes("도구를 쓸 수 없습니다"));
+    assert.ok(!/파일을 만드십시오|작업 폴더|도구를 모두 쓸 수 있습니다|절대 경로/.test(minutes), minutes);
+    // 도구 자리에는 파일을 맡길 수 있다. 파일을 맡겨 둔 채 실패한 작성자를 서비스로 바꾸지는 못한다.
+    const sent = await meetings.meetingAction(id, { action: "conclude", seatId: "s2", outputs: ["docx"] });
+    assert.deepEqual(sent.meeting.next?.outputs, ["docx"]);
+    snap = await waitMeetingDone(id);
+    assert.equal(snap.runs[3].meta?.seatName, "나");
+    const prompt = codexPrompts().at(-1)!;
+    assert.ok(prompt.includes("워드(.docx) 파일을 만드십시오") && prompt.includes(`작업 폴더: ${snap.meeting!.workDir}`));
+    db.tx((d) => db.saveMeetingPlan(d, id, { ...db.getMeetingPlan(d, id)!, state: "error", conclude: "s2", write: { outputs: ["docx"] } }));
+    await assert.rejects(meetings.meetingAction(id, { action: "seatModel", seatId: "s2", target: "local" }), needsTool);
+    assert.equal((await service.getSnapshot(id)).meeting!.seats[1].target, "codex");
+  });
+
   it("서버 재시작으로 요청을 잃은 실행은 끊긴 것으로 끝난다", async () => {
     mode = "slow";
     const conv = service.createConversation();

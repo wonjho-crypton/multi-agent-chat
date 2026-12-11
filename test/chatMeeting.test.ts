@@ -94,6 +94,69 @@ describe("회의실 — 차례 계산", () => {
     assert.deepEqual(next.cursor, { round: 3, index: 0 });
   });
 
+  it("작성자: 자동 회의의 결론 자리는 작성자, 없거나 사라졌으면 간사. 간사의 결정으로 결론에 갈 때도 같다", () => {
+    const fac = { type: "seat" as const, seat: { id: "f", target: "claude" as const, name: "간사" } };
+    const auto = { goal: "g", maxRounds: 1, on: true, next: { mode: "sequential" as const } };
+    const at = (writer?: StoredMeeting["writer"]) => settle(plan({ state: "running", rounds: 1, facilitator: fac, auto, passed: ["s1", "s2"], cursor: { round: 1, index: 2 }, ...(writer ? { writer } : {}) })).step;
+    assert.equal(at()?.seatId, "f");
+    assert.deepEqual(at({ seatId: "s2" }), { seatId: "s2", part: "conclude", round: 1 });
+    assert.equal(at({ seatId: "w", seat: { id: "w", target: "agy", name: "Agy" } })?.seatId, "w");
+    assert.equal(at({ seatId: "s9" })?.seatId, "f");
+    const decided = afterFacilitatorStep(plan({ state: "running", rounds: 3, facilitator: fac, auto: { ...auto, maxRounds: 3 }, writer: { seatId: "s1" } }), { seatId: "f", part: "facilitate", round: 1 }, '```json\n{"next":"conclude"}\n```');
+    assert.equal(decided.plan.conclude, "s1");
+    // 자동이 아닌 옛 회의의 마지막 결론은 예전처럼 간사가 쓴다.
+    assert.equal(settle(plan({ state: "running", rounds: 1, facilitator: fac, writer: { seatId: "s1" }, passed: ["s1", "s2"], cursor: { round: 1, index: 2 } })).step?.seatId, "f");
+    // 맡긴 작성이 끝나면 만들 것·추가 지시도 함께 지운다. 화면용 상태에는 만들고 있는 것이 실린다.
+    const writing = plan({ state: "running", cursor: { round: 3, index: 0 }, conclude: "s2", write: { outputs: ["pptx"], note: "짧게" }, writer: { seatId: "s2" } });
+    assert.deepEqual(publicMeeting(writing).next, { round: 2, seatId: "s2", part: "conclude", outputs: ["pptx"] });
+    assert.deepEqual(publicMeeting(writing).writer, { seatId: "s2" });
+    const ended = afterStep(settle(writing).plan, settle(writing).step as MeetingStep);
+    assert.deepEqual([ended.state, ended.conclude, ended.write, ended.writer], ["done", undefined, undefined, { seatId: "s2" }]);
+  });
+
+  it("작성 요청문: 파일을 고르면 실제 파일·다시 열어 확인·절대 경로를 적고, 글자 수는 화면 글에만 건다. 회사 양식 같은 바깥 지침은 넣지 않는다", () => {
+    const p = { ...plan({ state: "running", rounds: 1 }), workDir: "/w/room1" };
+    const resting = { ...p.seats[1], off: true };
+    const make = (write?: { outputs?: ("minutes" | "docx" | "xlsx" | "pptx")[]; note?: string }, who: Parameters<typeof buildMeetingPrompt>[0]["seat"] = resting) =>
+      buildMeetingPrompt({ plan: { ...p, seats: [p.seats[0], resting] }, seat: who, step: { seatId: who.id, part: "conclude", round: 1 }, transcript: [], ...(write ? { write } : {}) }).prompt;
+    const plain = make();
+    assert.equal(make({ outputs: ["minutes"] }), plain);
+    assert.match(plain, /회의 전체를 정리하십시오/);
+    assert.doesNotMatch(plain, /파일을 만드십시오|SKILL\.md|쉬는 중/);
+    const files = make({ outputs: ["docx", "xlsx"], note: "표는 세로로" });
+    assert.match(files, /워드\(\.docx\), 엑셀\(\.xlsx\) 파일을 만드십시오/);
+    assert.match(files, /다시 열어/);
+    assert.match(files, /지어내지 마십시오/);
+    assert.match(files, /화면에는 만든 파일과 그 안에 담은 핵심만 짧게/);
+    assert.match(files, /1500자 안팎[\s\S]*파일 내용에는 적용하지 않습니다/);
+    assert.match(files, /위에서 맡긴 파일은 의견이나 제안으로 대신하지 말고 직접 끝까지 만드십시오/);
+    assert.match(files, /사용자의 추가 지시: 표는 세로로/);
+    assert.doesNotMatch(files, /회의 전체를 정리하십시오|시킨 작업이 없으면|SKILL\.md|양식/);
+    const both = make({ outputs: ["minutes", "pptx"] });
+    assert.match(both, /PPT\(\.pptx\) 파일을 만드십시오/);
+    assert.match(both, /화면에는 회의록을 쓰십시오\. 회의 전체를 정리하십시오/);
+    assert.doesNotMatch(both, /SKILL\.md|양식/);
+    // 회의에 앉지 않은 작성자("w")는 참석자가 아니라 작성자로 부른다.
+    const outside = { id: "w", target: "agy" as const, name: "Agy" };
+    assert.match(make({ outputs: ["pptx"] }, outside), /당신은 이 회의의 작성자 "Agy"입니다\. 회의에는 참석하지 않았습니다/);
+    // 모델 서비스는 파일을 만들지 못한다 — 파일을 맡긴 작성이 서비스로 가도 회의록으로 쓰고, 만들 수 있다고 적지 않는다.
+    const svc = { id: "w", target: "svc:abc" as const, targetLabel: "가 서버", name: "가 서버" };
+    const text = make({ outputs: ["docx"] }, svc);
+    assert.match(text, /회의 전체를 정리하십시오/);
+    assert.match(text, /도구를 쓸 수 없습니다/);
+    assert.doesNotMatch(text, /파일을 만드십시오|작업 폴더|\/w\/room1|다시 열어/);
+    setLanguageSource(() => "en");
+    try {
+      const english = make({ outputs: ["minutes", "docx", "xlsx", "pptx"], note: "keep it short" });
+      assert.match(english, /Create Word \(\.docx\), Excel \(\.xlsx\), PowerPoint \(\.pptx\) from what was said/);
+      assert.match(english, /On screen, write the minutes\. Summarize the whole meeting/);
+      assert.match(english, /Extra instruction from the user: keep it short/);
+      assert.doesNotMatch(english.replace("주제", "").replace(/찬성|반대/g, ""), /[가-힣]/);
+    } finally {
+      setLanguageSource(() => "ko");
+    }
+  });
+
   it("화면용 상태: 지금 바퀴와 다음 차례", () => {
     const mid = publicMeeting(plan({ cursor: { round: 1, index: 1 } }));
     assert.equal(mid.round, 1);
@@ -852,6 +915,92 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     assert.equal(speakers(snap)[6], "3:s2:conclude:done");
     assert.match(calls()[6].find((a) => a.includes("[회의]")) ?? "", /회의 전체를 정리하십시오/);
     await assert.rejects(() => meetings.meetingAction(id, { action: "more", rounds: 8 }), /모두 합쳐 10까지/);
+  });
+
+  it("작성 맡기기: 쉬는 자리·회의 밖 모델·여러 형식. 작성자가 기억되고, 실패하면 이어서가 같은 일을 다시 한다", async () => {
+    const opened = await meetings.createMeeting({ seats: [{ target: "codex" }, { target: "claude" }], clientRequestId: rid() });
+    const id = opened.conversation.id;
+    await assert.rejects(meetings.meetingAction(id, { action: "conclude", seatId: "s1" }), bad(409, /주제를 먼저/));
+    await meetings.meetingAction(id, { action: "seat", seatId: "s2", active: false });
+    await meetings.meetingAction(id, { action: "remark", text: "설 연휴 여행지", clientRequestId: rid() });
+    let snap = await waitState(id, "done");
+    const lastPrompt = () => calls()[calls().length - 1].find((a) => a.includes("[회의]")) ?? "";
+    const concluded = (count: number) => waitState(id, (m, s) => m.state === "done" && s.runs.length === count && s.runs.every((r) => r.status !== "running"));
+
+    // 쉬는 자리에 PPT 와 회의록을 맡긴다. 쉼은 그대로다.
+    const sent = await meetings.meetingAction(id, { action: "conclude", seatId: "s2", outputs: ["pptx", "minutes"], note: "표지는 빼고" });
+    assert.deepEqual(sent.meeting.next, { round: 1, seatId: "s2", part: "conclude", outputs: ["minutes", "pptx"] });
+    await assert.rejects(meetings.meetingAction(id, { action: "conclude", seatId: "s1" }), bad(409, /./));
+    snap = await concluded(2);
+    assert.deepEqual(snap.runs[1].meta, { seatId: "s2", seatName: "Claude Code", round: 1, part: "conclude", outputs: ["minutes", "pptx"], note: "표지는 빼고" });
+    assert.deepEqual(snap.meeting!.writer, { seatId: "s2" });
+    assert.equal(snap.meeting!.seats[1].off, true);
+    assert.match(lastPrompt(), /PPT\(\.pptx\) 파일을 만드십시오/);
+    assert.match(lastPrompt(), /사용자의 추가 지시: 표지는 빼고/);
+    assert.ok(lastPrompt().includes(`작업 폴더: ${snap.meeting!.workDir}`));
+    assert.doesNotMatch(lastPrompt(), /쉬는 중/);
+    assert.equal(db.getMeetingPlan(db.chatDb(), id)!.write, undefined);
+
+    // 회의에 없는 모델: 자리는 늘지 않고 "w" 로 쓴다. 이름은 다른 자리와 겹치지 않는다.
+    snap = (await meetings.meetingAction(id, { action: "conclude", writer: { target: "codex", model: "gpt-6-luna" }, outputs: ["xlsx"] }), await concluded(3));
+    assert.equal(snap.meeting!.seats.length, 2);
+    assert.deepEqual(snap.meeting!.writer, { seatId: "w", seat: { id: "w", target: "codex", model: "gpt-6-luna", name: "Codex 2" } });
+    assert.equal(snap.runs[2].meta?.seatId, "w");
+    assert.equal(snap.runs[2].target, "codex");
+    assert.ok(calls()[calls().length - 1].includes("gpt-6-luna"));
+    assert.match(lastPrompt(), /작성자 "Codex 2"입니다/);
+    // 작성자는 회의의 작업 폴더에서 돌고, 앞 발언을 발언록으로 받는다.
+    assert.equal(calls()[calls().length - 1][calls()[calls().length - 1].indexOf("-C") + 1], snap.meeting!.workDir);
+    assert.match(lastPrompt(), /\(1바퀴 · Codex\) 발언-1/);
+
+    // 실패: 이어서 하면 같은 작성자가 같은 것을 다시 만든다.
+    setMode("fail");
+    await meetings.meetingAction(id, { action: "conclude", seatId: "w", outputs: ["docx"], note: "한 쪽으로" });
+    snap = await waitState(id, "error");
+    setMode("normal");
+    await meetings.meetingAction(id, { action: "resume" });
+    snap = await concluded(5);
+    assert.deepEqual(snap.runs.slice(3).map((r) => `${r.meta?.seatId}:${r.meta?.outputs}:${r.meta?.note}:${r.status}`), ["w:docx:한 쪽으로:error", "w:docx:한 쪽으로:done"]);
+
+    // 다른 자리로 바꿔도 회의 밖 모델의 자리는 남는다(지난 발언의 이름·토큰). 다음 글에는 켜진 참석자만 답한다.
+    await meetings.meetingAction(id, { action: "writer", seatId: "s1" });
+    await meetings.meetingAction(id, { action: "remark", text: "더 싼 곳", clientRequestId: rid() });
+    snap = await concluded(6);
+    assert.equal(snap.runs[5].meta?.seatId, "s1");
+    assert.equal(snap.meeting!.writer?.seatId, "s1");
+    assert.equal(snap.meeting!.writer?.seat?.name, "Codex 2");
+    // 회의 밖 작성자의 모델도 자리처럼 바꾼다.
+    const changed = await meetings.meetingAction(id, { action: "seatModel", seatId: "w", target: "agy" });
+    assert.deepEqual([changed.meeting.writer?.seat?.target, changed.meeting.writer?.seat?.name], ["agy", "Agy"]);
+
+    for (const wrong of [{ seatId: "s9" }, { seatId: "f" }, {}, { seatId: "s1", writer: { target: "codex" } }]) {
+      await assert.rejects(meetings.meetingAction(id, { action: "conclude", ...wrong }), bad(400, /자리를 다시/));
+    }
+    await assert.rejects(meetings.meetingAction(id, { action: "conclude", writer: { target: "codex", model: "없는-모델" } }), bad(400, /./));
+    await assert.rejects(meetings.meetingAction(id, { action: "conclude", seatId: "s1", outputs: [] }), bad(400, /무엇을 만들지/));
+    await assert.rejects(meetings.meetingAction(id, { action: "conclude", seatId: "s1", outputs: ["pdf"] }), bad(400, /무엇을 만들지/));
+    await assert.rejects(meetings.meetingAction(id, { action: "conclude", seatId: "s1", note: "가".repeat(1001) }), bad(400, /추가 지시은\(는\) 1000자/));
+  });
+
+  it("작성자: 자동 회의의 결론은 정해 둔 작성자가 쓴다. 단계 진행에는 없다", async () => {
+    const opened = await meetings.createMeeting({
+      seats: [{ target: "codex", name: "기획" }, { target: "codex", name: "개발" }],
+      facilitator: { type: "seat", seat: { target: "claude" } },
+      auto: { goal: "정하기", maxRounds: 1 },
+      clientRequestId: rid(),
+    });
+    const id = opened.conversation.id;
+    const set = await meetings.meetingAction(id, { action: "writer", writer: { target: "agy" } });
+    assert.equal(set.meeting.state, "ready");
+    assert.equal(set.meeting.writer?.seat?.name, "Agy");
+    await meetings.meetingAction(id, { action: "remark", text: "주제", clientRequestId: rid() });
+    const snap = await waitState(id, "done");
+    assert.deepEqual(speakers(snap), ["1:f:open:done", "1:s1:speak:done", "1:s2:speak:done", "1:w:conclude:done"]);
+    assert.equal(snap.runs[3].target, "agy");
+    assert.equal(snap.runs[3].meta?.outputs, undefined);
+    assert.equal(snap.meeting!.auto?.on, false);
+    const pipeline = await meetings.createMeeting({ mode: "pipeline", seats: [{ target: "codex", role: "조사" }, { target: "codex", role: "정리" }], clientRequestId: rid() });
+    await assert.rejects(meetings.meetingAction(pipeline.conversation.id, { action: "writer", seatId: "s1" }), bad(400, /단계 진행/));
   });
 
   it("모델 간사: 바퀴마다 정리하고 마지막에 결론을 쓴다", async () => {

@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type RefObject } from "react";
-import { Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Flag, Folder, Loader2, Play, Repeat, SendHorizontal, User, X } from "lucide-react";
+import { Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, Loader2, Play, Repeat, SendHorizontal, User, X } from "lucide-react";
 import {
   CHAT_LIMITS,
   type ChatMeeting,
@@ -14,13 +14,14 @@ import {
 } from "@/lib/chat/types";
 import {
   isAutoMeeting,
+  isAutoRunning,
   isMeetingReady,
   isOpenMeeting,
   isPipelineMeeting,
-  meetingConcludeSeats,
   meetingFacilitatorLabel,
   meetingStatusText,
   meetingStripSeatCount,
+  outsideWriterSeat,
   pipelineStatusText,
   SPEAK_TOGGLE_IN_PANEL_SEATS,
   shortWorkDir,
@@ -37,6 +38,7 @@ import {
 import { MeetingSeatsButton, SpeakToggle, type SeatModelChoice } from "./MeetingSeatsPanel";
 import { RoundStepper } from "./MeetingSetup";
 import { RunPanel } from "./RunPanel";
+import { WriterButton, type WriterPicker } from "./WriterPanel";
 import { SOFT_ACCENT_BORDER } from "./TargetPicker";
 import { UserBubble, answerGridStyle } from "./TurnView";
 import { AGENT_STATE_LABEL, AgentAvatar, ICON_BUTTON, TargetLogo, formatTokens, pickDetail, runAgentState, useTargetNames } from "./agentVisual";
@@ -439,7 +441,9 @@ export function MeetingSeatStrip({
 }) {
   const naming = useTargetNames();
   const facilitatorSeat = meeting.facilitator.type === "seat" ? meeting.facilitator.seat : null;
-  const entries = [...meeting.seats.map((seat) => ({ seat, facilitator: false })), ...(facilitatorSeat ? [{ seat: facilitatorSeat, facilitator: true }] : [])];
+  // 회의에 없는 모델을 작성자로 골랐으면 간사처럼 줄 끝에 함께 보인다(켜고 끄는 자리가 아니다).
+  const writerSeat = outsideWriterSeat(meeting, latestBySeat);
+  const entries = [...meeting.seats.map((seat) => ({ seat, facilitator: false })), ...(facilitatorSeat ? [{ seat: facilitatorSeat, facilitator: true }] : []), ...(writerSeat ? [{ seat: writerSeat, facilitator: true }] : [])];
   // 동시 차례에는 답하는 자리가 여럿이다(meeting.speaking). 차례로 돌 때는 다음 발언 자리 하나.
   const speakingIds = meeting.state !== "running" ? [] : meeting.speaking?.length ? meeting.speaking : meeting.next ? [meeting.next.seatId] : [];
   // 좁은 화면에서 자리가 많으면 발언 방식 토글을 패널 안에 둔다(패널 단추가 있을 때만).
@@ -466,7 +470,7 @@ export function MeetingSeatStrip({
         const breakdown = usageBreakdown(usage);
         // 그 자리가 보낼 모델 · 생각 수준 · context length. 640px 이상에서만 이름 아래 한 줄로 보이고, 좁은 화면에서는 풀이 글(title·읽어 주는 글)에만 있다 — 자리 줄이 높아지지 않게.
         const model = pickDetail(seatEdit?.targets.find((target) => target.id === seat.target), { model: seat.model, effort: seat.effort });
-        const detail = [pipeline ? t("run.step", { step: index + 1 }) : null, seat.name, facilitator ? t("meeting.facilitator") : null, seat.targetLabel ?? naming.label(seat.target), model.text, seat.role, !facilitator && seat.off ? t("seat.off") : null, AGENT_STATE_LABEL[state], breakdown].filter(Boolean).join(" · ");
+        const detail = [pipeline ? t("run.step", { step: index + 1 }) : null, seat.name, facilitator ? (seat === writerSeat ? t("writer.who") : t("meeting.facilitator")) : null, seat.targetLabel ?? naming.label(seat.target), model.text, seat.role, !facilitator && seat.off ? t("seat.off") : null, AGENT_STATE_LABEL[state], breakdown].filter(Boolean).join(" · ");
         // 참석자 자리만 켜고 끈다. 간사 자리는 버튼이 아니다.
         const toggle = facilitator ? undefined : onToggleSeat;
         const off = !facilitator && seat.off === true;
@@ -484,7 +488,7 @@ export function MeetingSeatStrip({
               style={{ color: active ? "var(--chat-accent)" : "var(--chat-text-secondary)" }}
               aria-hidden="true"
             >
-              {facilitator ? t("meeting.facilitator.seat", { name: seat.name }) : seat.name}
+              {facilitator ? t(seat === writerSeat ? "writer.seat" : "meeting.facilitator.seat", { name: seat.name }) : seat.name}
             </span>
             <span className={`hidden h-3 w-full min-w-0 items-center justify-center gap-1 text-[10px] leading-3 transition-opacity duration-150 sm:flex ${dim}`} style={{ color: "var(--chat-text-muted)" }} aria-hidden="true" data-role="seat-model">
               <span className="min-w-0 truncate">{model.main}</span>
@@ -677,9 +681,10 @@ export type MeetingControlRequest =
  * 모델 칩은 없다 — 누가 말할지는 회의를 만들 때 정했다.
  * 주제를 받기 전(ready): 조작 버튼 없이 입력창과 "시작"만 둔다. 보낸 첫 글이 주제(단계 진행은 과제)가 되어 시작한다.
  * 진행 중: "멈춤". 멈춤·오류: "이어서". 단계 진행이 끝남: t("action.onceMore")(전 단계를 한 번 더). 결론 정리·다음 바퀴는 단계 진행에 없다(서버가 받지 않는다).
- * 열린 회의(meeting.open)의 내 차례: t("action.onceMore")(글 없이 참석자끼리 한 번 더) · "정리"(결론을 쓸 자리 고르기 — 목록은 입력 상자 위로 열린다).
+ * 열린 회의(meeting.open)의 내 차례: t("action.onceMore")(글 없이 참석자끼리 한 번 더) · "작성 맡기기"(누가 · 무엇을 · 추가 지시 — WriterPanel.tsx, 입력 상자 위로 열린다).
+ *   작성 맡기기는 진행 중이 아닐 때 늘 있다(끝남·내 차례·멈춤·오류). 자동 회의가 도는 중이거나 시작하기 전에는 같은 단추가 결론을 쓸 작성자만 정한다.
  *   바퀴 수 조절은 없고, 글을 보낼 때도 rounds 를 싣지 않는다.
- * 좁은 화면(640px 미만)에서는 글을 적는 동안 t("action.onceMore")·"정리"를 감춰 입력칸을 넓힌다. "멈춤"·"이어서"는 늘 보인다.
+ * 좁은 화면(640px 미만)에서는 글을 적는 동안 t("action.onceMore")·"작성 맡기기"를 감춰 입력칸을 넓힌다. "멈춤"·"이어서"는 늘 보인다.
  */
 export function MeetingBar({
   meeting,
@@ -696,8 +701,11 @@ export function MeetingBar({
   onAddFiles,
   onRemoveAttachment,
   textareaRef,
+  writerPicker,
 }: {
   meeting: ChatMeeting;
+  /** 작성 맡기기에서 회의에 없는 모델을 고를 때 쓰는 목록(참석자 패널과 같은 것). */
+  writerPicker: WriterPicker;
   text: string;
   onTextChange: (value: string) => void;
   /** 내 글 보내기. rounds 는 바퀴를 정해 둔 옛 회의가 끝났을 때 이어 돌릴 바퀴 수(열린 회의는 싣지 않는다). */
@@ -716,11 +724,7 @@ export function MeetingBar({
   onRemoveAttachment: (localId: string) => void;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
 }) {
-  const naming = useTargetNames();
   const [extra, setExtra] = useState(1);
-  const [concludeOpen, setConcludeOpen] = useState(false);
-  const concludeMenuRef = useRef<HTMLDivElement>(null);
-  const concludeButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const area = textareaRef.current;
@@ -740,27 +744,6 @@ export function MeetingBar({
     area.setSelectionRange(area.value.length, area.value.length);
   }, [ready, textareaRef]);
 
-  useEffect(() => {
-    if (!concludeOpen) return;
-    concludeMenuRef.current?.querySelector<HTMLButtonElement>("[role='menuitem']")?.focus();
-    const onPointer = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (concludeMenuRef.current?.contains(target) || concludeButtonRef.current?.contains(target)) return;
-      setConcludeOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setConcludeOpen(false);
-      concludeButtonRef.current?.focus();
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [concludeOpen]);
-
   const state = meeting.state;
   const pipeline = isPipelineMeeting(meeting);
   const open = isOpenMeeting(meeting);
@@ -773,19 +756,30 @@ export function MeetingBar({
   // 주제(과제)는 글이 있어야 한다. 그 뒤에는 자료만 보내도 된다.
   const canRemark = (hasText || (hasFiles && !ready)) && !locked && !uploading;
   const remark = () => { if (canRemark) onRemark(open ? undefined : state === "done" ? (pipeline || auto ? 1 : extra) : undefined); };
-  // 결론은 계약상 끝남·내 차례·멈춤에서 맡길 수 있다. 단계 진행에는 없다(마지막 단계의 결과가 결론이다).
-  const canConclude = !pipeline && (state === "done" || state === "waiting" || state === "stopped");
+  // 작성은 진행 중이 아닐 때 맡긴다(오류로 멈춘 뒤에도 — 작성자가 실패했으면 다른 작성자에게 다시 맡긴다). 단계 진행에는 없다(마지막 단계의 결과가 결론이다).
+  // 자동 회의가 도는 중이거나 시작하기 전에는 결론을 쓸 작성자만 정해 둔다.
+  const remember = isAutoRunning(meeting) && (ready || state === "running");
+  const canWrite = !pipeline && (remember || (!ready && state !== "running"));
   // 입력칸에 적는 것: 주제를 받기 전에는 주제(과제), 그 뒤에는 내 발언(지시). 열린 회의는 채팅처럼 "글".
   const kind = ready ? (pipeline ? "task" : "topic") : pipeline ? "instruction" : open ? "message" : "remark";
   const noun = t(`remark.noun.${kind}`);
-  const concludeSeats = meetingConcludeSeats(meeting);
-  const facilitatorSeatId = meeting.facilitator.type === "seat" ? meeting.facilitator.seat.id : null;
   const sendLabel = sending ? t("send.sending") : retrying ? t("send.retry") : ready ? t("send.start") : open ? t("send.send") : noun;
   const sendTitle = retrying ? t(`remark.retry.${kind}`) : ready ? t(`remark.start.${kind}`) : open ? t("send.send") : t(`remark.send.${kind}`);
   // 글을 적는 동안 좁은 화면에서 감추는 버튼(글 없이 돌리기·결론 맡기기). 멈춤·이어서에는 붙이지 않는다.
   const tuck = hasText ? "max-sm:hidden" : "";
   const moreLabel = extra === 1 ? t("meeting.more.one") : t("meeting.more.many", { n: extra });
-  const showConclude = canConclude && concludeSeats.length > 0;
+  const writerButton = (
+    <WriterButton
+      key={remember ? "remember" : "write"}
+      meeting={meeting}
+      picker={writerPicker}
+      remember={remember}
+      disabled={locked}
+      className={ready ? "" : tuck}
+      onStart={(request) => onAction({ action: "conclude", ...request })}
+      onRemember={(request) => onAction({ action: "writer", ...request })}
+    />
+  );
 
   return (
     <div className="border-t px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:px-5" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
@@ -803,33 +797,6 @@ export function MeetingBar({
         )}
         <AttachmentChips attachments={attachments} onRemove={onRemoveAttachment} />
         <div className="relative min-w-0">
-          {concludeOpen && showConclude && (
-            <div
-              ref={concludeMenuRef}
-              role="menu"
-              aria-label={t("meeting.concludeSeat")}
-              className="absolute bottom-full right-0 z-40 mb-1 flex max-h-[min(60vh,20rem)] w-[min(240px,100%)] flex-col overflow-y-auto rounded-lg border p-1 shadow-[var(--chat-shadow)]"
-              style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
-            >
-              {concludeSeats.map((seat) => {
-                const detail = seat.id === facilitatorSeatId ? t("meeting.facilitator") : seat.role;
-                return (
-                  <button
-                    key={seat.id}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => { setConcludeOpen(false); onAction({ action: "conclude", seatId: seat.id }); }}
-                    title={[seat.name, seat.targetLabel ?? naming.label(seat.target), detail].filter(Boolean).join(" · ")}
-                    className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[11px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8"
-                  >
-                    <TargetLogo target={seat.target} name={seat.targetLabel} size={14} />
-                    <span className="min-w-0 truncate font-semibold">{seat.name}</span>
-                    {detail && <span className="min-w-0 flex-1 truncate text-[10px]" style={{ color: "var(--chat-text-muted)" }}>{detail}</span>}
-                  </button>
-                );
-              })}
-            </div>
-          )}
           <div
             className="flex w-full min-w-0 items-end gap-1 rounded-2xl border p-1.5 shadow-[var(--chat-shadow)] transition-shadow duration-150 focus-within:ring-1 focus-within:ring-[var(--chat-focus)]"
             style={{ borderColor: "var(--chat-border)", background: "var(--chat-bg)" }}
@@ -856,6 +823,7 @@ export function MeetingBar({
               className="min-h-11 min-w-0 flex-1 resize-none bg-transparent px-1 py-2.5 text-[16px] leading-6 outline-none placeholder:text-[var(--chat-text-muted)] sm:min-h-9 sm:py-2 md:text-sm md:leading-5"
               style={{ color: "var(--chat-text)", caretColor: "var(--chat-accent)" }}
             />
+            {ready && canWrite && writerButton}
             {!ready && (
               <div className="flex shrink-0 items-end gap-1" role="group" aria-label={pipeline ? t("controls.pipeline") : t("controls.meeting")}>
                 {state === "running" && (
@@ -901,19 +869,7 @@ export function MeetingBar({
                     </InputIconButton>
                   </>
                 )}
-                {showConclude && (
-                  <InputIconButton
-                    ref={concludeButtonRef}
-                    label={open || auto ? t("action.conclude") : t("action.concludeFull")}
-                    className={tuck}
-                    onClick={() => setConcludeOpen((current) => !current)}
-                    disabled={locked}
-                    aria-expanded={concludeOpen}
-                    aria-haspopup="menu"
-                  >
-                    <Flag size={18} aria-hidden="true" />
-                  </InputIconButton>
-                )}
+                {canWrite && writerButton}
               </div>
             )}
             <button

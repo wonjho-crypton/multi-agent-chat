@@ -20,6 +20,7 @@ import type {
   CreateMeetingResponse,
   MeetingActionResponse,
   MeetingMode,
+  MeetingOutput,
   MeetingSeat,
   MeetingSeatInput,
   MeetingSpeak,
@@ -232,6 +233,7 @@ export function applyMeetingResponse(state: ChatClientState, response: MeetingAc
 /** 자리 id → 자리. 모델 간사("f")도 찾는다. */
 export function meetingSeat(meeting: ChatMeeting, seatId: string): MeetingSeat | undefined {
   if (meeting.facilitator.type === "seat" && meeting.facilitator.seat.id === seatId) return meeting.facilitator.seat;
+  if (meeting.writer?.seat?.id === seatId) return meeting.writer.seat;
   return meeting.seats.find((seat) => seat.id === seatId);
 }
 
@@ -314,6 +316,35 @@ export function meetingStripSeatCount(meeting: ChatMeeting): number {
   return meeting.seats.length + (meeting.facilitator.type === "none" ? 0 : 1);
 }
 
+/** 참석하지 않고 작성만 맡은 모델의 자리. 지금 작성자로 정해 두었거나 쓴 발언이 있을 때만(자리 줄·토큰에 보인다). */
+export function outsideWriterSeat(meeting: ChatMeeting, latestBySeat: Record<string, ChatRun>): MeetingSeat | null {
+  const seat = meeting.writer?.seat;
+  return seat && (meeting.writer?.seatId === seat.id || latestBySeat[seat.id]) ? seat : null;
+}
+
+/** 작성 맡기기에서 처음에 골라 둘 자리: 이 회의에서 마지막으로 고른 작성자, 없으면 간사, 간사도 없으면 첫 자리. */
+export function meetingWriterSeatId(meeting: ChatMeeting): string {
+  const chosen = meeting.writer?.seatId;
+  return chosen && meetingSeat(meeting, chosen) ? chosen : meetingConcludeSeats(meeting)[0]?.id ?? "";
+}
+
+const MEETING_OUTPUT_LABEL = messageMap({ minutes: "output.minutes", docx: "output.docx", xlsx: "output.xlsx", pptx: "output.pptx" });
+
+/** 만들 것 하나의 이름("회의록", "워드"). */
+export function meetingOutputLabel(output: MeetingOutput): string {
+  return MEETING_OUTPUT_LABEL[output];
+}
+
+/** 작성을 맡긴 것의 이름("회의록 · PPT"). 옛 결론 정리(outputs 없음)와 자동 회의의 결론은 "결론". */
+export function meetingOutputsLabel(outputs: readonly MeetingOutput[] | undefined): string {
+  return outputs?.length ? outputs.map(meetingOutputLabel).join(" · ") : t("run.part.conclude");
+}
+
+/** 워드·엑셀·PPT 를 맡길 수 있는 대상인지: 명령줄 도구만 파일을 만든다. 모델 서비스에는 회의록만 맡긴다. */
+export function canMakeFiles(target: ChatTargetId): boolean {
+  return !isServiceId(target);
+}
+
 /** 결론을 맡길 수 있는 자리. 모델 간사가 있으면 맨 앞. */
 export function meetingConcludeSeats(meeting: ChatMeeting): MeetingSeat[] {
   return meeting.facilitator.type === "seat" ? [meeting.facilitator.seat, ...meeting.seats] : meeting.seats;
@@ -327,6 +358,11 @@ export function meetingFacilitatorLabel(meeting: ChatMeeting): string | null {
 }
 
 const MEETING_PART_DOING = messageMap({ speak: "meeting.doing.speak", facilitate: "meeting.doing.facilitate", conclude: "meeting.doing.conclude", open: "meeting.doing.open" });
+
+/** 지금 하는 일. 맡긴 작성이면 만들고 있는 것을 적는다("회의록 · PPT 작성 중"). */
+function partDoing(next: NonNullable<ChatMeeting["next"]>): string {
+  return next.part === "conclude" && next.outputs?.length ? t("meeting.doing.writing", { what: meetingOutputsLabel(next.outputs) }) : MEETING_PART_DOING[next.part];
+}
 
 /** 방은 열렸고 첫 글(주제·과제)을 아직 받지 않았는지. 이때는 발언이 없고 아래 입력창만 둔다. */
 export function isMeetingReady(meeting: ChatMeeting | null | undefined): boolean {
@@ -355,7 +391,7 @@ function openMeetingStatusText(meeting: ChatMeeting): string {
       const next = meeting.next;
       const name = next ? meetingSeat(meeting, next.seatId)?.name : undefined;
       if (!next || !name) return t("meeting.status.running");
-      if (next.part !== "speak") return t("meeting.status.seatDoing", { name, doing: MEETING_PART_DOING[next.part] });
+      if (next.part !== "speak") return t("meeting.status.seatDoing", { name, doing: partDoing(next) });
       const speaking = meeting.seats.filter((seat) => !seat.off || seat.id === next.seatId);
       const order = speaking.findIndex((seat) => seat.id === next.seatId) + 1;
       return order > 0 ? t("meeting.status.seatAnsweringOrder", { name, order, total: speaking.length }) : t("meeting.status.seatDoing", { name, doing: t("meeting.doing.answer") });
@@ -396,7 +432,7 @@ function autoMeetingStatusText(meeting: ChatMeeting, maxRounds: number): string 
       if (together) return `${head} · ${together}`;
       const next = meeting.next;
       const name = next ? meetingSeat(meeting, next.seatId)?.name : undefined;
-      return next && name ? `${head} · ${t("meeting.status.seatDoing", { name, doing: MEETING_PART_DOING[next.part] })}` : head;
+      return next && name ? `${head} · ${t("meeting.status.seatDoing", { name, doing: partDoing(next) })}` : head;
     }
     case "stopped":
       return `${head} · ${t("meeting.status.stopped")}`;
@@ -427,7 +463,7 @@ export function meetingStatusText(meeting: ChatMeeting): string {
       if (together) return `${progress} · ${together}`;
       const next = meeting.next;
       const name = next ? meetingSeat(meeting, next.seatId)?.name : undefined;
-      return next && name ? `${progress} · ${t("meeting.status.seatDoing", { name, doing: MEETING_PART_DOING[next.part] })}` : `${progress} · ${t("meeting.status.running")}`;
+      return next && name ? `${progress} · ${t("meeting.status.seatDoing", { name, doing: partDoing(next) })}` : `${progress} · ${t("meeting.status.running")}`;
     }
     case "waiting":
       return `${progress} · ${t("meeting.status.myTurn")}`;
@@ -801,7 +837,8 @@ export function autoMeetingResult(state: ChatClientState): AutoMeetingResult | n
   let run: ChatRun | null = null;
   for (const turn of state.turns) {
     for (const candidate of runsOfTurn(state, turn.id)) {
-      if (candidate.meta?.part === "conclude" && candidate.status === "done") run = candidate;
+      // 파일만 맡긴 작성의 화면 글은 "만든 파일" 안내라 결론이 아니다.
+      if (candidate.meta?.part === "conclude" && candidate.status === "done" && (candidate.meta.outputs?.includes("minutes") ?? true)) run = candidate;
     }
   }
   return run ? { run, goal: meeting.auto!.goal, rounds: Math.max(meeting.auto!.ended.rounds, meeting.round) } : null;

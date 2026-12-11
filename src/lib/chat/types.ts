@@ -424,7 +424,7 @@ export interface ChatTurn {
 
 /** 회의의 한 자리. 같은 대상(모델)이 역할을 달리해 여러 자리에 앉을 수 있다. */
 export interface MeetingSeat {
-  /** 회의 안에서의 자리 id. 참석자는 "s1","s2"…, 모델 간사는 "f". */
+  /** 회의 안에서의 자리 id. 참석자는 "s1","s2"…, 모델 간사는 "f", 참석하지 않고 작성만 맡은 모델은 "w"(ChatMeeting.writer). */
   id: string;
   target: ChatTargetId;
   /** target 이 서비스일 때 그 서비스의 이름(자리를 만들 때의 글). */
@@ -500,6 +500,19 @@ export type MeetingState = "ready" | "running" | "waiting" | "done" | "stopped" 
  */
 export type MeetingMode = "meeting" | "pipeline";
 
+/** 작성 맡기기에서 만들 것. minutes: 화면에 쓰는 회의록(결론 정리) / docx·xlsx·pptx: 작업 폴더에 만드는 파일(명령줄 도구만 만든다 — 모델 서비스에는 회의록만 맡긴다). */
+export type MeetingOutput = "minutes" | "docx" | "xlsx" | "pptx";
+export const MEETING_OUTPUTS: readonly MeetingOutput[] = ["minutes", "docx", "xlsx", "pptx"];
+
+/**
+ * 이 회의의 작성자. 마지막으로 고른 값이 남아 다음에 기본으로 선택되고, 자동 회의에서는 결론도 이 작성자가 쓴다(없으면 간사).
+ * 회의에 없는 모델을 고르면 자리를 늘리지 않고 seat(id "w")에만 둔다. 다른 자리로 바꿔도 seat 은 남는다 — 지난 발언의 이름·토큰을 잇기 위해.
+ */
+export interface MeetingWriter {
+  seatId: string;
+  seat?: MeetingSeat;
+}
+
 export interface ChatMeeting {
   /** 없으면 meeting. */
   mode?: MeetingMode;
@@ -520,7 +533,7 @@ export interface ChatMeeting {
   round: number;
   state: MeetingState;
   /** 다음 차례(진행 중이면 지금 말하는 자리). done 이면 없다. */
-  next?: { round: number; seatId: string; part: MeetingPart };
+  next?: { round: number; seatId: string; part: MeetingPart; /** 맡긴 작성이면 만들고 있는 것. */ outputs?: MeetingOutput[] };
   /** 다음에 시작하는 차례의 발언 방식. 없으면 sequential(차례로). "speak" 조작이나 글을 보낼 때의 speak 로 바꾼다. */
   speak?: MeetingSpeak;
   /**
@@ -532,6 +545,8 @@ export interface ChatMeeting {
   failed?: string[];
   /** 자동 회의일 때만. */
   auto?: MeetingAuto;
+  /** 작성자를 고른 적이 있을 때만. */
+  writer?: MeetingWriter;
   /** stopped·error 의 사유 등 화면에 그대로 보여 줄 한 줄. */
   note?: string;
 }
@@ -549,6 +564,9 @@ export interface ChatRunMeta {
   slot?: number;
   /** 자동 회의에서 간사가 답 끝에 결정 덩어리를 붙이는 발언(열기·정리). 화면은 덩어리 대신 한 줄("다음: …")을 보인다. */
   auto?: boolean;
+  /** 작성을 맡긴 발언(part "conclude")에서 만들 것과 추가 지시. outputs 가 없으면 회의록이다(옛 결론 정리). */
+  outputs?: MeetingOutput[];
+  note?: string;
 }
 
 export const MEETING_LIMITS = {
@@ -562,6 +580,8 @@ export const MEETING_LIMITS = {
   autoDefaultRounds: 5,
   maxGoalChars: 300,
   maxRulesChars: 2000,
+  /** 작성 맡기기의 추가 지시 글자 수. */
+  maxWriteNoteChars: 1000,
 } as const;
 
 export interface CreateMeetingRequest {
@@ -605,7 +625,10 @@ export interface CreateMeetingResponse {
  * remark: 사용자 발언. 발언록에 질문으로 남고 그 뒤 발언자들이 읽는다.
  *   running 이면 진행은 그대로, waiting 이면 다음 바퀴 시작, stopped·error 면 이어 가기,
  *   done 이면 rounds(기본 1)만큼 바퀴를 더해 이어 간다.
- * conclude: seatId 자리가 결론을 쓴다(done·waiting·stopped). 간사 자리는 "f".
+ * conclude: 작성을 맡긴다(진행 중이면 409). 누가: seatId(참석자·쉬는 자리·간사 "f"·앞서 고른 회의 밖 모델 "w") 또는 writer(회의에 없는 도구·모델).
+ *   무엇을: outputs(비우면 회의록). note 는 추가 지시. 고른 작성자는 meeting.writer 로 남는다. 쉬는 자리를 골라도 쉼은 그대로다.
+ *   워드·엑셀·PPT 는 명령줄 도구인 작성자만 만든다 — 모델 서비스를 고르고 파일을 고르면 400.
+ * writer: 작성자만 정해 둔다(시작하지 않는다). 어느 상태에서나 되고, 자동 회의의 결론은 이 작성자가 쓴다. 단계 진행은 400.
  * seat: 자리를 켜고 끈다(active false = 쉼). 어느 상태에서나 되고, 지금 말하는 발언은 끝까지 간다. 다음 차례부터 건너뛴다.
  *   켜진 자리가 하나는 남아야 한다(마지막 하나를 끄면 400). ready 에서도 된다. 응답의 meeting.seats[].off 로 확인한다.
  * reorder: 참석자가 앉은 순서를 바꾼다. seatIds 는 참석자 자리 전부(간사 자리 제외)를 새 순서로 적는다 — 지금 자리와 다르면 400.
@@ -621,6 +644,8 @@ export interface CreateMeetingResponse {
  * 동시 차례: 시작할 때 켜진 자리가 한꺼번에 답한다(그때 쉬던 자리는 그 차례를 건너뛴다). stop 은 도는 답을 모두 멈춘다.
  *   일부 자리만 실패하면 나머지는 끝까지 가고 차례가 끝난 뒤 error 로 멈춘다 — resume 은 실패하거나 멈춘 자리만 다시 돌린다.
  */
+export type MeetingWriterInput = { seatId: string; writer?: undefined } | { writer: { target: ChatTargetId; model?: string; effort?: string }; seatId?: undefined };
+
 export type MeetingActionRequest =
   | { action: "stop" }
   | { action: "resume" }
@@ -628,7 +653,8 @@ export type MeetingActionRequest =
   | { action: "more"; rounds?: number }
   | { action: "remark"; text: string; clientRequestId: string; rounds?: number; attachmentIds?: string[]; speak?: MeetingSpeak }
   | { action: "speak"; mode: MeetingSpeak }
-  | { action: "conclude"; seatId: string }
+  | ({ action: "conclude"; outputs?: MeetingOutput[]; note?: string } & MeetingWriterInput)
+  | ({ action: "writer" } & MeetingWriterInput)
   | { action: "seat"; seatId: string; active: boolean }
   | { action: "reorder"; seatIds: string[] }
   | { action: "seatModel"; seatId: string; target?: ChatTargetId; model?: string; effort?: string };

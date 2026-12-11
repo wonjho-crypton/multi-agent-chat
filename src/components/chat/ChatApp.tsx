@@ -565,7 +565,7 @@ function ChatScreen({
   // 초기화 시각이 지난 한도는 남은 양으로 보이지 않는다 — 분 단위로만 다시 셈한다.
   const costNow = Math.floor(now / 60_000) * 60_000;
   const cost = useMemo(
-    () => (meeting ? meetingCost(Object.values(state.runs), [...meeting.seats, ...(meeting.facilitator.type === "seat" ? [meeting.facilitator.seat] : [])], costNow) : null),
+    () => (meeting ? meetingCost(Object.values(state.runs), [...meeting.seats, ...(meeting.facilitator.type === "seat" ? [meeting.facilitator.seat] : []), ...(meeting.writer?.seat ? [meeting.writer.seat] : [])], costNow) : null),
     [meeting, state.runs, costNow],
   );
   // 이 대화에서 켜고 끄는 요청이 가는 중인 자리 id.
@@ -1200,6 +1200,7 @@ function ChatScreen({
               onAddFiles={(files) => void addFiles(files)}
               onRemoveAttachment={removeAttachment}
               textareaRef={remarkRef}
+              writerPicker={{ targets, prefs, onOpenModels }}
             />
           )}
           {!setupOpen && !isMeeting && (

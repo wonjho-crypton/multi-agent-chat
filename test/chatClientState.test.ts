@@ -22,6 +22,10 @@ import {
   meetingCost,
   meetingSpeakToggle,
   meetingStatusText,
+  meetingWriterSeatId,
+  meetingOutputsLabel,
+  canMakeFiles,
+  outsideWriterSeat,
   meetingStripSeatCount,
   meetingTranscript,
   movedSeatOrder,
@@ -1130,4 +1134,34 @@ test("자동 회의: 결론이 나고 끝난 회의만 결과(가장 최근 결�
     turns: [{ ...turn, text: "주제", targets: [] }, second],
   });
   assert.deepEqual([autoMeetingResult(again)?.run.id, autoMeetingResult(again)?.rounds], ["e", 3]);
+});
+
+test("작성자: 처음에 골라 둘 자리, 회의 밖 작성자의 이름·토큰·상태 문구, 파일만 만든 답은 결론으로 보지 않는다", () => {
+  const facilitated = meetingOf({ facilitator: { type: "seat", seat: { id: "f", target: "claude", name: "Claude Code" } } });
+  assert.equal(meetingWriterSeatId(meetingOf()), "s1");
+  assert.equal(meetingWriterSeatId(facilitated), "f");
+  assert.equal(meetingWriterSeatId({ ...facilitated, writer: { seatId: "s2" } }), "s2");
+  assert.equal(meetingWriterSeatId({ ...facilitated, writer: { seatId: "s9" } }), "f");
+  const outside = { id: "w", target: "agy" as const, name: "Agy" };
+  const meeting = openMeetingOf({ writer: { seatId: "w", seat: outside }, next: { round: 2, seatId: "w", part: "conclude", outputs: ["xlsx", "pptx"] } });
+  assert.equal(meetingStatusText(meeting), "Agy 엑셀 · PPT 작성 중");
+  // 옛 결론 정리(만들 것 없음)는 예전 문구 그대로다.
+  assert.equal(meetingStatusText({ ...meeting, next: { round: 2, seatId: "w", part: "conclude" } }), "Agy 결론 작성 중");
+  assert.equal(meetingOutputsLabel(undefined), "결론");
+  assert.equal(meetingOutputsLabel(["minutes", "docx"]), "회의록 · 워드");
+  assert.equal(outsideWriterSeat(meeting, {}), outside);
+  const written = run("w1", { target: "agy", status: "done", usage: { outputTokens: 9 }, meta: seatMeta("w", 2, { part: "conclude", outputs: ["pptx"] }) });
+  assert.equal(outsideWriterSeat({ ...meeting, writer: { seatId: "s1", seat: outside } }, {}), null);
+  assert.equal(outsideWriterSeat({ ...meeting, writer: { seatId: "s1", seat: outside } }, { w: written }), outside);
+  assert.deepEqual(seatUsageTotals(stateFromSnapshot(meetingSnapshot(0, [written], meeting))).w, { outputTokens: 9 });
+  assert.equal(meetingCost([written], [...meeting.seats, outside]).outputTokens, 9);
+  // 워드·엑셀·PPT 는 명령줄 도구만 만든다.
+  assert.deepEqual(["claude", "codex", "agy", "local", "svc:abc"].map((id) => canMakeFiles(id as never)), [true, true, true, false, false]);
+
+  const ended = autoMeetingOf({ state: "done", round: 2, rounds: 2, next: undefined, auto: { goal: "g", maxRounds: 5, on: false, ended: { rounds: 2 } } });
+  const conclusion = run("c1", { status: "done", startedAt: at(1), meta: seatMeta("f", 2, { part: "conclude" }) });
+  const deck = { ...written, startedAt: at(2) };
+  assert.equal(autoMeetingResult(stateFromSnapshot(meetingSnapshot(0, [conclusion, deck], ended)))?.run.id, "c1");
+  const minutes = run("c2", { status: "done", startedAt: at(3), meta: seatMeta("s1", 2, { part: "conclude", outputs: ["minutes", "docx"] }) });
+  assert.equal(autoMeetingResult(stateFromSnapshot(meetingSnapshot(0, [conclusion, deck, minutes], ended)))?.run.id, "c2");
 });

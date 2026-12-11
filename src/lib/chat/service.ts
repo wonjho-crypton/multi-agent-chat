@@ -687,14 +687,18 @@ async function launch(runId: string): Promise<void> {
           transcript.push({ kind: "speech", name: r.meta.seatName, round: r.meta.round, part: r.meta.part, text, seatId: r.meta.seatId });
         }
       }
-      const built = (meeting.plan.mode === "pipeline" ? buildPipelinePrompt : buildMeetingPrompt)({
+      const asked = {
         plan: meeting.plan,
         seat,
         step: { seatId: mine.seatId, part: mine.part, round: mine.round, ...(mine.parallel ? { parallel: true } : {}) },
         transcript,
         topicExtra: attachLines(first),
         ...(materials.block ? { materials: materials.block } : {}),
-      });
+      };
+      const built = meeting.plan.mode === "pipeline"
+        ? buildPipelinePrompt(asked)
+        // 맡긴 작성: 만들 것과 추가 지시는 실행에 적어 둔 것을 쓴다.
+        : buildMeetingPrompt({ ...asked, ...(mine.outputs || mine.note ? { write: { outputs: mine.outputs, note: mine.note } } : {}) });
       carry = { prompt: built.prompt, carry: built.carry, carriedTurnIds: [], carriedRunIds: [] };
     } else {
       carry = await prepareCarry({
@@ -970,6 +974,8 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
         part: step.part,
         ...(step.parallel ? { parallel: true, slot: step.slot ?? 0 } : {}),
         ...(plan.auto?.on && step.seatId === FACILITATOR_SEAT_ID && (step.part === "open" || step.part === "facilitate") ? { auto: true } : {}),
+        // 맡긴 작성: 만들 것과 추가 지시를 실행에 적어 둔다(요청문과 화면이 이것을 쓴다).
+        ...(step.part === "conclude" && plan.write ? { outputs: plan.write.outputs, ...(plan.write.note ? { note: plan.write.note } : {}) } : {}),
       };
       const run = insertRun(db, {
         conversationId,

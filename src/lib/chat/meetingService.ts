@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { resolveAttachmentIds } from "./attachments.ts";
 import { appendEvent, getConversation, getMeetingPlan, getRun, getTurn, lastEventId, listRunningRuns, nowIso, readTx, rowToTurn, touchConversation, tx, type Row } from "./db.ts";
-import { FACILITATOR_SEAT_ID, autoSeatName, isAutoSeatName, nameSeats, publicMeeting, reorderSeats, seatOf, seatTargetLabel, type StoredMeeting } from "./meetingPlan.ts";
+import { FACILITATOR_SEAT_ID, WRITER_SEAT_ID, autoSeatName, isAutoSeatName, nameSeats, publicMeeting, reorderSeats, seatOf, seatTargetLabel, type StoredMeeting } from "./meetingPlan.ts";
 import { ensureTicker, notifyConversation, stopRun } from "./runner.ts";
 import {
   ChatError,
@@ -22,6 +22,7 @@ import {
 import {
   CHAT_LIMITS,
   MEETING_LIMITS,
+  MEETING_OUTPUTS,
   isServiceId,
   type ChatTargetId,
   type ChatTargetInfo,
@@ -30,8 +31,10 @@ import {
   type MeetingActionResponse,
   type MeetingAuto,
   type MeetingFacilitator,
+  type MeetingOutput,
   type MeetingSeat,
   type MeetingSpeak,
+  type MeetingWriter,
 } from "./types.ts";
 import { t } from "./i18n/index.ts";
 
@@ -110,6 +113,38 @@ async function resolveSeat(raw: unknown, infos: Map<ChatTargetId, ChatTargetInfo
   // 서비스 자리에는 지금의 서비스 이름을 적어 둔다 — 서비스를 지운 뒤에도 회의록에 이 이름으로 남는다.
   const targetLabel = isServiceId(selection.id) ? info.label : undefined;
   return { target: selection.id, ...(targetLabel ? { targetLabel } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(name ? { name } : {}), ...(role ? { role } : {}) };
+}
+
+/** 만들 것. 비우면 undefined(회의록), 모르는 값은 400. 정해진 순서로 겹치지 않게 돌려준다. */
+function parseOutputs(value: unknown): MeetingOutput[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || !value.length || value.some((v) => !MEETING_OUTPUTS.includes(v as MeetingOutput))) throw new ChatError(400, t("error.outputsAgain"));
+  return MEETING_OUTPUTS.filter((o) => value.includes(o));
+}
+
+/**
+ * 고른 작성자를 읽는다. writer(회의에 없는 도구·모델)는 회의를 만들 때와 같은 규칙으로 확인한다.
+ * 돌려주는 함수는 저장할 때(트랜잭션 안) 지금 계획에 맞춰 작성자를 만든다 — 이름은 다른 자리와 겹치지 않게 붙인다.
+ */
+async function parseWriter(raw: RawObject): Promise<(plan: StoredMeeting) => MeetingWriter> {
+  const wrong = () => new ChatError(400, t("error.concludeSeat"));
+  if (raw.writer === undefined || raw.writer === null) {
+    const seatId = raw.seatId;
+    if (typeof seatId !== "string") throw wrong();
+    return (plan) => {
+      if (!seatOf(plan, seatId)) throw wrong();
+      return { ...plan.writer, seatId };
+    };
+  }
+  const picked = asObject(raw.writer);
+  if (!picked || (raw.seatId !== undefined && raw.seatId !== null)) throw wrong();
+  const { name: _name, role: _role, ...seat } = await resolveSeat({ target: picked.target, model: picked.model, effort: picked.effort }, new Map());
+  void _name;
+  void _role;
+  return (plan) => {
+    const taken = [...plan.seats.map((s) => s.name), ...(plan.facilitator.type === "seat" ? [plan.facilitator.seat.name] : [])];
+    return { seatId: WRITER_SEAT_ID, seat: { ...seat, id: WRITER_SEAT_ID, name: autoSeatName(seatTargetLabel(seat), taken) } };
+  };
 }
 
 export async function createMeeting(body: unknown): Promise<CreateMeetingResponse> {
@@ -354,6 +389,18 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     return respond();
   }
 
+  if (action === "writer") {
+    // 작성자만 정해 둔다. 상태는 바꾸지 않는다 — 자동 회의의 결론과 다음 작성 맡기기가 이 값을 쓴다.
+    if (current.mode === "pipeline") throw new ChatError(400, t("error.pipelineNoWriter"));
+    const writerFor = await parseWriter(raw);
+    tx((db) => {
+      const plan = getMeetingPlan(db, conversationId)!;
+      writeMeeting(db, conversationId, { ...plan, writer: writerFor(plan) });
+    });
+    notifyConversation(conversationId);
+    return respond();
+  }
+
   if (action === "seatModel") {
     // 자리의 대상·모델·강도를 바꾼다(간사 자리 "f" 와 단계 자리도). 회의를 만들 때와 같은 확인을 거친다.
     // 상태는 바꾸지 않는다 — 지금 발언은 시작할 때의 설정으로 끝까지 가고, 그 자리의 다음 발언부터 새 설정을 쓴다.
@@ -368,18 +415,22 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
       const plan = getMeetingPlan(db, conversationId)!;
       const seat = seatOf(plan, seatId);
       if (!seat) throw new ChatError(400, t("error.seatAgain"));
+      // 파일을 맡겨 둔 작성자(실패해 멈춘 작성)를 모델 서비스로 바꾸지 못한다 — 서비스는 파일을 만들지 못한다.
+      if (plan.conclude === seatId && isServiceId(resolved.target) && plan.write?.outputs.some((o) => o !== "minutes")) throw new ChatError(400, t("error.writerNeedsTool"));
       const { target: _target, targetLabel: _label, model: _model, effort: _effort, ...kept } = seat;
       void _target; void _label; void _model; void _effort;
       const changed: MeetingSeat = { ...kept, target: resolved.target, ...(resolved.targetLabel ? { targetLabel: resolved.targetLabel } : {}), ...(resolved.model ? { model: resolved.model } : {}), ...(resolved.effort ? { effort: resolved.effort } : {}) };
       // 대상이 바뀌면 자동으로 붙었던 이름("Codex", "Codex 2")만 새 대상 이름으로 바꾼다. 사용자가 적은 이름은 그대로 둔다.
       if (seat.target !== changed.target && isAutoSeatName(seat.name, seatTargetLabel(seat))) {
-        const others = seatId === FACILITATOR_SEAT_ID ? [] : plan.seats.filter((s) => s.id !== seatId).map((s) => s.name);
+        const others = seatId === FACILITATOR_SEAT_ID ? [] : [...plan.seats.filter((s) => s.id !== seatId).map((s) => s.name), ...(plan.writer?.seat && seatId !== WRITER_SEAT_ID ? [plan.writer.seat.name] : [])];
         changed.name = autoSeatName(seatTargetLabel(changed), others);
       }
       const next: StoredMeeting =
         seatId === FACILITATOR_SEAT_ID
           ? { ...plan, facilitator: { type: "seat", seat: changed } }
-          : { ...plan, seats: plan.seats.map((s) => (s.id === seatId ? changed : s)) };
+          : seatId === WRITER_SEAT_ID
+            ? { ...plan, writer: { ...plan.writer!, seat: changed } }
+            : { ...plan, seats: plan.seats.map((s) => (s.id === seatId ? changed : s)) };
       writeMeeting(db, conversationId, next);
     });
     notifyConversation(conversationId);
@@ -443,6 +494,10 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     return respond(turn);
   }
 
+  // 작성 맡기기: 모델 확인은 기다려야 하므로 저장(트랜잭션) 전에 읽는다. 단계 진행·진행 중 거절은 아래에서 한다.
+  const writing = action === "conclude" && current.mode !== "pipeline" && current.state !== "running"
+    ? { writerFor: await parseWriter(raw), outputs: parseOutputs(raw.outputs), note: cleanText(raw.note, MEETING_LIMITS.maxWriteNoteChars, t("field.writeNote")) }
+    : null;
   tx((db) => {
     const plan = getMeetingPlan(db, conversationId)!;
     if (plan.state === "ready") throw new ChatError(409, plan.mode === "pipeline" ? t("error.taskFirst") : t("error.topicFirst"));
@@ -465,9 +520,15 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
       next.rounds = plan.rounds + extra;
     } else if (action === "conclude") {
       if (plan.mode === "pipeline") throw new ChatError(400, t("error.pipelineNoConclude"));
-      if (plan.state === "running") throw wrongState(t("state.only.notRunning"));
-      if (typeof raw.seatId !== "string" || !seatOf(plan, raw.seatId)) throw new ChatError(400, t("error.concludeSeat"));
-      next.conclude = raw.seatId;
+      if (plan.state === "running" || !writing) throw wrongState(t("state.only.notRunning"));
+      const writer = writing.writerFor(plan);
+      // 워드·엑셀·PPT 는 명령줄 도구만 만든다. 모델 서비스에는 회의록(글)만 맡긴다.
+      const seat = seatOf({ ...plan, writer }, writer.seatId)!;
+      if (isServiceId(seat.target) && writing.outputs?.some((o) => o !== "minutes")) throw new ChatError(400, t("error.writerNeedsTool"));
+      next.writer = writer;
+      next.conclude = writer.seatId;
+      if (writing.outputs || writing.note) next.write = { outputs: writing.outputs ?? ["minutes"], ...(writing.note ? { note: writing.note } : {}) };
+      else delete next.write;
     } else {
       throw new ChatError(400, t("error.unknownAction"));
     }

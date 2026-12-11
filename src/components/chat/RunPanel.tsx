@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Check, Copy, Link2, Sparkles } from "lucide-react";
 import { renderMarkdown } from "./Markdown";
 import { StopGlyph } from "./ComposerParts";
-import { costLabelText, facilitatorDecisionView, usageCostLabel } from "@/lib/chat/clientState";
+import { costLabelText, facilitatorDecisionView, meetingOutputsLabel, usageCostLabel } from "@/lib/chat/clientState";
 import { messageMap, t } from "@/lib/chat/i18n";
 import { isServiceId, type ChatRun, type ChatTargetInfo } from "@/lib/chat/types";
 import {
@@ -59,7 +59,7 @@ export function RunPanel({
   const synthesis = run.kind === "synthesis";
   const conclusion = meta?.part === "conclude";
   const stepLabel = step ? t("run.step", { step }) : null;
-  const partLabel = conclusion ? t("run.part.conclude") : meta?.part === "open" ? t("run.part.open") : meta?.part === "facilitate" ? t("run.part.facilitate") : stepLabel;
+  const partLabel = conclusion ? meetingOutputsLabel(meta?.outputs) : meta?.part === "open" ? t("run.part.open") : meta?.part === "facilitate" ? t("run.part.facilitate") : stepLabel;
   // 자동 회의의 간사 발언(meta.auto)은 기계가 읽는 결정 덩어리를 빼고 보이며, 끝나면 본문 아래에 "다음: 동시에 · 쟁점 …" 한 줄을 붙인다.
   const decision = facilitatorDecisionView(run);
   const bodyText = decision ? decision.text : run.text;
@@ -132,8 +132,9 @@ export function RunPanel({
             )}
             <strong className={`text-xs font-semibold tracking-[-0.01em] ${longName ? "min-w-0 break-words [overflow-wrap:anywhere]" : "whitespace-nowrap"}`} style={{ color: "var(--chat-text)" }}>{name}</strong>
           </span>
-          {meta?.role && (
-            <span className="min-w-0 max-w-[min(24ch,100%)] truncate text-[10px]" style={{ color: "var(--chat-text-muted)" }} title={meta.role}>{meta.role}</span>
+          {/* 작성을 맡긴 발언은 역할 대신 그때 적은 추가 지시를 보인다. */}
+          {(meta?.note ?? meta?.role) && (
+            <span className="min-w-0 max-w-[min(24ch,100%)] truncate text-[10px]" style={{ color: "var(--chat-text-muted)" }} title={meta?.note ?? meta?.role}>{meta?.note ?? meta?.role}</span>
           )}
           <span className="break-words text-[10px]" style={{ color: "var(--chat-text-muted)" }} title={modelTitle}>{modelText}</span>
           <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[10px] font-semibold" style={{ color: AGENT_STATE_COLOR[state] }}>

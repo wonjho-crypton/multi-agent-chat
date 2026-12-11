@@ -7,10 +7,12 @@ import {
   type MeetingAuto,
   type MeetingFacilitator,
   type MeetingMode,
+  type MeetingOutput,
   type MeetingPart,
   type MeetingSeat,
   type MeetingSpeak,
   type MeetingState,
+  type MeetingWriter,
 } from "./types.ts";
 import { currentLanguage, messageMap, t, withLanguage } from "./i18n/index.ts";
 
@@ -31,6 +33,8 @@ import { currentLanguage, messageMap, t, withLanguage } from "./i18n/index.ts";
  */
 
 export const FACILITATOR_SEAT_ID = "f";
+/** 회의에 앉지 않고 작성만 맡은 모델의 자리 id(간사 "f" 와 같은 방식 — seats 에는 넣지 않는다). */
+export const WRITER_SEAT_ID = "w";
 
 export interface MeetingStep {
   seatId: string;
@@ -67,6 +71,10 @@ export interface StoredMeeting {
   passed?: string[];
   /** 결론을 맡긴 자리(요청 한 번). 끝나면 지운다. */
   conclude?: string;
+  /** 맡긴 작성에서 만들 것과 추가 지시. conclude 와 함께 적고 함께 지운다 — 실패한 뒤의 "이어서"는 같은 일을 다시 한다. 없으면 회의록. */
+  write?: { outputs: MeetingOutput[]; note?: string };
+  /** 기억한 작성자(types.ts MeetingWriter). */
+  writer?: MeetingWriter;
   /** 지금 진행 중인 발언. 끝난 것을 확인하면 지우고 차례를 넘긴다. */
   pending?: { runId: string; step: MeetingStep };
   /** 다음에 시작하는 차례의 발언 방식. 없으면 차례로(옛 계획도 그렇다). */
@@ -81,9 +89,16 @@ export interface StoredMeeting {
   auto?: MeetingAuto;
 }
 
-export function seatOf(plan: Pick<StoredMeeting, "seats" | "facilitator">, seatId: string): MeetingSeat | null {
+export function seatOf(plan: Pick<StoredMeeting, "seats" | "facilitator" | "writer">, seatId: string): MeetingSeat | null {
   if (seatId === FACILITATOR_SEAT_ID) return plan.facilitator.type === "seat" ? plan.facilitator.seat : null;
+  if (seatId === WRITER_SEAT_ID) return plan.writer?.seat ?? null;
   return plan.seats.find((s) => s.id === seatId) ?? null;
+}
+
+/** 간사가 이끄는 회의의 결론을 쓸 자리: 자동 회의에서 작성자를 정해 두었으면 그 자리, 아니면 간사. */
+function concludeSeatId(plan: StoredMeeting): string {
+  const chosen = plan.auto ? plan.writer?.seatId : undefined;
+  return chosen && seatOf(plan, chosen) ? chosen : FACILITATOR_SEAT_ID;
 }
 
 /**
@@ -97,6 +112,7 @@ export function settle(input: StoredMeeting): { plan: StoredMeeting; step: Meeti
       return { plan, step: { seatId: plan.conclude, part: "conclude", round: Math.max(1, Math.min(plan.cursor.round, plan.rounds)) } };
     }
     delete plan.conclude;
+    delete plan.write;
   }
   // 자동 회의: 간사가 모델일 때만 돈다. 상한(auto.maxRounds)은 바퀴 수를 누가 늘려 놓아도 넘지 않는다.
   const auto = plan.auto?.on && plan.facilitator.type === "seat" && plan.mode !== "pipeline" ? plan.auto : null;
@@ -128,7 +144,7 @@ export function settle(input: StoredMeeting): { plan: StoredMeeting; step: Meeti
     if (next) return { plan, step: { seatId: next.id, part: "speak", round: plan.cursor.round } };
     const last = plan.cursor.round >= (auto ? Math.min(plan.rounds, auto.maxRounds) : plan.rounds);
     if (plan.facilitator.type === "seat") {
-      return { plan, step: { seatId: FACILITATOR_SEAT_ID, part: last ? "conclude" : "facilitate", round: plan.cursor.round } };
+      return { plan, step: { seatId: last ? concludeSeatId(plan) : FACILITATOR_SEAT_ID, part: last ? "conclude" : "facilitate", round: plan.cursor.round } };
     }
     setPassed(plan, plan.cursor.round + 1, []);
     if (last) return { plan: { ...plan, state: "done" }, step: null };
@@ -174,6 +190,7 @@ export function afterStep(input: StoredMeeting, step: MeetingStep): StoredMeetin
   delete plan.pending;
   if (plan.conclude && step.part === "conclude" && step.seatId === plan.conclude) {
     delete plan.conclude;
+    delete plan.write;
     return { ...plan, state: "done" };
   }
   if (step.part === "speak") {
@@ -380,7 +397,7 @@ export function afterFacilitatorStep(input: StoredMeeting, step: MeetingStep, te
   if (applied.next === "conclude") {
     // 결정을 쓰는 동안 새 글이 왔으면 그 글을 보고 다시 정한다.
     if (!fresh) return { plan, applied, redo: true, record: t("decision.note.redo") };
-    return { plan: { ...plan, conclude: FACILITATOR_SEAT_ID }, applied, redo: false, record };
+    return { plan: { ...plan, conclude: concludeSeatId(plan) }, applied, redo: false, record };
   }
   plan.auto = { ...plan.auto, next: { mode: applied.mode, ...(applied.speakers ? { speakers: applied.speakers } : {}), ...(applied.issue ? { issue: applied.issue } : {}) } };
   if (step.part !== "open") setPassed(plan, plan.cursor.round + 1, []);
@@ -397,6 +414,7 @@ export function afterAutoConclude(input: StoredMeeting, step: MeetingStep, fresh
   if (!plan.auto) return { plan: afterStep(input, step), redo: false };
   if (!fresh) return { plan: { ...plan, conclude: step.seatId }, redo: true };
   delete plan.conclude;
+  delete plan.write;
   // 이번 바퀴에 말한 자리가 있으면 이 바퀴까지, 없으면(바퀴가 시작되기 전에 맡긴 결론) 앞 바퀴까지 돈 것이다.
   const spoke = plan.roundPlan?.round === plan.cursor.round ? passedSeatIds(plan).some((id) => plan.roundPlan!.order.includes(id)) : false;
   const rounds = spoke ? plan.cursor.round : plan.cursor.round - 1;
@@ -426,7 +444,7 @@ export function publicMeeting(plan: StoredMeeting): ChatMeeting {
   if (plan.state !== "done" && plan.state !== "ready") {
     const flying = [...(plan.pendings ?? [])].sort((a, b) => (a.step.slot ?? 0) - (b.step.slot ?? 0));
     const next = plan.pending?.step ?? flying[0]?.step ?? settle({ ...plan, state: "running" }).step;
-    if (next) out.next = { round: next.round, seatId: next.seatId, part: next.part };
+    if (next) out.next = { round: next.round, seatId: next.seatId, part: next.part, ...(next.part === "conclude" && plan.write ? { outputs: plan.write.outputs } : {}) };
     if (flying.length) {
       out.speaking = flying.map((p) => p.step.seatId);
       // 이번 차례에 답을 마친 자리: 지나간 자리 가운데 이 차례에 말하기로 한 자리(쉬어서 건너뛴 자리는 세지 않는다).
@@ -438,6 +456,7 @@ export function publicMeeting(plan: StoredMeeting): ChatMeeting {
   }
   if (plan.speak === "parallel" && plan.mode !== "pipeline") out.speak = "parallel";
   if (plan.auto && plan.mode !== "pipeline") out.auto = plan.auto;
+  if (plan.writer && plan.mode !== "pipeline") out.writer = plan.writer;
   if (plan.note) out.note = plan.note;
   return out;
 }
@@ -462,11 +481,12 @@ export function seatTargetLabel(seat: Pick<MeetingSeat, "target" | "targetLabel"
   return seat.targetLabel ?? targetLabel(seat.target);
 }
 
-function seatLine(seat: MeetingSeat): string {
+/** writing: 이번에 작성을 맡은 자리 — 쉬는 자리여도 "쉬는 중"이라고 적지 않는다. */
+function seatLine(seat: MeetingSeat, writing = false): string {
   const model = seatTargetLabel(seat);
   const who = seat.name === model ? seat.name : `${seat.name} (${model})`;
   const line = seat.role ? t("prompt.seat.role", { who, role: seat.role }) : `- ${who}`;
-  return seat.off ? t("prompt.seat.off", { line }) : line;
+  return seat.off && !writing ? t("prompt.seat.off", { line }) : line;
 }
 
 function entryLabel(entry: TranscriptEntry): string {
@@ -552,15 +572,34 @@ function instruction(part: MeetingPart, round: number, rounds: number, hasEarlie
   return lines.join(" ");
 }
 
+const OUTPUT_FILE = messageMap({ docx: "output.file.docx", xlsx: "output.file.xlsx", pptx: "output.file.pptx" });
+
+/**
+ * 작성 맡기기의 지시. 파일을 고르지 않았으면(회의록만) 지금까지의 결론 정리와 같다.
+ * 파일을 골랐으면 작업 폴더에 실제 파일을 만들고 다시 열어 확인하게 한다. 회의록을 고르지 않았으면 화면 글은 짧게.
+ */
+function writeInstruction(outputs: readonly MeetingOutput[], note: string | undefined, minutes: string): string {
+  const files = outputs.flatMap((o) => (o === "minutes" ? [] : [OUTPUT_FILE[o]]));
+  const lines: string[] = [];
+  if (files.length) {
+    lines.push(t("prompt.write.files", { files: files.join(", ") }), t("prompt.write.facts"), t("prompt.write.check"));
+    lines.push(outputs.includes("minutes") ? t("prompt.write.screenMinutes", { minutes }) : t("prompt.write.screenShort"));
+  } else lines.push(minutes);
+  if (note) lines.push(t("prompt.write.note", { note }));
+  return lines.join("\n");
+}
+
 /**
  * 회의에서 일을 시켰을 때의 규칙. 도구(명령줄 도구)로 도는 참석자는 가진 도구를 모두 쓴다 — 자료(엑셀·PPT·문서)를 만들고 고치는 것도 회의의 일이다.
  * 모델 서비스(대화만 하는 모델)는 도구가 없다: 파일을 만들 수 있다고 말하지 않고, 의견과 글만 내며 만들 내용은 본문에 쓰게 한다.
  */
-function workRules(step: MeetingStep, tools: boolean): string[] {
+function workRules(step: MeetingStep, tools: boolean, making = false): string[] {
   if (!tools) return [t("prompt.work.noTools"), t("prompt.work.textOnly")];
   return [
+    t("prompt.work.lengthFiles"),
     t("prompt.work.tools"),
-    t("prompt.work.asked"),
+    // making: 만들 파일을 정해 맡긴 작성이다.
+    making ? t("prompt.work.making") : t("prompt.work.asked"),
     step.parallel ? t("prompt.work.parallel") : t("prompt.work.sequential"),
     t("prompt.work.paths"),
     t("prompt.work.external"),
@@ -576,6 +615,8 @@ function meetingPrompt(input: {
   plan: Pick<StoredMeeting, "topic" | "seats" | "facilitator" | "rounds" | "open"> & Pick<Partial<StoredMeeting>, "auto" | "workDir">;
   seat: MeetingSeat;
   step: MeetingStep;
+  /** 작성 맡기기(part "conclude")에서 만들 것과 추가 지시. 없으면 회의록. */
+  write?: { outputs?: readonly MeetingOutput[]; note?: string };
   /** 주제 뒤의 발언록(사용자 발언 포함), 시간 순. */
   transcript: TranscriptEntry[];
   /** 주제에 붙은 첨부 줄("첨부 파일: 경로"). */
@@ -594,6 +635,10 @@ function meetingPrompt(input: {
   const isFacilitator = step.seatId === FACILITATOR_SEAT_ID;
   // 도구로 도는 자리만 파일을 만들 수 있다. 모델 서비스는 작업 폴더를 열지 못하므로 폴더를 알리지 않는다.
   const tools = !isServiceId(seat.target);
+  // 모델 서비스는 파일을 만들지 못한다 — 파일을 맡긴 작성이 서비스로 가면(맡긴 뒤 자리의 모델을 바꾼 경우) 회의록으로 쓴다.
+  const asked: readonly MeetingOutput[] = step.part === "conclude" && input.write?.outputs?.length ? input.write.outputs : ["minutes"];
+  const outputs: readonly MeetingOutput[] = tools ? asked : ["minutes"];
+  const making = outputs.some((o) => o !== "minutes");
   const limit = step.part === "conclude" ? MEETING_PROMPT_LIMITS.concludeChars : MEETING_PROMPT_LIMITS.speechChars;
   const hasEarlierSpeech = input.transcript.some((e) => e.kind === "speech");
   // 자동 회의가 도는 동안에만 규칙·상한을 요청문에 넣는다. 끝난 뒤(사용자 글로 한 바퀴 더)에는 목표만 남긴다.
@@ -606,7 +651,7 @@ function meetingPrompt(input: {
   const blocks = [
     t("prompt.meeting.head"),
     [`${t("prompt.topic", { topic: plan.topic })}${input.topicExtra ? `\n${input.topicExtra}` : ""}`, auto ? t("prompt.goal", { goal: auto.goal }) : null, running?.rules ? t("prompt.rules", { rules: running.rules }) : null].filter(Boolean).join("\n"),
-    `${t("prompt.participants")}\n${plan.seats.map(seatLine).join("\n")}\n${progress}`,
+    `${t("prompt.participants")}\n${plan.seats.map((s) => seatLine(s, step.part === "conclude" && s.id === step.seatId)).join("\n")}\n${progress}`,
   ];
   if (tools && plan.workDir) blocks.push(t("prompt.meeting.workDir", { dir: plan.workDir }));
   if (fitted.text) blocks.push(`${t("prompt.transcript")}\n${fitted.text}`);
@@ -614,16 +659,20 @@ function meetingPrompt(input: {
   blocks.push(
     [
       t("prompt.yourTurn"),
-      isFacilitator ? t("prompt.you.facilitator", { name: seat.name }) : `${t("prompt.you.participant", { name: seat.name })}${seat.role ? t("prompt.you.role", { role: seat.role }) : ""}`,
+      step.seatId === WRITER_SEAT_ID
+        ? t("prompt.you.writer", { name: seat.name })
+        : isFacilitator ? t("prompt.you.facilitator", { name: seat.name }) : `${t("prompt.you.participant", { name: seat.name })}${seat.role ? t("prompt.you.role", { role: seat.role }) : ""}`,
       running && isFacilitator && (step.part === "open" || step.part === "facilitate")
         ? autoInstruction(step.part, step.round, running, plan.seats)
-        : instruction(step.part, step.round, plan.open ? Number.POSITIVE_INFINITY : cap, hasEarlierSpeech),
-      auto && step.part === "conclude" ? t("prompt.concludeFirstLine") : null,
+        : step.part === "conclude"
+          ? writeInstruction(outputs, input.write?.note, instruction("conclude", step.round, cap, hasEarlierSpeech))
+          : instruction(step.part, step.round, plan.open ? Number.POSITIVE_INFINITY : cap, hasEarlierSpeech),
+      auto && step.part === "conclude" && outputs.includes("minutes") ? t("prompt.concludeFirstLine") : null,
       running && step.part === "speak" && running.next?.issue ? t("prompt.roundIssue", { issue: running.next.issue }) : null,
       step.part === "speak" && step.parallel ? t("prompt.parallelNote") : null,
       t("prompt.userNote"),
       t("prompt.length", { limit }),
-      ...workRules(step, tools),
+      ...workRules(step, tools, making),
     ].filter(Boolean).join("\n")
   );
   const turns = input.transcript.filter((e) => e.kind === "user").length + 1;
