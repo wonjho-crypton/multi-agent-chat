@@ -6,6 +6,7 @@ import path from "node:path";
 import type { ChatMeeting, ChatSnapshot, MeetingState } from "../src/lib/chat/types.ts";
 import { mascotState } from "../src/lib/chat/appStatus.ts";
 import { parsePipelineText } from "../src/lib/chat/pipelineParse.ts";
+import { setLanguageSource } from "../src/lib/chat/i18n/index.ts";
 import {
   DECISION_MARK,
   afterAutoConclude,
@@ -173,6 +174,82 @@ describe("회의실 — 차례 계산", () => {
     const first = buildMeetingPrompt({ plan: p, seat: p.seats[0], step: { seatId: "s1", part: "speak", round: 1 }, transcript: [] });
     assert.equal(first.carry.mode, "none");
     assert.doesNotMatch(first.prompt, /지금까지의 발언/);
+  });
+
+  it("요청문: 도구로 도는 자리에는 자료 만들기를 막지 않고 작업 폴더와 일하는 규칙을 적는다(두 언어)", () => {
+    const tool = seat("s1", "codex", "Codex");
+    const make = (parallel: boolean) =>
+      buildMeetingPrompt({
+        plan: { topic: "엑셀로 정리해 줘", seats: [tool], facilitator: { type: "none" }, rounds: 1, open: true, workDir: "/w/room1" },
+        seat: tool,
+        step: { seatId: "s1", part: "speak", round: 1, ...(parallel ? { parallel: true } : {}) },
+        transcript: [],
+      }).prompt;
+    for (const prompt of [make(false), make(true)]) {
+      assert.doesNotMatch(prompt, /만들거나 고치지 마십시오/);
+      assert.match(prompt, /도구를 모두 쓸 수 있습니다\. 설치된 스킬도 맞는 것이 있으면 쓰십시오/);
+      assert.match(prompt, /작업 폴더: \/w\/room1/);
+      assert.match(prompt, /의견이나 제안으로 대신하지 말고 직접 끝까지 하십시오/);
+      assert.match(prompt, /시킨 작업이 없으면 자료를 만들지 말고 의견만 말하십시오/);
+      assert.match(prompt, /절대 경로를 적으십시오/);
+      assert.match(prompt, /외부 발송과 삭제는 사용자가 이 회의에서 직접 시킨 것만/);
+    }
+    assert.match(make(true), /파일 이름에 당신의 이름을 넣고/);
+    assert.doesNotMatch(make(true), /앞 참석자가 이미 만든 자료/);
+    assert.match(make(false), /앞 참석자가 이미 만든 자료/);
+    setLanguageSource(() => "en");
+    try {
+      const english = make(true);
+      assert.doesNotMatch(english, /Do not create or change files/);
+      assert.match(english, /You may use every tool you have\. Use an installed skill when one fits/);
+      assert.match(english, /Work folder: \/w\/room1/);
+      assert.match(english, /do it yourself to the end/);
+      assert.match(english, /Put your name in the file name/);
+      assert.match(english, /absolute path/);
+      assert.match(english, /only when the user asked for it directly in this meeting/);
+      assert.doesNotMatch(english.replace("엑셀로 정리해 줘", ""), /[가-힣]/, "주제 말고는 한글이 없다");
+    } finally {
+      setLanguageSource(() => "ko");
+    }
+  });
+
+  it("요청문: 모델 서비스 자리는 도구가 없다 — 파일을 만들 수 있다고 말하지 않고 내용을 본문에 쓰게 한다", () => {
+    const tool = seat("s1", "codex", "Codex");
+    const svc = { id: "s2", target: "svc:abc" as const, targetLabel: "가 서버", name: "가 서버" };
+    const make = (parallel: boolean) =>
+      buildMeetingPrompt({
+        plan: { topic: "엑셀로 정리해 줘", seats: [tool, svc], facilitator: { type: "none" }, rounds: 1, open: true, workDir: "/w/room1" },
+        seat: svc,
+        step: { seatId: "s2", part: "speak", round: 1, ...(parallel ? { parallel: true } : {}) },
+        transcript: [],
+      }).prompt;
+    for (const prompt of [make(false), make(true)]) {
+      assert.match(prompt, /도구를 쓸 수 없습니다/);
+      assert.match(prompt, /파일을 만들었다거나 확인했다고 쓰지 마십시오/);
+      assert.match(prompt, /자료에 들어갈 내용을 본문에 그대로 쓰십시오/);
+      // 도구 자리에만 가는 글은 없다: 만들 수 있다는 말, 작업 폴더, 파일 이름·경로 규칙.
+      assert.doesNotMatch(prompt, /도구를 모두 쓸 수 있습니다|파일 만들기와 고치기|작업 폴더|\/w\/room1|절대 경로|파일 이름에 당신의 이름/);
+    }
+    setLanguageSource(() => "en");
+    try {
+      const english = make(false);
+      assert.match(english, /You have no tools in this meeting/);
+      assert.match(english, /Do not write that you created or checked a file/);
+      assert.match(english, /write what should go into it in your answer/);
+      assert.doesNotMatch(english, /You may use every tool|Work folder|\/w\/room1/);
+    } finally {
+      setLanguageSource(() => "ko");
+    }
+  });
+
+  it("단계 요청문: 모델 서비스가 맡은 단계에는 작업 폴더를 알리지 않고 도구가 없다고 적는다", () => {
+    const seats = [seat("s1", "codex", "Codex", "초안"), { id: "s2", target: "svc:abc" as const, targetLabel: "가 서버", name: "가 서버", role: "검토" }];
+    const p = { mode: "pipeline" as const, topic: "보고서", seats, facilitator: { type: "none" as const }, rounds: 1, workDir: "/w/room1" };
+    const of = (i: number) => buildPipelinePrompt({ plan: p, seat: seats[i], step: { seatId: seats[i].id, part: "speak", round: 1 }, transcript: [] }).prompt;
+    assert.match(of(0), /작업 폴더: \/w\/room1/);
+    assert.doesNotMatch(of(0), /도구를 쓸 수 없습니다/);
+    assert.doesNotMatch(of(1), /작업 폴더|\/w\/room1/);
+    assert.match(of(1), /도구를 쓸 수 없습니다[\s\S]*자료에 들어갈 내용을 본문에 그대로 쓰십시오/);
   });
 
   it("발언록이 길면 지난 바퀴 발언을 앞부분만 남긴다(지금 바퀴는 그대로)", () => {
@@ -592,6 +669,16 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     assert.match(prompt(3), /마지막 바퀴입니다/);
     // 회의 발언은 대상별 이어가기 세션으로 저장하지 않는다.
     assert.equal(db.getTargetSession(db.chatDb(), created.conversation.id, "codex")?.sessionId ?? null, null);
+    // 회의마다 작업 폴더가 있고, 자리는 그 폴더에서 돈다(codex 의 쓰기 범위가 그 폴더다). 회의의 자리는 인터넷도 쓴다.
+    const workDir = created.meeting.workDir!;
+    assert.equal(workDir, path.join(root, "work", created.conversation.id.slice(0, 8)));
+    assert.equal(fs.statSync(workDir).isDirectory(), true);
+    for (const c of log) {
+      assert.equal(c[c.indexOf("-C") + 1], workDir);
+      assert.ok(c.includes("sandbox_workspace_write.network_access=true") && c.includes('sandbox_mode="workspace-write"'));
+      assert.match(c.find((a) => a.includes("[회의]")) ?? "", new RegExp(`작업 폴더: ${workDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    }
+    assert.doesNotMatch(prompt(0), /만들거나 고치지 마십시오/);
     // 같은 접수 번호로 다시 보내면 새 회의를 만들지 않는다.
     const events = db.readEventsAfter(db.chatDb(), created.conversation.id, 0, 10_000);
     assert.ok(events.some((e) => e.type === "meeting.updated" && e.meeting.state === "done"));
@@ -1671,6 +1758,38 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     assert.equal(fs.existsSync(path.join(root, "work")), true, "작업 폴더의 뿌리는 남는다");
     await assert.rejects(meetings.meetingAction(pid, { action: "resume" }), (e: unknown) => service.toHttpError(e).status === 404);
     assert.deepEqual(service.listConversations(), []);
+
+    // 회의: 만든 자료가 있으면 폴더를 남기고, 비어 있으면 폴더도 치운다.
+    fs.writeFileSync(path.join(fakeDir, "mode"), "normal");
+    const room = await meetings.createMeeting({ topic: "정리해 줘", seats: [{ target: "codex" }, { target: "codex" }], clientRequestId: rid() });
+    await waitState(room.conversation.id, "done");
+    fs.writeFileSync(path.join(room.meeting.workDir!, "결과.xlsx"), "결과");
+    await service.deleteConversation(room.conversation.id);
+    assert.equal(fs.readFileSync(path.join(room.meeting.workDir!, "결과.xlsx"), "utf8"), "결과", "회의에서 만든 자료는 지우지 않는다");
+    const empty = await meetings.createMeeting({ topic: "의견만", seats: [{ target: "codex" }, { target: "codex" }], clientRequestId: rid() });
+    await waitState(empty.conversation.id, "done");
+    await service.deleteConversation(empty.conversation.id);
+    assert.equal(fs.existsSync(empty.meeting.workDir!), false, "빈 폴더는 치운다");
+    // 작업 폴더가 없던 옛 회의에는 다음 발언을 시작할 때 생기고, 그 발언은 그 폴더에서 돈다.
+    const old = await meetings.createMeeting({ seats: [{ target: "codex" }, { target: "codex" }], clientRequestId: rid() });
+    fs.rmdirSync(old.meeting.workDir!);
+    db.tx((d) => { const { workDir: _gone, ...rest } = db.getMeetingPlan(d, old.conversation.id)!; void _gone; db.saveMeetingPlan(d, old.conversation.id, rest); });
+    assert.equal((await service.getSnapshot(old.conversation.id)).meeting!.workDir, undefined);
+    const before = calls().length;
+    await meetings.meetingAction(old.conversation.id, { action: "remark", text: "정리해 줘", clientRequestId: rid() });
+    const again = await waitState(old.conversation.id, "done");
+    assert.equal(again.meeting!.workDir, old.meeting.workDir);
+    assert.equal(fs.existsSync(old.meeting.workDir!), true);
+    for (const c of calls().slice(before)) assert.equal(c[c.indexOf("-C") + 1], old.meeting.workDir);
+    // 폴더를 만들 수 없으면(그 자리에 파일이 있다) 보통 대화의 폴더에서 돈다 — 발언은 한다.
+    const blocked = await meetings.createMeeting({ seats: [{ target: "codex" }, { target: "codex" }], clientRequestId: rid() });
+    fs.rmdirSync(blocked.meeting.workDir!);
+    fs.writeFileSync(blocked.meeting.workDir!, "폴더 자리에 놓인 파일");
+    const mark = calls().length;
+    await meetings.meetingAction(blocked.conversation.id, { action: "remark", text: "의견", clientRequestId: rid() });
+    await waitState(blocked.conversation.id, "done");
+    for (const c of calls().slice(mark)) assert.equal(c[c.indexOf("-C") + 1], root);
+    fs.rmSync(blocked.meeting.workDir!);
   });
 
   it("앱 상태: 실행 중인 답마다 지금 하는 일을 알려 주고, 셋 이상이면 일이 많음, 다섯 이상이면 일이 너무 많음이다", async () => {

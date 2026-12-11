@@ -1,4 +1,5 @@
 import {
+  isServiceId,
   targetLabel,
   type ChatCarryInfo,
   type ChatMeeting,
@@ -49,7 +50,7 @@ export interface StoredMeeting {
   createRequestId?: string;
   /** 없으면 회의. pipeline 은 단계 진행 — 자리 순서가 단계이고 한 번 돈다. */
   mode?: MeetingMode;
-  /** pipeline 의 공용 작업 폴더. */
+  /** 이 회의(단계 진행 포함)의 공용 작업 폴더. 도구로 도는 참석자가 만든 자료가 여기에 모인다. 옛 회의에는 없고, 다음 발언을 시작할 때 채운다. */
   workDir?: string;
   topic: string;
   seats: MeetingSeat[];
@@ -551,13 +552,28 @@ function instruction(part: MeetingPart, round: number, rounds: number, hasEarlie
   return lines.join(" ");
 }
 
+/**
+ * 회의에서 일을 시켰을 때의 규칙. 도구(명령줄 도구)로 도는 참석자는 가진 도구를 모두 쓴다 — 자료(엑셀·PPT·문서)를 만들고 고치는 것도 회의의 일이다.
+ * 모델 서비스(대화만 하는 모델)는 도구가 없다: 파일을 만들 수 있다고 말하지 않고, 의견과 글만 내며 만들 내용은 본문에 쓰게 한다.
+ */
+function workRules(step: MeetingStep, tools: boolean): string[] {
+  if (!tools) return [t("prompt.work.noTools"), t("prompt.work.textOnly")];
+  return [
+    t("prompt.work.tools"),
+    t("prompt.work.asked"),
+    step.parallel ? t("prompt.work.parallel") : t("prompt.work.sequential"),
+    t("prompt.work.paths"),
+    t("prompt.work.external"),
+  ];
+}
+
 /** 요청문 하나는 한 언어로 쓴다: 만드는 동안 지금 언어를 붙들어 둔다. */
 export function buildMeetingPrompt(input: Parameters<typeof meetingPrompt>[0]): ReturnType<typeof meetingPrompt> {
   return withLanguage(currentLanguage(), () => meetingPrompt(input));
 }
 
 function meetingPrompt(input: {
-  plan: Pick<StoredMeeting, "topic" | "seats" | "facilitator" | "rounds" | "open"> & Pick<Partial<StoredMeeting>, "auto">;
+  plan: Pick<StoredMeeting, "topic" | "seats" | "facilitator" | "rounds" | "open"> & Pick<Partial<StoredMeeting>, "auto" | "workDir">;
   seat: MeetingSeat;
   step: MeetingStep;
   /** 주제 뒤의 발언록(사용자 발언 포함), 시간 순. */
@@ -576,6 +592,8 @@ function meetingPrompt(input: {
         : t("prompt.facilitator.none");
   const fitted = fitTranscript(input.transcript, step.round);
   const isFacilitator = step.seatId === FACILITATOR_SEAT_ID;
+  // 도구로 도는 자리만 파일을 만들 수 있다. 모델 서비스는 작업 폴더를 열지 못하므로 폴더를 알리지 않는다.
+  const tools = !isServiceId(seat.target);
   const limit = step.part === "conclude" ? MEETING_PROMPT_LIMITS.concludeChars : MEETING_PROMPT_LIMITS.speechChars;
   const hasEarlierSpeech = input.transcript.some((e) => e.kind === "speech");
   // 자동 회의가 도는 동안에만 규칙·상한을 요청문에 넣는다. 끝난 뒤(사용자 글로 한 바퀴 더)에는 목표만 남긴다.
@@ -590,6 +608,7 @@ function meetingPrompt(input: {
     [`${t("prompt.topic", { topic: plan.topic })}${input.topicExtra ? `\n${input.topicExtra}` : ""}`, auto ? t("prompt.goal", { goal: auto.goal }) : null, running?.rules ? t("prompt.rules", { rules: running.rules }) : null].filter(Boolean).join("\n"),
     `${t("prompt.participants")}\n${plan.seats.map(seatLine).join("\n")}\n${progress}`,
   ];
+  if (tools && plan.workDir) blocks.push(t("prompt.meeting.workDir", { dir: plan.workDir }));
   if (fitted.text) blocks.push(`${t("prompt.transcript")}\n${fitted.text}`);
   if (input.materials) blocks.push(input.materials);
   blocks.push(
@@ -604,7 +623,7 @@ function meetingPrompt(input: {
       step.part === "speak" && step.parallel ? t("prompt.parallelNote") : null,
       t("prompt.userNote"),
       t("prompt.length", { limit }),
-      t("prompt.noFiles"),
+      ...workRules(step, tools),
     ].filter(Boolean).join("\n")
   );
   const turns = input.transcript.filter((e) => e.kind === "user").length + 1;
@@ -675,7 +694,9 @@ function pipelinePrompt(input: {
     `${t("prompt.step.task", { task: plan.topic })}${input.topicExtra ? `\n${input.topicExtra}` : ""}`,
     `${t("prompt.step.list")}\n${steps}`,
   ];
-  if (plan.workDir) blocks.push(t("prompt.step.workDir", { dir: plan.workDir }));
+  // 모델 서비스가 맡은 단계는 도구가 없다 — 작업 폴더를 알리지 않고, 만들 내용을 글로 내게 한다.
+  const tools = !isServiceId(seat.target);
+  if (tools && plan.workDir) blocks.push(t("prompt.step.workDir", { dir: plan.workDir }));
   if (results) blocks.push(`${t("prompt.step.results")}\n${results}`);
   if (input.materials) blocks.push(input.materials);
   const last = mine === total;
@@ -687,6 +708,7 @@ function pipelinePrompt(input: {
       t("prompt.step.userNote"),
       last ? t("prompt.step.last") : t("prompt.step.handover"),
       t("prompt.step.honest"),
+      ...(tools ? [] : [t("prompt.work.noTools"), t("prompt.work.textOnly")]),
     ].join("\n")
   );
   const turns = input.transcript.filter((e) => e.kind === "user").length + 1;

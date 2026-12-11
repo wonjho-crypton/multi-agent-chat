@@ -97,6 +97,9 @@ describe("채팅 — CLI 진행 출력 파서 (실제 출력 fixtures)", () => {
     assert.deepEqual(buildCliCommand("codex", "/b/codex", "질문", "/w", null, "/l").args, [
       "exec", "--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-o", "/l", "-C", "/w", "--", "질문",
     ]);
+    // 회의·단계 진행의 자리는 인터넷도 쓴다. 쓰기 범위(샌드박스)는 그대로다.
+    const online = buildCliCommand("codex", "/b/codex", "질문", "/w", null, "/l", { network: true }).args;
+    assert.ok(online.includes("sandbox_workspace_write.network_access=true") && online.includes('sandbox_mode="workspace-write"'));
     assert.deepEqual(buildCliCommand("codex", "/b/codex", "질문", "/w", "th", "/l").args, [
       "exec", "resume", "--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-o", "/l", "--", "th", "질문",
     ]);

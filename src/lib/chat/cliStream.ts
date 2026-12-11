@@ -316,6 +316,8 @@ export interface CliRunOptions {
   images?: string[];
   /** claude·agy 에 --add-dir 로 더 넘길 폴더(첨부 폴더). */
   addDirs?: string[];
+  /** codex 의 작업 샌드박스에서 인터넷을 쓸 수 있게 한다(회의·단계 진행의 자리용 — 쓰기 범위는 그대로 둔다). */
+  network?: boolean;
 }
 
 /**
@@ -342,6 +344,7 @@ export function buildCliCommand(
   }
   if (target === "codex") {
     const common = ["--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-o", lastMessageFile];
+    if (options.network) common.push("-c", "sandbox_workspace_write.network_access=true");
     if (options.model) common.push("-m", options.model);
     if (options.effort) common.push("-c", `model_reasoning_effort="${options.effort}"`);
     for (const image of options.images ?? []) common.push(`--image=${image}`);

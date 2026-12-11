@@ -288,10 +288,16 @@ export function updateConversation(id: string, input: { title?: unknown; archive
   });
 }
 
+/** 회의·단계 진행 대화 하나의 작업 폴더. 회의를 만들 때와 지울 때, 자료를 내려받을 때 같은 규칙으로 셈한다. */
+export function meetingWorkDir(conversationId: string): string {
+  return path.join(workRoot(), conversationId.slice(0, 8));
+}
+
 /**
  * 대화(회의 포함)를 지운다. 진행 중이면 거절한다 — 먼저 멈춰야 한다.
  * 지우는 것: 이 대화의 DB 행 전부(질문·답·이벤트·도구별 세션 기록), 이 대화의 질문에만 붙은 올린 파일, 답마다 남긴 출력 파일, 단계 진행의 작업 폴더.
- * 지우지 않는 것: 다른 대화의 질문에도 붙은 파일, 각 명령줄 도구가 자기 쪽에 따로 남긴 세션 기록.
+ * 지우지 않는 것: 다른 대화의 질문에도 붙은 파일, 각 명령줄 도구가 자기 쪽에 따로 남긴 세션 기록,
+ *   회의의 작업 폴더에 있는 자료(대화를 정리하다가 만든 엑셀·PPT 가 함께 사라지지 않게 — 비어 있으면 폴더만 치운다).
  */
 export async function deleteConversation(id: string): Promise<{ deleted: true }> {
   await catchUp(id);
@@ -311,13 +317,13 @@ export async function deleteConversation(id: string): Promise<{ deleted: true }>
       if (stored) files.push(stored.path);
       db.prepare(`DELETE FROM chat_attachments WHERE id = ?`).run(attachmentId);
     }
-    // 단계 진행의 작업 폴더는 이 대화만 쓰는 폴더일 때만 지운다(앞 8자가 같은 다른 대화가 있으면 둔다).
-    const ownWorkDir = path.join(workRoot(), id.slice(0, 8));
+    // 작업 폴더는 이 대화만 쓰는 폴더일 때만 손댄다(앞 8자가 같은 다른 대화가 있으면 둔다).
+    const ownWorkDir = meetingWorkDir(id);
     const shared = db.prepare(`SELECT 1 FROM chat_conversations WHERE id <> ? AND substr(id, 1, 8) = ? LIMIT 1`).get(id, id.slice(0, 8));
     const workDir = plan?.workDir && path.resolve(plan.workDir) === path.resolve(ownWorkDir) && !shared ? ownWorkDir : null;
     for (const table of ["chat_events", "chat_runs", "chat_target_sessions", "chat_turns"]) db.prepare(`DELETE FROM ${table} WHERE conversation_id = ?`).run(id);
     db.prepare(`DELETE FROM chat_conversations WHERE id = ?`).run(id);
-    return { runIds, files, workDir };
+    return { runIds, files, workDir, pipeline: plan?.mode === "pipeline" };
   });
   // 파일은 DB 가 정리된 뒤에 지운다. 지우지 못한 파일이 남아도 대화는 이미 지워진 것이다.
   const drop = (file: string, recursive = false) => {
@@ -325,7 +331,10 @@ export async function deleteConversation(id: string): Promise<{ deleted: true }>
   };
   for (const file of removed.files) drop(file);
   for (const runId of removed.runIds) for (const file of Object.values(runFiles(runId))) drop(file);
-  if (removed.workDir) drop(removed.workDir, true);
+  if (removed.workDir) {
+    if (removed.pipeline) drop(removed.workDir, true);
+    else try { fs.rmdirSync(removed.workDir); } catch { /* 자료가 있거나 폴더가 없다 */ }
+  }
   notifyConversation(id);
   return { deleted: true };
 }
@@ -590,6 +599,14 @@ export async function synthesizeTurn(conversationId: string, turnId: string, bod
 }
 
 /** 앞 대화를 준비하고 실행을 시작한다. 전송 응답(202) 뒤에 비동기로 돈다. */
+function isDirectory(dir: string): boolean {
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 async function launch(runId: string): Promise<void> {
   markPreparing(runId, true);
   let conversationId: string | null = null;
@@ -646,6 +663,10 @@ async function launch(runId: string): Promise<void> {
     if (meeting) {
       const seat = seatOf(meeting.plan, meeting.meta.seatId);
       if (!seat) throw new Error(t("error.seatMissing"));
+      if (meeting.plan.workDir) {
+        // 만들지 못해도 발언은 한다 — 폴더가 필요한 참석자가 스스로 만들거나 실패를 적는다.
+        try { fs.mkdirSync(meeting.plan.workDir, { recursive: true }); } catch { /* 위 설명 */ }
+      }
       const attachLines = (t: ChatTurn) => t.attachments.map(attachLine).join("\n");
       const first = ctx.turns[0];
       const transcript: TranscriptEntry[] = [];
@@ -721,8 +742,11 @@ async function launch(runId: string): Promise<void> {
       if (!cur || cur.status !== "running") return;
       // 세션은 계정마다 따로 둔다 — 다른 계정의 세션을 이어가려 하면 도구가 그 세션을 찾지 못한다.
       const session = getTargetSession(db, cur.conversationId, cur.target, account);
-      const cwd = session?.cwd || defaultChatCwd();
-      if (!session?.cwd) saveTargetSession(db, cur.conversationId, cur.target, { cwd });
+      // 회의·단계 진행의 자리는 그 회의의 작업 폴더에서 돈다 — 도구가 쓸 수 있는 범위(codex 의 쓰기 샌드박스, agy 의 --add-dir)가 그 폴더가 된다.
+      // 폴더가 없으면(만들지 못했으면) 보통 대화의 폴더에서 돈다.
+      const roomDir = meeting?.plan.workDir && isDirectory(meeting.plan.workDir) ? meeting.plan.workDir : null;
+      const cwd = roomDir ?? (session?.cwd || defaultChatCwd());
+      if (!session?.cwd && !roomDir) saveTargetSession(db, cur.conversationId, cur.target, { cwd });
       const resume = cur.meta ? null : session?.sessionId ?? null;
       // spawn 은 동기다 — 트랜잭션 안에서 pid 를 바로 기록해, 중간에 죽어도 pid 없는 실행 중 프로세스가 남지 않게 한다.
       const pid = spawnCli({
@@ -736,6 +760,7 @@ async function launch(runId: string): Promise<void> {
           ...(cur.effort ? { effort: cur.effort } : {}),
           ...(images.length ? { images } : {}),
           ...(hasAttachments && cur.target !== "codex" ? { addDirs: [uploadDir()] } : {}),
+          ...(cur.meta ? { network: true } : {}),
         },
         account,
       });
@@ -829,6 +854,8 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
   const started = tx((db): RunRow[] => {
     let plan = getMeetingPlan(db, conversationId);
     if (!plan || plan.state !== "running") return [];
+    // 옛 회의에는 작업 폴더가 없다 — 다음 발언을 시작할 때 채운다(그때 함께 저장된다).
+    if (!plan.workDir) plan = { ...plan, workDir: meetingWorkDir(conversationId) };
     const running = listRunningRuns(db, conversationId);
     const live = new Set(running.map((r) => r.id));
     const pipeline = plan.mode === "pipeline";

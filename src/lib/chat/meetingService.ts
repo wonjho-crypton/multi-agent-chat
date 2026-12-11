@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
 import { resolveAttachmentIds } from "./attachments.ts";
 import { appendEvent, getConversation, getMeetingPlan, getRun, getTurn, lastEventId, listRunningRuns, nowIso, readTx, rowToTurn, touchConversation, tx, type Row } from "./db.ts";
-import { workRoot } from "./paths.ts";
 import { FACILITATOR_SEAT_ID, autoSeatName, isAutoSeatName, nameSeats, publicMeeting, reorderSeats, seatOf, seatTargetLabel, type StoredMeeting } from "./meetingPlan.ts";
 import { ensureTicker, notifyConversation, stopRun } from "./runner.ts";
 import {
@@ -12,6 +10,7 @@ import {
   applyFinishedStep,
   findCreatingEventId,
   firstLineTitle,
+  meetingWorkDir,
   parseClientRequestId,
   parseSelection,
   settleMeeting,
@@ -113,11 +112,6 @@ async function resolveSeat(raw: unknown, infos: Map<ChatTargetId, ChatTargetInfo
   return { target: selection.id, ...(targetLabel ? { targetLabel } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(name ? { name } : {}), ...(role ? { role } : {}) };
 }
 
-/** 단계 진행의 작업 폴더 뿌리. */
-export function pipelineWorkRoot(): string {
-  return workRoot();
-}
-
 export async function createMeeting(body: unknown): Promise<CreateMeetingResponse> {
   const raw = asObject(body) ?? {};
   const clientRequestId = parseClientRequestId(raw.clientRequestId);
@@ -181,9 +175,9 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
   } else throw new ChatError(400, t("error.facilitatorFormat"));
 
   const conversationId = randomUUID();
-  const base = { ...(pipeline ? { mode: "pipeline" as const, workDir: path.join(pipelineWorkRoot(), conversationId.slice(0, 8)) } : {}), ...(open ? { open: true } : {}), seats, facilitator, rounds, cursor: { round: 1, index: 0 }, ...(speak === "parallel" && !pipeline ? { speak } : {}), ...(auto ? { auto } : {}) };
+  const base = { ...(pipeline ? { mode: "pipeline" as const } : {}), workDir: meetingWorkDir(conversationId), ...(open ? { open: true } : {}), seats, facilitator, rounds, cursor: { round: 1, index: 0 }, ...(speak === "parallel" && !pipeline ? { speak } : {}), ...(auto ? { auto } : {}) };
   const makeWorkDir = (dir: string | undefined) => {
-    // 단계들이 함께 쓰는 작업 폴더. 만들지 못해도 진행은 한다 — 폴더가 필요한 단계가 스스로 만들거나 실패를 적는다.
+    // 참석자(단계)들이 함께 쓰는 작업 폴더. 만들지 못해도 진행은 한다 — 폴더가 필요한 단계가 스스로 만들거나 실패를 적는다.
     if (!dir) return;
     try { fs.mkdirSync(dir, { recursive: true }); } catch { /* 아래 단계가 사실대로 보고한다 */ }
   };
