@@ -1127,8 +1127,9 @@ function ChatScreen({
         </header>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {isMeeting && meeting && (
+            // 자리 줄과 아래 입력 줄은 같은 부모의 형제다. key 가 같으면 회의와 보통 대화를 오갈 때 옛 자리 줄이 화면에 남아 겹친다 — 이름을 나눈다.
             <MeetingSeatStrip
-              key={cid}
+              key={`seats:${cid}`}
               meeting={meeting}
               latestBySeat={latestBySeat}
               usageBySeat={usageBySeat}
@@ -1184,7 +1185,7 @@ function ChatScreen({
           </div>
           {isMeeting && meeting && (
             <MeetingBar
-              key={cid}
+              key={`bar:${cid}`}
               meeting={meeting}
               text={remarkText}
               onTextChange={(value) => { if (cid) setRemarkDraft(cid, value); }}
