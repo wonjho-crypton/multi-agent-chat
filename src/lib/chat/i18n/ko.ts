@@ -894,6 +894,22 @@ export const ko = {
   "writer.start": "작성 시작",
   "writer.what": "만들 것",
   "writer.who": "작성자",
+  "relay.action": "릴레이 작업으로 넘기기",
+  "relay.busy": "릴레이 배분안 짜는 중",
+  "relay.error.alreadyRelay": "이미 릴레이 작업입니다.",
+  "relay.error.empty": "넘길 회의 내용이 아직 없습니다.",
+  "relay.error.noTargets": "지금 쓸 수 있는 모델이 없습니다.",
+  "relay.error.notMeeting": "회의에서만 릴레이 작업으로 넘길 수 있습니다.",
+  "relay.error.request": "릴레이 배분안을 받지 못했습니다. 다시 눌러 주세요.",
+  "relay.error.ruleFailed": "회의 글에서도 모델별 할 일을 찾지 못했습니다. 릴레이 준비 화면에서 직접 정해 주세요.",
+  "relay.error.running": "발언이 끝난 뒤 넘길 수 있습니다.",
+  "relay.note.byModel": "{model}이(가) 배분했습니다. 확인 후 시작하세요.",
+  "relay.note.callFailed": "배분 모델 호출 실패({reason}) — 회의 글에서 규칙으로 나눴습니다.",
+  "relay.note.noPlanner": "기본 모델을 정한 서비스가 없어 회의 글에서 규칙으로 나눴습니다.",
+  "relay.note.prefilled": "과제와 회의 결론은 방에 들어가면 입력칸에 채워 둡니다.",
+  "relay.note.unreadable": "{model}의 답을 단계로 읽지 못해 회의 글에서 규칙으로 나눴습니다.",
+  "relay.reference.conclusion": "참고 — 회의 「{title}」의 결론:",
+  "relay.reference.last": "참고 — 회의 「{title}」의 마지막 발언:",
 } as const;
 
 export type MessageKey = keyof typeof ko;

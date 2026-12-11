@@ -440,6 +440,19 @@ export interface MeetingSeat {
 }
 
 /** 보낼 때의 자리. id 는 서버가 붙인다. */
+/** Relay draft when a meeting is handed off (relayPlan.ts). It fills the relay setup screen; the user edits it and starts. */
+export interface RelayPlanResponse {
+  steps: { target: ChatTargetId; role: string }[];
+  /** Draft first message (task) — task + meeting conclusion for reference. */
+  lead: string;
+  /** model: a configured service drafted it. rule: split from the meeting text by rule. */
+  by: "model" | "rule";
+  model?: string;
+  /** One line saying how it was made, shown as is. */
+  note: string;
+  sourceConversationId: string;
+}
+
 export interface MeetingSeatInput {
   target: ChatTargetId;
   model?: string;

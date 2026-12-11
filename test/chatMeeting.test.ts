@@ -1003,6 +1003,43 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     await assert.rejects(meetings.meetingAction(pipeline.conversation.id, { action: "writer", seatId: "s1" }), bad(400, /릴레이 작업/));
   });
 
+  it("릴레이로 넘기기: 배분 모델의 안을 쓰고, 못 쓰면 규칙으로 나눴다고 밝힌다. 아무것도 시작하지 않는다", async () => {
+    const relay = await import("../src/lib/chat/relayPlan.ts");
+    const opened = await meetings.createMeeting({ seats: [{ target: "codex" }, { target: "codex" }], clientRequestId: rid() });
+    const id = opened.conversation.id;
+    await assert.rejects(relay.planRelayFromMeeting(id), bad(400, /회의 내용/));
+    await meetings.meetingAction(id, { action: "remark", text: "코덱스는 로그인 화면 코드 작성, 클로드는 코드 검토", clientRequestId: rid() });
+    const done = await waitState(id, "done");
+    const runsBefore = done.runs.length;
+    let seen = "";
+    relay.configureRelayPlanner(async ({ user }) => {
+      seen = user;
+      return { model: "fake-planner", text: '<think>x</think>{"task":"로그인 화면 만들기","steps":[{"target":"codex","role":"로그인 화면 코드 작성"},{"target":"nope","role":"무시"},{"target":"claude","role":"코드 검토"}]}' };
+    });
+    try {
+      const plan = await relay.planRelayFromMeeting(id);
+      assert.equal(plan.by, "model");
+      assert.equal(plan.model, "fake-planner");
+      assert.deepEqual(plan.steps, [{ target: "codex", role: "로그인 화면 코드 작성" }, { target: "claude", role: "코드 검토" }]);
+      assert.match(plan.lead, /^로그인 화면 만들기\n\n참고 — 회의 「/);
+      assert.match(seen, /코덱스는 로그인 화면 코드 작성/);
+      relay.configureRelayPlanner(async () => null);
+      const rule = await relay.planRelayFromMeeting(id);
+      assert.equal(rule.by, "rule");
+      assert.equal(rule.model, undefined);
+      assert.deepEqual(rule.steps.map((step) => step.target), ["codex", "claude"]);
+      relay.configureRelayPlanner(async () => ({ model: "fake-planner", text: "알아서 정하세요" }));
+      assert.match((await relay.planRelayFromMeeting(id)).note, /fake-planner의 답을 단계로 읽지 못해/);
+      assert.equal((await service.getSnapshot(id)).runs.length, runsBefore, "배분안만 짜고 실행은 하지 않는다");
+    } finally {
+      relay.configureRelayPlanner(null);
+    }
+    // 배분 모델로 쓸 서비스가 없으면(이 시험 환경) 규칙으로 나누고 그렇다고 적는다.
+    assert.match((await relay.planRelayFromMeeting(id)).note, /기본 모델을 정한 서비스가 없어/);
+    const pipeline = await meetings.createMeeting({ mode: "pipeline", seats: [{ target: "codex", role: "가" }, { target: "codex", role: "나" }], clientRequestId: rid() });
+    await assert.rejects(relay.planRelayFromMeeting(pipeline.conversation.id), bad(400, /이미 릴레이 작업/));
+  });
+
   it("모델 간사: 바퀴마다 정리하고 마지막에 결론을 쓴다", async () => {
     const created = await meetings.createMeeting({
       topic: "주제",

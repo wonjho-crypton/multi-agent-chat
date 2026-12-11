@@ -24,6 +24,7 @@ import {
   meetingTranscript,
   normalizeConversation,
   parseStoredSelection,
+  pipelineStepsFromParsed,
   runsOfTurn,
   sanitizePreference,
   seatUsageTotals,
@@ -62,12 +63,13 @@ import {
   type SendTurnResponse,
   type SynthesizeRequest,
   type UploadResponse,
+  type RelayPlanResponse,
 } from "@/lib/chat/types";
 import { compressChatImageIfNeeded } from "@/lib/chat/clientFiles";
 import { AgentStrip } from "./AgentStrip";
 import { Composer, type ComposerAttachment } from "./Composer";
 import { ConversationList } from "./ConversationList";
-import { MeetingSetup, type MeetingStartRequest } from "./MeetingSetup";
+import { MeetingSetup, type MeetingStartRequest, type RelayPrefill } from "./MeetingSetup";
 import { WorkFilesButton } from "./WorkFiles";
 import { MeetingBar, MeetingBody, MeetingCostButton, MeetingSeatStrip, MeetingStatusLine, type MeetingControlRequest } from "./MeetingView";
 import { TurnView } from "./TurnView";
@@ -196,6 +198,9 @@ function ChatScreen({
   const setupMode: MeetingMode | undefined = modeParam === "pipeline" || modeParam === "meeting" ? modeParam : undefined;
 
   const [state, setState] = useState<ChatClientState>(EMPTY_CHAT_STATE);
+  // Meeting → relay: the server's draft. Fills the setup screen; cleared when the setup screen is opened another way.
+  const [relayPrefill, setRelayPrefill] = useState<(RelayPrefill & { id: string }) | null>(null);
+  const [relayBusy, setRelayBusy] = useState(false);
   const stateRef = useRef<ChatClientState>(EMPTY_CHAT_STATE);
   const commit = useCallback((next: ChatClientState) => {
     stateRef.current = next;
@@ -663,6 +668,7 @@ function ChatScreen({
 
   const openMeetingSetup = () => {
     writeChatUrl(MEETING_SETUP_URL, "push");
+    setRelayPrefill(null);
     setListOpen(false);
     setSendError(null);
     setMeetingStartError(null);
@@ -857,6 +863,25 @@ function ChatScreen({
   };
 
   /* ---------- 회의실 ---------- */
+  /* ---------- meeting → relay ---------- */
+  const handOffToRelay = async () => {
+    if (!cid || relayBusy) return;
+    setRelayBusy(true);
+    setSendError(null);
+    try {
+      const response = await fetch(`${API}/conversations/${encodeURIComponent(cid)}/relay-plan`, { method: "POST" });
+      if (!response.ok) throw new HttpError(response.status, await readError(response));
+      const plan = (await response.json()) as RelayPlanResponse;
+      setRelayPrefill({ id: `${plan.sourceConversationId}:${Date.now()}`, steps: pipelineStepsFromParsed(plan.steps, targets, prefs), lead: plan.lead, note: plan.note, by: plan.by });
+      setMeetingStartError(null);
+      writeChatUrl(`${MEETING_SETUP_URL}&mode=pipeline`, "push");
+    } catch (error) {
+      setSendError(error instanceof HttpError ? error.message : t("relay.error.request"));
+    } finally {
+      setRelayBusy(false);
+    }
+  };
+
   const startMeeting = async (request: MeetingStartRequest, draftText?: string) => {
     if (meetingStarting) return;
     const sig = JSON.stringify(request);
@@ -1157,8 +1182,9 @@ function ChatScreen({
               {loadError && <p className="text-sm" style={{ color: "var(--chat-text)" }}>{loadError}</p>}
               {setupOpen && (targets.length > 0 ? (
                 <MeetingSetup
-                  key={setupMode ?? "stored"}
+                  key={relayPrefill?.id ?? setupMode ?? "stored"}
                   initialMode={setupMode}
+                  prefill={relayPrefill ?? undefined}
                   targets={targets}
                   selected={selected}
                   prefs={prefs}
@@ -1207,6 +1233,8 @@ function ChatScreen({
               onRemoveAttachment={removeAttachment}
               textareaRef={remarkRef}
               writerPicker={{ targets, prefs, onOpenModels }}
+              onRelay={isPipeline ? undefined : () => void handOffToRelay()}
+              relayBusy={relayBusy}
             />
           )}
           {!setupOpen && !isMeeting && (

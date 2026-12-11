@@ -257,6 +257,7 @@ function loadSetup(
   selected: ChatTargetId[],
   prefs: Partial<Record<ChatTargetId, TargetPreference>>,
   initialMode: MeetingMode | undefined,
+  prefill?: RelayPrefill,
 ): { setup: SetupState; kept: Record<SetupPart, boolean> } {
   let stored: StoredMeetingSetup = { mode: "meeting", meeting: null, steps: null };
   try { stored = parseStoredSetup(localStorage.getItem(STORAGE_KEY)); } catch { /* 저장소 없음 */ }
@@ -265,9 +266,9 @@ function loadSetup(
   const draft = stored.meeting ?? fallback;
   return {
     setup: {
-      mode: initialMode ?? stored.mode,
+      mode: prefill ? "pipeline" : initialMode ?? stored.mode,
       seats: draft.seats.map(withKey),
-      steps: (stored.steps ?? fallback.seats).map(withKey),
+      steps: (prefill?.steps ?? stored.steps ?? fallback.seats).map(withKey),
     },
     kept: { meeting: stored.meeting !== null, steps: stored.steps !== null },
   };
@@ -298,6 +299,15 @@ const NOTE_COLOR = { error: "var(--chat-warn)", info: "var(--chat-text-secondary
  * 주제(과제)는 여기서 받지 않는다 — 방에 들어가 채팅하듯 첫 글로 보낸다.
  * 대상 목록이 온 뒤에만 그린다(첫 값을 그 목록으로 정한다).
  */
+/** Values filled in when a meeting is handed off to a relay (the server's relay-plan answer, matched to the targets). */
+export interface RelayPrefill {
+  steps: MeetingSeatInput[];
+  lead: string;
+  note: string;
+  /** Split by rule → shown as a warning, not as info. */
+  by: "model" | "rule";
+}
+
 export function MeetingSetup({
   targets,
   selected,
@@ -307,6 +317,7 @@ export function MeetingSetup({
   errorText,
   onStart,
   initialMode,
+  prefill,
 }: {
   targets: ChatTargetInfo[];
   /** 보통 대화에서 지금 고른 대상 — 기억한 설정이 없을 때의 참석자. */
@@ -319,16 +330,20 @@ export function MeetingSetup({
   onStart: (request: MeetingStartRequest, draftText?: string) => void;
   /** 주소(?mode=pipeline)가 정한 방식. 없으면 마지막으로 고른 방식. */
   initialMode?: MeetingMode;
+  /** Relay draft when coming from "Hand off to a relay". Opens as a relay with the steps and the first message filled in. */
+  prefill?: RelayPrefill;
 }) {
   const naming = useTargetNames();
-  const [initial] = useState(() => loadSetup(targets, selected, prefs, initialMode));
+  const [initial] = useState(() => loadSetup(targets, selected, prefs, initialMode, prefill));
   const [setup, setSetupState] = useState<SetupState>(initial.setup);
   const [kept, setKept] = useState(initial.kept);
   const [touched, setTouched] = useState(false);
   // t("setup.stepText")에서 첫 이름 앞에 적힌 글(과제로 볼 수 있는 부분). 방을 열 때 입력창 초안으로 넘긴다.
-  const [lead, setLead] = useState("");
+  const [lead, setLead] = useState(() => prefill?.lead ?? "");
   const [stepText, setStepText] = useState("");
-  const [parseNote, setParseNote] = useState<{ tone: keyof typeof NOTE_COLOR; text: string } | null>(null);
+  const [parseNote, setParseNote] = useState<{ tone: keyof typeof NOTE_COLOR; text: string } | null>(() =>
+    prefill ? { tone: prefill.by === "model" ? "info" : "error", text: `${prefill.note} ${t("relay.note.prefilled")}` } : null,
+  );
   // 시작을 눌렀는데 맡을 일이 빈 단계가 있었다 — 그때부터 빈 칸 아래에 알린다.
   const [roleCheck, setRoleCheck] = useState(false);
   const roleRefs = useRef(new Map<string, HTMLInputElement>());

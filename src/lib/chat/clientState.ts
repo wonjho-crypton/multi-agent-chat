@@ -917,13 +917,21 @@ export function pipelineStepsFromText(
 ): PipelineStepsFromText {
   const services = targets.filter((target) => isServiceId(target.id)).map((target) => ({ id: target.id, name: target.label }));
   const parsed = parsePipelineText(text, services);
-  const steps = parsed.steps.slice(0, MEETING_LIMITS.maxSeats).map((step): MeetingSeatInput => {
+  return { steps: pipelineStepsFromParsed(parsed.steps, targets, prefs), lead: parsed.lead, found: parsed.steps.length };
+}
+
+/** Turns split steps (target · role) into step rows with each target's remembered model and effort. The relay draft (relay-plan) uses it too. */
+export function pipelineStepsFromParsed(
+  parsed: readonly { target: ChatTargetId; role: string }[],
+  targets: readonly ChatTargetInfo[],
+  prefs: Partial<Record<ChatTargetId, TargetPreference>>,
+): MeetingSeatInput[] {
+  return parsed.slice(0, MEETING_LIMITS.maxSeats).map((step): MeetingSeatInput => {
     const info = targets.find((target) => target.id === step.target);
     const pref = info?.available ? sanitizePreference(info, prefs[step.target]) : {};
     const role = step.role.trim().slice(0, MEETING_LIMITS.maxRoleChars);
     return { target: step.target, ...(pref.model ? { model: pref.model } : {}), ...(pref.effort ? { effort: pref.effort } : {}), ...(role ? { role } : {}) };
   });
-  return { steps, lead: parsed.lead, found: parsed.steps.length };
 }
 
 /**

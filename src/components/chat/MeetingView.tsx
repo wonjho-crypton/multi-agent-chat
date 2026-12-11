@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type RefObject } from "react";
-import { Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, Loader2, Play, Repeat, SendHorizontal, User, X } from "lucide-react";
+import { Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, Loader2, Play, Repeat, SendHorizontal, User, Workflow, X } from "lucide-react";
 import {
   CHAT_LIMITS,
   type ChatMeeting,
@@ -708,8 +708,14 @@ export function MeetingBar({
   onRemoveAttachment,
   textareaRef,
   writerPicker,
+  onRelay,
+  relayBusy = false,
 }: {
   meeting: ChatMeeting;
+  /** Hand a meeting or agent meeting off to a relay (drafts the steps, then opens the relay setup). Not given in a relay. */
+  onRelay?: () => void;
+  /** The relay draft is being made. */
+  relayBusy?: boolean;
   /** 작성 맡기기에서 회의에 없는 모델을 고를 때 쓰는 목록(참석자 패널과 같은 것). */
   writerPicker: WriterPicker;
   text: string;
@@ -876,6 +882,11 @@ export function MeetingBar({
                   </>
                 )}
                 {canWrite && writerButton}
+                {onRelay && !pipeline && state !== "running" && (
+                  <InputIconButton label={t(relayBusy ? "relay.busy" : "relay.action")} className={tuck} onClick={onRelay} disabled={locked || relayBusy} aria-busy={relayBusy || undefined}>
+                    {relayBusy ? <Loader2 size={18} aria-hidden="true" className="animate-spin motion-reduce:animate-none" /> : <Workflow size={18} aria-hidden="true" />}
+                  </InputIconButton>
+                )}
               </div>
             )}
             <button
