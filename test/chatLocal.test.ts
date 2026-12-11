@@ -230,6 +230,12 @@ printf '%s\\n' '{"type":"thread.started","thread_id":"22222222-2222-7222-8222-22
 printf '%s\\n' '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"코덱스의 답"}}'
 printf '%s\\n' '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
 [ -n "$last" ] && printf '코덱스의 답' > "$last"
+# FAKE_CODEX_WRITE: 그 이름의 파일을 작업 폴더(-C)에 만든다. 내용은 받은 요청문이다.
+if [ -n "$FAKE_CODEX_WRITE" ]; then
+  dir=""; prev=""; p=""
+  for a in "$@"; do if [ "$prev" = "-C" ]; then dir="$a"; fi; prev="$a"; p="$a"; done
+  [ -n "$dir" ] && printf '%s' "$p" > "$dir/$FAKE_CODEX_WRITE"
+fi
 exit 0
 `;
 
@@ -747,6 +753,45 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     db.tx((d) => db.saveMeetingPlan(d, id, { ...db.getMeetingPlan(d, id)!, state: "error", conclude: "s2", write: { outputs: ["docx"] } }));
     await assert.rejects(meetings.meetingAction(id, { action: "seatModel", seatId: "s2", target: "local" }), needsTool);
     assert.equal((await service.getSnapshot(id)).meeting!.seats[1].target, "codex");
+  });
+
+  it("사용 흐름: 모델 서비스 자리 둘이 두 바퀴 의견을 주고받고, 회의 밖 도구에 워드 작성을 맡긴다 — 작성자는 앞 의견을 다 받고, 만든 파일이 답 아래와 목록에 붙고 내려받아진다", async () => {
+    const created = await meetings.createMeeting({ seats: [{ target: "local", model: "fake-small", name: "가" }, { target: "local", model: "fake-large", name: "나" }], rounds: 2, clientRequestId: rid() });
+    const id = created.conversation.id;
+    await meetings.meetingAction(id, { action: "remark", text: "첫 달 운영 방식", clientRequestId: rid(), rounds: 2 });
+    let snap = await waitMeetingDone(id);
+    assert.deepEqual(snap.runs.map((r) => `${r.meta?.round}:${r.meta?.seatName}:${r.target}:${r.status}`), ["1:가:local:done", "1:나:local:done", "2:가:local:done", "2:나:local:done"]);
+    // 서비스 자리는 도구가 없다: 받은 글에 작업 폴더·파일 만들기 이야기가 없고, 폴더에도 아무것도 없다. 뒤 자리는 앞 의견을 받는다.
+    const asked = chats().map((c) => c.body!.messages![0].content);
+    assert.equal(asked.length, 4);
+    for (const text of asked) assert.ok(text.includes("도구를 쓸 수 없습니다") && !/작업 폴더|파일을 만드십시오/.test(text), text);
+    const opinion = PIECES.join("");
+    assert.ok(asked[1].includes(`(1바퀴 · 가) ${opinion}`) && asked[3].includes(`(2바퀴 · 가) ${opinion}`) && asked[2].includes(`(1바퀴 · 나) ${opinion}`));
+    assert.deepEqual(service.listConversationFiles(id), { files: [], more: false, keptOnDelete: true });
+    assert.equal(codexPrompts().length, 0);
+
+    // 회의 밖 도구(codex)에 회의록과 워드를 맡긴다.
+    process.env.FAKE_CODEX_WRITE = "첫달-운영.docx";
+    try {
+      const sent = await meetings.meetingAction(id, { action: "conclude", writer: { target: "codex" }, outputs: ["minutes", "docx"], note: "표로" });
+      assert.deepEqual([sent.meeting.next?.seatId, sent.meeting.next?.outputs, sent.meeting.writer?.seat?.target], ["w", ["minutes", "docx"], "codex"]);
+      snap = await waitMeetingDone(id);
+    } finally {
+      delete process.env.FAKE_CODEX_WRITE;
+    }
+    const written = snap.runs[4];
+    assert.deepEqual([written.target, written.status, written.meta?.part, written.meta?.outputs, written.meta?.note], ["codex", "done", "conclude", ["minutes", "docx"], "표로"]);
+    // 작성자가 받은 글: 네 발언 전부, 워드를 만들라는 말, 작업 폴더. 도구는 그 작업 폴더에서 돈다.
+    const prompt = codexPrompts().at(-1)!;
+    for (const line of [`(1바퀴 · 가) ${opinion}`, `(1바퀴 · 나) ${opinion}`, `(2바퀴 · 가) ${opinion}`, `(2바퀴 · 나) ${opinion}`]) assert.ok(prompt.includes(line), line);
+    assert.ok(prompt.includes("작성자") && prompt.includes("워드(.docx) 파일을 만드십시오") && prompt.includes("사용자의 추가 지시: 표로") && prompt.includes(`작업 폴더: ${snap.meeting!.workDir}`));
+    // 만든 파일: 작성자의 답 아래에만 붙고(서비스의 답에는 없다), 전체 목록에 있고, 내려받으면 그 내용이다.
+    assert.deepEqual(snap.runs.map((r) => (r.meta?.files ?? []).map((f) => f.name)), [[], [], [], [], ["첫달-운영.docx"]]);
+    const listed = service.listConversationFiles(id);
+    assert.deepEqual(listed.files.map((f) => [f.path, f.size > 0]), [["첫달-운영.docx", true]]);
+    const file = service.openConversationFile(id, "첫달-운영.docx");
+    assert.match(file.mime, /wordprocessingml/);
+    assert.equal(await new Response(file.body).text(), prompt);
   });
 
   it("서버 재시작으로 요청을 잃은 실행은 끊긴 것으로 끝난다", async () => {
