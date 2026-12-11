@@ -66,8 +66,12 @@ The picture next to a tool name is a logo that points to that tool (Claude Code,
 - On the meeting setup screen, change the mode to "Auto meeting" to set a goal (required), rules (optional), the maximum rounds (1–12, default 5) and a facilitator (one tool or model service). When you send the topic in the room, the facilitator opens the meeting, decides after each round whether to continue and the next round's speaking order, seats and issue, and writes the conclusion. At the maximum number of rounds it goes to the conclusion without asking.
 - An auto meeting runs to the end on the server even if you close the screen. If it fails or is stopped it stays at that point, and "Resume" continues from there (with the changed settings if you changed a seat's model). The facilitator takes into account messages you send on the way.
 - A finished auto meeting shows the conclusion and one line (goal · rounds · cost and tokens as far as known) first, with the transcript folded. Its row in the list gets a flag mark. No separate notification is sent.
-- The icon buttons on the right of the input row run the meeting (hover to see the names). "Once more" runs another round without a message, and "Conclude" has one participant write a conclusion. "Stop" appears while it runs and "Resume" in the same place after it stops.
+- The icon buttons on the right of the input row run the meeting (hover to see the names). "Once more" runs another round without a message, and "Assign writing" (the flag) opens a panel to choose the writer and what to make. "Stop" appears while it runs and "Resume" in the same place after it stops.
 - The + on the left of the input row attaches images and files. They can be attached to the topic, later messages and the task of a steps run, and go to every seat that is on in that turn (path for tools, text file contents for model services).
+- Meetings can create files. A seat held by a command-line tool runs in that meeting's work folder, so when you ask in a message it makes and edits files such as Excel, PowerPoint and Word itself. A seat held by a model service has no tools: it cannot create files and gives only opinions and text (it writes what should go into a file in its answer).
+- In "Assign writing", choose one seat of the meeting (seats that are off and the facilitator included) or one model that is not in the meeting as the writer, choose what to make from minutes, Word, Excel and PowerPoint, and add an extra instruction if needed. The writer receives every remark made so far. Word, Excel and PowerPoint can be given only to a command-line tool; a model service can be given only the minutes (text). While an auto meeting is running, the same button sets who will write the conclusion.
+- Files that appear or change in the work folder during a remark are listed under that answer, and the files button in the header shows the full list for download. Hidden and temporary files left by tools are not shown. In an "all at once" turn, files that cannot be tied to one answer appear separately as "Files from this turn".
+- There is one work folder per meeting, at `~/.multi-model-chat/work/<first 8 characters of the chat ID>` (change the root with `MMC_WORK_DIR`). You can also open a file directly by the absolute path written in the answer.
 - Example: discussing a travel plan with several models.
 
 ### Steps
@@ -107,7 +111,7 @@ The picture next to a tool name is a logo that points to that tool (Claude Code,
 - A server that gives no model list can still be used. When "Check connection" says so, enter the model ID yourself.
 - These servers do not remember the chat, so every time you send again in the same chat, all earlier messages and answers exchanged with that service are sent again. In meetings and steps, only the one prompt of that turn is sent.
 - Only text is sent. If you attach a text file (txt, md, csv, json, code and so on), its contents are added to the prompt. Up to 20,000 characters per file and 40,000 per request are included, and the prompt and the top of the answer say when something was cut. Images and other files (PDF, office documents) cannot be sent; their names appear above the answer as "Not sent to this service".
-- They cannot read or change files. In a steps run, a step given to a service cannot create files in the work folder; only its answer text is passed to the next step.
+- They cannot read or change files. In meetings and steps runs, a seat given to a service cannot create files in the work folder and gives only its answer text (the request also tells it that it has no tools). In a steps run that answer text is passed to the next step.
 - If the server is down or returns an error, that run ends with an error and the reason the server gave appears in the answer column. The app does not switch to another model or service.
 - If a newly added service returns more than 30 models, only the default model is shown at first. Choose which to show in the model list in settings (up to 200). "Show all" turns them all on at once. With more than 12 models, a search box appears in the settings list and in the chat's model picker.
 - If the model name you chose and the name the server says answered differ, both are shown.
@@ -129,11 +133,11 @@ The default location is `~/.multi-model-chat/`.
 
 - `chat.sqlite3`: chats, questions, answers, meeting records
 - `uploads/`: attached images and files
-- `work/`: folders the tools work in (`work/chat` for chat, one per run for steps)
+- `work/`: folders the tools work in (`work/chat` for chat; one per chat for meetings and steps runs: `work/<first 8 characters of the chat ID>`). Files made in meetings are here.
 - `runs/`: output files of running tools
 - `settings.json`: values saved on the settings screen (file mode 0600). If you saved a service's API key, it is in this file as it is.
 
-To delete one chat, press the trash icon at the end of its row in the list on the right. That chat's records, files attached only to that chat, run output files and the work folder of a steps run are deleted. A chat that is answering or a meeting that is running can be deleted after it is stopped. Files also attached to other chats, and session records the command-line tools keep on their own side, are not deleted.
+To delete one chat, press the trash icon at the end of its row in the list on the right. That chat's records, files attached only to that chat, run output files and the work folder of a steps run are deleted. A meeting's work folder and the files in it are kept (only an empty folder is removed). When asking whether to delete, the row says how many files were made and whether they are kept or deleted too. A chat that is answering or a meeting that is running can be deleted after it is stopped. Files also attached to other chats, and session records the command-line tools keep on their own side, are not deleted.
 
 To delete everything, stop the server and delete this folder.
 
@@ -141,14 +145,17 @@ To delete everything, stop the server and delete this folder.
 
 - There is no login that controls who can open this app. The server listens only on `127.0.0.1`. Do not open it to other devices or the internet. Anyone who knows the address would be able to run the tools under your account.
 - "Log in" on the settings screen is not a login to this app; it runs the login command each tool already has. You log in on that company's page, and the app does not read, store or relay tokens or auth files. The server starts a login command only for a request from a screen opened on this computer.
-- Tools run with permission to read and write files in the work folder on their own. The arguments are as follows (`buildCliCommand` in `src/lib/chat/cliStream.ts`).
+- A tool is a program that runs on this computer under your account, with permission to read and write files in the work folder on its own. When you ask for a file in a meeting, it really creates and edits files, and runs commands and installed skills on the way. The arguments are as follows (`buildCliCommand` in `src/lib/chat/cliStream.ts`).
   - Claude Code: `claude -p <text> --output-format stream-json --verbose --include-partial-messages --permission-mode auto`
   - Codex: `codex exec --json --skip-git-repo-check -c sandbox_mode="workspace-write" -C <work folder> -- <text>`
   - Antigravity: `agy -p <text> --output-format stream-json --mode auto --add-dir <work folder>`
 - The work folder for chat is `~/.multi-model-chat/work/chat` by default. If you give another folder with `MMC_CWD`, the tools can change files in that folder.
+- In meetings and steps runs, a tool runs with that chat's work folder (`work/<first 8 characters of the chat ID>`) as its current folder, and Codex also gets `-c sandbox_workspace_write.network_access=true`, so it can use the network.
+- The app does not confine the tools beyond these arguments. Whether a tool can change files outside the work folder or run commands depends on its own permission mode (`workspace-write` for Codex, auto for Claude Code and Antigravity). Use it on the assumption that a tool can change other files on this computer too.
+- Meeting requests say that sending things out (such as mail) and deleting are done only when the user asked for it directly. That is an instruction to the model, not a barrier.
 - Text and attached files sent to a tool go to that tool's company servers. Text sent to a model service goes to that service's server address. If you give an address outside your computer (for example OpenRouter or OpenAI), the text goes there.
 - A service's API key is put only in the request header (Authorization) going to that service. It is not left in the chat DB, on the screen, in API responses or in error text. A key saved on the settings screen is in `settings.json` without encryption.
-- API requests are accepted only from this app's own screen (Host is localhost or 127.0.0.1, and same origin).
+- API requests are accepted only from this app's own screen (Host is localhost or 127.0.0.1, and same origin). Downloads of the files made go through the same check, and paths outside the work folder, symbolic links and hidden files are not served.
 
 ## Environment variables
 
@@ -175,7 +182,7 @@ To change the port, run `npx next start -H 127.0.0.1 -p <port>`.
 After starting, doing the following in order goes through each main feature once.
 
 1. Chat: select two tools and send a message → the answers appear side by side → send once more in the same chat.
-2. Meeting: open a room in "Meeting room" → turn one seat off → send a topic → when it says "Your turn", send a message → "Once more" → expand the cost in the header.
+2. Meeting: open a room in "Meeting room" → turn one seat off → send a topic → when it says "Your turn", send a message → "Once more" → expand the cost in the header → with the flag button ("Assign writing"), give Word to one tool → download the file under the answer.
 3. Steps: change the mode to "Steps", set two steps and send a task.
 4. Settings: gear button → turn off one tool's switch → close, and that tool is gone from above the input box → turn it on again → press the model chip and change the model.
 5. Model service: in settings, add a server with + next to "API services" → expand the row and press "Check connection" → close, select that service and send a message.
