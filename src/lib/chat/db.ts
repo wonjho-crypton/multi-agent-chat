@@ -240,6 +240,8 @@ export interface RunRuntimeState {
   account?: { id: string; name: string };
   /** 도구가 마지막으로 알린 일(생각·단계 작업·대화 정리). 앱 상태 표시가 읽는다. */
   phase?: ChatRunPhase;
+  /** 회의·단계 진행: 시작할 때의 작업 폴더 모습. 끝날 때 견주어 이 발언이 만든 자료를 meta.files 에 적는다(workFiles.ts). */
+  workFiles?: Record<string, string>;
 }
 
 export interface RunRow extends ChatRun {
@@ -468,6 +470,7 @@ export interface RunPatch {
   outOffset?: number;
   finishedAt?: string | null;
   runtime?: RunRuntimeState;
+  meta?: ChatRunMeta;
 }
 
 const PATCH_COLUMNS: Record<keyof RunPatch, [string, (v: unknown) => unknown]> = {
@@ -487,6 +490,7 @@ const PATCH_COLUMNS: Record<keyof RunPatch, [string, (v: unknown) => unknown]> =
   outOffset: ["out_offset", (v) => v],
   finishedAt: ["finished_at", (v) => v ?? null],
   runtime: ["runtime_json", (v) => JSON.stringify(v ?? {})],
+  meta: ["meta_json", (v) => (v ? JSON.stringify(v) : null)],
 };
 
 export function patchRun(db: DatabaseSync, runId: string, patch: RunPatch) {

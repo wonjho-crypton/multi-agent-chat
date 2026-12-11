@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Check, Copy, Link2, Sparkles } from "lucide-react";
 import { renderMarkdown } from "./Markdown";
 import { StopGlyph } from "./ComposerParts";
+import { RunFiles } from "./WorkFiles";
 import { costLabelText, facilitatorDecisionView, meetingOutputsLabel, usageCostLabel } from "@/lib/chat/clientState";
 import { messageMap, t } from "@/lib/chat/i18n";
 import { isServiceId, type ChatRun, type ChatTargetInfo } from "@/lib/chat/types";
@@ -197,6 +198,8 @@ export function RunPanel({
       {decision?.next && (
         <p data-decision className="mt-1 break-words text-[11px] font-semibold leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-secondary)" }}>{decision.next}</p>
       )}
+      {/* 이 발언 동안 작업 폴더에 생기거나 바뀐 자료. */}
+      {meta?.files && <RunFiles conversationId={run.conversationId} files={meta.files} owner={name} />}
       {run.steps.length > 0 && (
         <details className="mt-1 min-w-0 text-[11px]" style={{ color: "var(--chat-text-secondary)" }}>
           <summary className="inline-flex min-h-11 cursor-pointer items-center rounded transition-colors duration-150 hover:text-[var(--chat-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] sm:min-h-6">

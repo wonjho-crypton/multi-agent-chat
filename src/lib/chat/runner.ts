@@ -9,9 +9,11 @@ import { buildCliCommand, parseCliLine, type CliRunOptions, type CliTarget, type
 import {
   appendEvent,
   closeChatDb,
+  getMeetingPlan,
   getRun,
   listRunningMeetingIds,
   listRunningRuns,
+  listRuns,
   nowIso,
   patchRun,
   publicRun,
@@ -32,6 +34,7 @@ import { withEstimatedCost, withServiceCost, type ServicePrice } from "./pricing
 import { LocalRequestError, scrub, streamChatCompletion, type LocalConfig, type LocalMessage } from "./openaiCompat.ts";
 import { findService } from "./settings.ts";
 import { MESSAGES, t } from "./i18n/index.ts";
+import { filesOfRun, listWorkFiles } from "./workFiles.ts";
 
 /**
  * 실행기. 서버가 끊겨도 기록이 빠지거나 겹치지 않게 한다.
@@ -470,6 +473,25 @@ function servicePrice(id: string): ServicePrice | null {
   }
 }
 
+/**
+ * 회의·단계 진행: 이 발언 동안 작업 폴더에 생기거나 바뀐 자료를 실행 기록에 적는다(끝·오류·중단 모두. 트랜잭션 안).
+ * 자료를 적지 못해도 답은 남겨야 하므로 실패는 기록만 하고 넘어간다.
+ */
+function recordWorkFiles(db: DatabaseSync, runId: string): void {
+  try {
+    const run = getRun(db, runId);
+    const dir = run?.meta ? getMeetingPlan(db, run.conversationId)?.workDir : undefined;
+    if (!run?.meta || !dir || !run.runtime.workFiles) return;
+    const { round, parallel } = run.meta;
+    const mates = parallel ? listRuns(db, run.conversationId).filter((r) => r.id !== run.id && r.turnId === run.turnId && r.meta?.parallel && r.meta.round === round) : [];
+    // 모델 서비스는 파일을 만들지 못한다 — 그 답에는 동시 차례에서 남은 파일만 붙는다.
+    const files = filesOfRun(run, listWorkFiles(dir).files, mates, !isServiceId(run.target));
+    if (files.length) patchRun(db, runId, { meta: { ...run.meta, files } });
+  } catch (error) {
+    console.error("[chat] could not record work files", runId, error);
+  }
+}
+
 function finishRun(db: DatabaseSync, runId: string, patch: RunPatch): RunRow {
   const finishedAt = nowIso();
   const cur = getRun(db, runId);
@@ -480,6 +502,7 @@ function finishRun(db: DatabaseSync, runId: string, patch: RunPatch): RunRow {
   // 서비스의 금액은 설정에 넣은 그 서비스의 단가로만 셈한다(없으면 토큰만). 도구는 공개 단가표로 환산한다.
   const usage = service ? withServiceCost(timed, servicePrice(cur.target)) : withEstimatedCost(timed, model);
   patchRun(db, runId, { ...patch, usage, statusText: null, finishedAt });
+  recordWorkFiles(db, runId);
   const done = getRun(db, runId)!;
   // 도구가 알려 준 context length 는 모델별로 남겨, 그 모델을 고르는 곳에 "마지막 실행이 알려 준 값"으로 보인다.
   if (usage?.contextWindow) saveModelContext(db, done.target, done.model ?? "", done.servedModel, usage.contextWindow, finishedAt);

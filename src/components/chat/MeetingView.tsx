@@ -180,13 +180,19 @@ function limitSentence(tight: MeetingCostTight | undefined, scope: string): stri
  * 머리 버튼 안의 구독 잔여량 한 칸: 짧은 이름 · 막대(채운 부분 = 남은 양) · 남은 % · 이 회의에서 줄어든 양(▼, 0 이면 없음).
  * 막대와 ▼ 는 sm 부터 보인다. compact 면 좁은 화면에서도 이름과 남은 % 를 보인다(남은 양이 가장 적은 도구 하나).
  */
-function LimitGauge({ entry, compact }: { entry: GaugeTarget; compact: boolean }) {
+/**
+ * 머리줄에 자료 단추(WorkFilesButton)가 함께 놓인 좁은 화면에서는 한도 표시가 자리를 내준다 — 제목이 두어 글자로 눌리지 않게.
+ * 금액·토큰 글이 있을 때만이다(없으면 단추가 비므로 남긴다). 한도는 단추의 읽어 주는 글과 펼침에 그대로 있다.
+ */
+const GAUGE_YIELDS = "max-sm:group-has-[[data-role=work-files-button]]/head:hidden";
+
+function LimitGauge({ entry, compact, yields = false }: { entry: GaugeTarget; compact: boolean; yields?: boolean }) {
   const { tight } = entry;
   const naming = useTargetNames();
   const low = tight.remainingPct <= LOW_REMAINING_PCT;
   return (
     <span
-      className={`shrink-0 items-center gap-1 whitespace-nowrap ${compact ? "inline-flex max-[359px]:hidden" : "hidden sm:inline-flex"}`}
+      className={`shrink-0 items-center gap-1 whitespace-nowrap ${compact ? `inline-flex max-[359px]:hidden ${yields ? GAUGE_YIELDS : ""}` : "hidden sm:inline-flex"}`}
       title={`${naming.label(entry.target)} · ${limitSentence(tight, t("limit.scope.meeting"))}`}
     >
       <span className="max-w-[12ch] truncate" style={{ color: "var(--chat-text-muted)" }}>{naming.short(entry.target)}</span>
@@ -298,7 +304,7 @@ export function MeetingCostButton({ cost, pipeline = false, now }: { cost: Meeti
         {/* 접근성 이름은 aria-label 이 맡는다(화면 폭과 무관한 전체 글). 안의 글은 눈으로 보는 요약이다. */}
         <span className="flex min-w-0 items-center gap-2 overflow-hidden sm:gap-3">
           {headline.text && <strong className="shrink-0 whitespace-nowrap text-xs font-semibold sm:text-[13px]" style={{ color: "var(--chat-text)" }}>{headline.text}</strong>}
-          {gauges.map((entry) => <LimitGauge key={entry.target} entry={entry} compact={entry === tightest} />)}
+          {gauges.map((entry) => <LimitGauge key={entry.target} entry={entry} compact={entry === tightest} yields={!!headline.text} />)}
         </span>
       </button>
       {open && (

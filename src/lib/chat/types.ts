@@ -567,6 +567,29 @@ export interface ChatRunMeta {
   /** 작성을 맡긴 발언(part "conclude")에서 만들 것과 추가 지시. outputs 가 없으면 회의록이다(옛 결론 정리). */
   outputs?: MeetingOutput[];
   note?: string;
+  /** 이 발언 동안 작업 폴더에 새로 생기거나 바뀐 자료. 끝난 뒤에 붙는다(없으면 칸도 없다). 동시 차례의 규칙은 workFiles.ts filesOfRun. */
+  files?: ChatWorkFile[];
+}
+
+/** 작업 폴더의 자료 하나. */
+export interface ChatWorkFile {
+  /** 작업 폴더에서 본 상대 경로(내려받기의 path). */
+  path: string;
+  name: string;
+  size: number;
+  /** 바뀐 때(밀리초). */
+  mtime: number;
+  /** 동시 차례에서 어느 답도 이름을 적지 않아 마지막에 끝난 답에 붙인 파일. 그 답이 만들었다는 뜻이 아니다. */
+  shared?: boolean;
+}
+
+/** GET /api/chat/conversations/{id}/files 의 응답(path 를 주면 그 파일을 내려받는다). 회의가 아닌 대화는 빈 목록. */
+export interface ConversationFilesResponse {
+  files: ChatWorkFile[];
+  /** 한도를 넘어 다 싣지 못했다. */
+  more: boolean;
+  /** 대화를 지워도 자료가 남는지. 회의는 남고 단계 진행은 함께 지워진다. */
+  keptOnDelete: boolean;
 }
 
 export const MEETING_LIMITS = {

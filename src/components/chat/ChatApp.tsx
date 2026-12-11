@@ -68,6 +68,7 @@ import { AgentStrip } from "./AgentStrip";
 import { Composer, type ComposerAttachment } from "./Composer";
 import { ConversationList } from "./ConversationList";
 import { MeetingSetup, type MeetingStartRequest } from "./MeetingSetup";
+import { WorkFilesButton } from "./WorkFiles";
 import { MeetingBar, MeetingBody, MeetingCostButton, MeetingSeatStrip, MeetingStatusLine, type MeetingControlRequest } from "./MeetingView";
 import { TurnView } from "./TurnView";
 import { ICON_BUTTON, TargetNamesProvider, type TargetNames } from "./agentVisual";
@@ -568,6 +569,8 @@ function ChatScreen({
     () => (meeting ? meetingCost(Object.values(state.runs), [...meeting.seats, ...(meeting.facilitator.type === "seat" ? [meeting.facilitator.seat] : []), ...(meeting.writer?.seat ? [meeting.writer.seat] : [])], costNow) : null),
     [meeting, state.runs, costNow],
   );
+  // 끝난 발언 수. 늘 때마다 자료 목록을 다시 읽는다(WorkFilesButton).
+  const finishedRuns = useMemo(() => Object.values(state.runs).filter((run) => run.status !== "running").length, [state.runs]);
   // 이 대화에서 켜고 끄는 요청이 가는 중인 자리 id.
   const pendingSeats = useMemo(
     () => new Set(meeting && cid ? meeting.seats.filter((seat) => seatPending.has(seatPendingKey(cid, seat.id))).map((seat) => seat.id) : []),
@@ -1100,8 +1103,8 @@ function ChatScreen({
     <TargetNamesProvider value={targetNames}>
     <div className="flex h-full min-h-0 min-w-0 max-w-full overflow-hidden" style={{ background: "var(--chat-bg)", color: "var(--chat-text)" }}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* relative: 회의 비용 펼침(MeetingCostButton)이 이 줄 폭 안에 놓인다. */}
-        <header className="relative flex min-h-12 min-w-0 items-center gap-2 border-b px-3 py-1 sm:min-h-14 sm:gap-3 sm:px-4" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
+        {/* relative: 회의 비용·자료 펼침이 이 줄 폭 안에 놓인다. group/head: 자료 단추가 있으면 좁은 화면에서 한도 표시가 자리를 내준다(MeetingView GAUGE_YIELDS). */}
+        <header className="group/head relative flex min-h-12 min-w-0 items-center gap-2 border-b px-3 py-1 sm:min-h-14 sm:gap-3 sm:px-4" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
           <Mascot runs={appStatus.runs} justFinished={appStatus.justFinished} onOpenConversation={(id) => goToConversation(id)} />
           {/* 회의실에서는 대상별 로고 줄을 쓰지 않는다 — 같은 대상이 여러 자리에 앉으므로 아래 자리 줄(MeetingSeatStrip)이 대신한다. */}
           {!setupOpen && !isMeeting && <AgentStrip ids={stripIds} latest={latest} now={now} />}
@@ -1110,7 +1113,8 @@ function ChatScreen({
             {isMeeting && meeting && <MeetingStatusLine meeting={meeting} />}
           </div>
           {reconnecting && <span role="status" className="shrink-0 text-[10px]" style={{ color: "var(--chat-text-secondary)" }}>{t("status.reconnecting")}</span>}
-          {isMeeting && cost && <MeetingCostButton key={cid} cost={cost} pipeline={isPipeline} now={costNow} />}
+          {isMeeting && cid && <WorkFilesButton key={`files:${cid}`} conversationId={cid} version={finishedRuns} />}
+          {isMeeting && cost && <MeetingCostButton key={`cost:${cid}`} cost={cost} pipeline={isPipeline} now={costNow} />}
           <button type="button" onClick={() => setSettingsOpen(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("settings.title")} title={t("settings.title")}>
             <Settings size={16} aria-hidden="true" />
           </button>
@@ -1120,9 +1124,11 @@ function ChatScreen({
             className={`${ICON_BUTTON} gap-1 px-2 text-[11px] font-semibold md:hidden`}
             style={{ color: "var(--chat-accent)" }}
             aria-label={t("list.open")}
+            title={t("list.open")}
           >
             <List size={14} aria-hidden="true" />
-            {t("list.short")}
+            {/* 좁은 화면의 회의실은 자료·비용·설정 단추가 함께 놓인다 — 제목이 눌리지 않게 글자를 뺀다. */}
+            <span className={isMeeting ? "hidden sm:inline" : ""}>{t("list.short")}</span>
           </button>
         </header>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">

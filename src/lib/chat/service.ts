@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { AttachmentError, getStoredAttachment, resolveAttachmentIds, saveUpload, uploadDir, type StoredAttachment } from "./attachments.ts";
 import { prepareCarry, type CarryRun } from "./carryOver.ts";
 import {
@@ -70,6 +71,7 @@ import {
   waitForConversationEvent,
 } from "./runner.ts";
 import type { CliTarget } from "./cliStream.ts";
+import { listWorkFiles, openWorkFile, workFileBaseline, workFileMime } from "./workFiles.ts";
 import { buildLocalMessages, localModels } from "./localTool.ts";
 import { workRoot } from "./paths.ts";
 import type { LocalModelList } from "./openaiCompat.ts";
@@ -94,6 +96,7 @@ import {
   type ChatTargetSelection,
   type ChatToolId,
   type ChatTurn,
+  type ConversationFilesResponse,
   type SendTurnResponse,
 } from "./types.ts";
 import { isMessage, t } from "./i18n/index.ts";
@@ -664,8 +667,14 @@ async function launch(runId: string): Promise<void> {
       const seat = seatOf(meeting.plan, meeting.meta.seatId);
       if (!seat) throw new Error(t("error.seatMissing"));
       if (meeting.plan.workDir) {
+        const workDir = meeting.plan.workDir;
         // 만들지 못해도 발언은 한다 — 폴더가 필요한 참석자가 스스로 만들거나 실패를 적는다.
-        try { fs.mkdirSync(meeting.plan.workDir, { recursive: true }); } catch { /* 위 설명 */ }
+        try { fs.mkdirSync(workDir, { recursive: true }); } catch { /* 위 설명 */ }
+        // 지금의 폴더 모습을 적어 둔다 — 끝날 때 견주어 이 발언이 만든 자료를 가려낸다(runner.ts recordWorkFiles).
+        tx((db) => {
+          const cur = getRun(db, runId);
+          if (cur?.status === "running") patchRun(db, runId, { runtime: { ...cur.runtime, workFiles: workFileBaseline(workDir) } });
+        });
       }
       const attachLines = (t: ChatTurn) => t.attachments.map(attachLine).join("\n");
       const first = ctx.turns[0];
@@ -1025,6 +1034,39 @@ export function advanceMeetings(): void {
 }
 
 registerTickHook("meeting", advanceMeetings);
+
+// ── 만든 자료 ─────────────────────────────────────────────────────────
+
+/** 이 대화의 작업 폴더. 계획에 적힌 경로가 규칙대로 셈한 경로와 같을 때만(deleteConversation 과 같은 규칙) — 손댄 값으로 다른 폴더를 열지 않는다. */
+function conversationWorkDir(id: string): { dir: string | null; plan: StoredMeeting | null } {
+  const plan = readTx((db) => {
+    if (!getConversation(db, id)) throw new ChatError(404, t("error.conversationMissing"));
+    return getMeetingPlan(db, id);
+  });
+  const dir = plan?.workDir && path.resolve(plan.workDir) === path.resolve(meetingWorkDir(id)) ? path.resolve(plan.workDir) : null;
+  return { dir, plan };
+}
+
+export function listConversationFiles(id: string): ConversationFilesResponse {
+  const { dir, plan } = conversationWorkDir(id);
+  return { ...(dir ? listWorkFiles(dir) : { files: [], more: false }), keptOnDelete: plan !== null && plan.mode !== "pipeline" };
+}
+
+/** 작업 폴더의 파일 하나를 흘려보낼 수 있게 연다. 폴더 밖이거나 없거나 숨기는 파일이면 404. 받는 쪽이 끊으면 파일도 닫힌다. */
+export function openConversationFile(id: string, relative: string): { body: ReadableStream<Uint8Array>; size: number; name: string; mime: string } {
+  const { dir } = conversationWorkDir(id);
+  const found = dir ? openWorkFile(dir, relative) : null;
+  if (!found) throw new ChatError(404, t("error.fileMissing"));
+  const { fd, size, name } = found;
+  const mime = workFileMime(name);
+  if (size === 0) {
+    fs.closeSync(fd);
+    return { body: new Blob([]).stream(), size, name, mime };
+  }
+  // 알린 크기(Content-Length)만큼만 보낸다 — 읽는 사이에 파일이 길어져도 응답이 어긋나지 않게.
+  const stream = fs.createReadStream("", { fd, start: 0, end: size - 1 });
+  return { body: Readable.toWeb(stream) as ReadableStream<Uint8Array>, size, name, mime };
+}
 
 // ── 기록 읽기·중단 ────────────────────────────────────────────────────
 

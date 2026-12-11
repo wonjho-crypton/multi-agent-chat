@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronsRight, Flag, Plus, Search, Trash2, Users, X } from "lucide-react";
-import type { ChatConversationSummary } from "@/lib/chat/types";
+import type { ChatConversationSummary, ConversationFilesResponse } from "@/lib/chat/types";
+import { loadWorkFiles, workFileCount } from "./WorkFiles";
 import { ICON_BUTTON, TargetLogo, relativeTime, useTargetNames } from "./agentVisual";
 import { t } from "@/lib/chat/i18n";
 
@@ -13,6 +14,33 @@ const MAX_LOGOS = 4;
  */
 const DELETE_REVEAL =
   "absolute right-0 top-1/2 -translate-y-1/2 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:translate-y-0 [@media(hover:none)]:opacity-100";
+/**
+ * 지울지 묻는 줄에서, 회의·단계 진행이 만든 자료가 몇 개이고 지운 뒤에 남는지 적는다: "자료 3개는 남습니다"(회의) / "자료 3개도 지워집니다"(단계 진행).
+ * 개수를 읽는 동안에는 onReady(false) 로 지우기 단추를 잠근다 — 무엇이 지워지는지 알기 전에 지우지 않게 한다. 자료가 없으면 아무것도 그리지 않는다.
+ */
+function DeleteFilesNote({ conversationId, onReady }: { conversationId: string; onReady: (ready: boolean) => void }) {
+  const [files, setFiles] = useState<ConversationFilesResponse | "loading" | "failed">("loading");
+  useEffect(() => {
+    const control = new AbortController();
+    onReady(false);
+    void loadWorkFiles(conversationId, control.signal).then((next) => {
+      if (control.signal.aborted) return;
+      setFiles(next ?? "failed");
+      onReady(true);
+    });
+    return () => control.abort();
+  }, [conversationId, onReady]);
+  if (files === "loading") return null;
+  if (files === "failed") return <span role="status" className="break-words pb-1 text-[11px] leading-4" style={{ color: "var(--chat-text-secondary)" }}>{t("files.unknown")}</span>;
+  if (!files.files.length) return null;
+  const count = workFileCount(files);
+  return (
+    <span role="status" data-role="delete-files-note" className="break-words pb-1 text-[11px] leading-4" style={{ color: files.keptOnDelete ? "var(--chat-text-secondary)" : "var(--chat-warn)" }}>
+      {t(files.keptOnDelete ? "files.kept" : "files.removed", { count })}
+    </span>
+  );
+}
+
 const TIME_YIELD = "transition-opacity duration-150 [@media(hover:hover)]:group-hover:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-0";
 
 /**
@@ -54,6 +82,8 @@ export function ConversationList({
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  // 묻는 줄이 회의·단계 진행이면 만든 자료의 개수를 읽은 뒤에 지울 수 있다.
+  const [filesReady, setFilesReady] = useState(true);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const returnFocusRef = useRef<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
@@ -191,9 +221,12 @@ export function ConversationList({
                 className="flex min-h-11 min-w-0 items-center gap-1 rounded-md pl-2 md:min-h-9"
                 style={{ background: "var(--chat-surface-muted)" }}
               >
-                <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: "var(--chat-text-muted)" }} title={title}>{title}</span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="min-w-0 truncate text-[13px]" style={{ color: "var(--chat-text-muted)" }} title={title}>{title}</span>
+                  {conversation.kind === "meeting" && <DeleteFilesNote conversationId={conversation.id} onReady={setFilesReady} />}
+                </span>
                 <span className="shrink-0 text-xs font-semibold" style={{ color: "var(--chat-text)" }}>{t("list.deleteAsk")}</span>
-                <button type="button" onClick={() => void confirmDelete(conversation.id)} disabled={busy} className={ICON_BUTTON} style={{ color: "var(--chat-warn)" }} aria-label={t("list.deleteConfirm", { title })} title={t("common.delete")}>
+                <button type="button" onClick={() => void confirmDelete(conversation.id)} disabled={busy || (conversation.kind === "meeting" && !filesReady)} className={ICON_BUTTON} style={{ color: "var(--chat-warn)" }} aria-label={t("list.deleteConfirm", { title })} title={t("common.delete")}>
                   <Check aria-hidden="true" className="h-4 w-4" />
                 </button>
                 <button ref={cancelRef} type="button" onClick={closeConfirm} disabled={busy} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("list.deleteCancel")} title={t("common.cancel")}>
