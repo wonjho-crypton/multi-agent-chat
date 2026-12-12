@@ -2,45 +2,51 @@
 
 [English](README.md) · 한국어
 
-내 컴퓨터에서 도는 웹 채팅입니다. 이미 쓰고 있는 AI 명령줄 도구(Claude Code, Codex, Antigravity, Grok Build, GitHub Copilot, Hermes Agent, OpenClaw)와 OpenAI 호환 모델 서비스(oMLX, Ollama, OpenRouter, Gemini, Perplexity 등)에 같은 글을 보내고 답을 나란히 봅니다.
+Claude Code, Codex, Gemini 같은 AI 도구에 같은 질문을 한 번에 보내고 답을 나란히 비교하는 앱입니다. 도구 여럿에게 한 주제로 회의를 시키고 결과를 문서로 받을 수도 있습니다.
+
+내 컴퓨터에 이미 설치하고 로그인해 둔 AI 도구를 그 로그인 그대로 불러 씁니다. 브라우저로 열어 쓰고 내 컴퓨터 안에서만 돕니다.
+
+지원하는 도구는 Claude Code, Codex, Antigravity, Grok Build, GitHub Copilot, Hermes Agent, OpenClaw이고, oMLX, Ollama, LM Studio, OpenRouter, Gemini API, Perplexity 같은 OpenAI 호환 모델 서비스도 붙일 수 있습니다.
 
 ![같은 질문에 세 도구가 나란히 답한 화면](docs/images/chat.png)
 
 ## 할 수 있는 것
 
-- **채팅**: 입력칸 위에서 도구와 모델을 여러 개 골라 답을 비교합니다. 답마다 실제로 답한 모델, 토큰, 걸린 시간이 나옵니다.
-- **회의**: 도구 여럿이 한 주제로 차례로 말합니다. 중간에 끼어들거나, 자리를 끄거나, 참석자를 더하거나, 한 명에게 회의록·Word·Excel·PowerPoint 작성을 맡길 수 있습니다.
+- **채팅**: 입력칸 위에서 도구와 모델을 여러 개 골라 답을 비교합니다. 답마다 실제로 답한 모델, 토큰 수, 걸린 시간이 나옵니다.
+- **회의**: 도구 여럿이 한 주제를 두고 돌아가며 말합니다. 중간에 끼어들 수도 있고 자리를 끄거나 참석자를 더할 수도 있습니다. 한 명에게 회의록이나 Word, Excel, PowerPoint 파일을 맡길 수 있습니다.
 
-![Claude Code, Codex, 로컬 모델이 회의하고 Codex 가 회의록을 쓴 화면](docs/images/meeting.png)
+![Claude Code, Codex, 로컬 모델이 회의하고 Codex가 회의록을 쓴 화면](docs/images/meeting.png)
 
-- **미리보기**: 도구가 만든 마크다운·텍스트·PDF·이미지 파일은 오른쪽 창에서 바로 봅니다.
+- **미리보기**: 도구가 만든 마크다운, 텍스트, PDF, 이미지 파일을 오른쪽 창에서 바로 봅니다.
 
 ![회의록을 오른쪽 미리보기 창에서 연 화면](docs/images/preview.png)
 
-- **단계 진행**: 일의 단계(초안 → 검토 → 정리)마다 다른 도구에 맡깁니다.
-- **비용**: 구독 한도와 달러 추정 금액을 보여 줍니다. OpenRouter 는 실제 청구액을 알려 주면 그 값을 씁니다. 금액을 어떻게 추정하는지는 [사용 안내](docs/USAGE.ko.md#금액의-가정)에 있습니다.
+- **단계 진행**: 초안, 검토, 정리처럼 일을 단계로 나눠 단계마다 다른 도구에 맡깁니다.
+- **비용**: 구독 한도와 달러로 어림한 금액을 보여 줍니다. OpenRouter는 실제 청구액을 알려 주면 그 값을 씁니다. 금액을 어떻게 어림하는지는 [사용 안내](docs/USAGE.ko.md#금액의-가정)에 적어 두었습니다.
 
 ## 바로 시작
 
-Node.js 22.6 이상과, 위 도구 중 하나 이상이 설치·로그인되어 있어야 합니다.
+Node.js 22.6 이상이 필요하고 위 도구 가운데 하나 이상은 설치하고 로그인해 두어야 합니다.
 
 ```sh
-git clone <이 저장소 주소>   # GitHub 의 초록색 "Code" 단추에서 복사
+git clone <이 저장소 주소>   # GitHub의 초록색 "Code" 버튼에서 복사
 cd multi-model-chat
 npm install
 npm run build
 npm start
 ```
 
-브라우저에서 http://127.0.0.1:3210 을 엽니다. 처음에는 설정 화면이 열리고, 여기서 도구를 켜고 끄고, 로그인하고, 모델 서비스를 추가합니다.
+브라우저에서 http://127.0.0.1:3210 을 엽니다. 처음 열면 설정 화면이 나오는데, 여기서 쓸 도구를 켜고 끄거나 로그인하고 모델 서비스를 추가합니다.
 
 ## 운영체제
 
-macOS 에서 확인했습니다. Linux 는 될 것으로 보지만 확인하지 않았습니다. Windows 는 아직 지원하지 않습니다(WSL2 는 될 수도 있으나 미확인).
+- macOS: 확인했습니다.
+- Windows: 코드는 넣었지만 실제 Windows PC에서는 아직 돌려 보지 않았습니다. npm으로 설치한 도구(`.cmd` 파일)는 셸을 거치지 않고 띄우고, Windows 명령줄에 다 들어가지 않는 긴 질문은 Claude Code와 Codex에 표준 입력으로 넘깁니다.
+- Linux: 될 것으로 보지만 확인하지 않았습니다.
 
-## 안전 요약
+## 안전
 
-서버는 `127.0.0.1` 에서만 열리고 자체 로그인이 없으니 다른 기기에 열지 마세요. 도구는 내 컴퓨터에서 내 계정으로 돌고, 작업 폴더에 파일을 만들고 고칩니다. 대화와 설정(입력한 API 키 포함)은 `~/.multi-model-chat/` 에 남습니다. 자세한 내용은 [사용 안내](docs/USAGE.ko.md#안전)에 있습니다.
+서버는 `127.0.0.1`에서만 열리고 따로 로그인 절차가 없습니다. 그러니 다른 기기에서 접속할 수 있게 열어 두면 안 됩니다. 도구는 내 컴퓨터에서 내 계정으로 돌고 작업 폴더에 파일을 만들거나 고칩니다. 대화와 설정은 입력한 API 키까지 `~/.multi-model-chat/`에 저장됩니다. 자세한 내용은 [사용 안내](docs/USAGE.ko.md#안전)에 있습니다.
 
 ## 더 보기
 
@@ -48,4 +54,4 @@ macOS 에서 확인했습니다. Linux 는 될 것으로 보지만 확인하지 
 - [서비스 주소와 근거](docs/SERVICES.md)
 - [로고 출처](public/brands/SOURCES.md)
 
-라이선스: 아직 정하지 않았습니다.
+라이선스: [MIT](LICENSE)

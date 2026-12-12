@@ -2,7 +2,11 @@
 
 English · [한국어](README.ko.md)
 
-A web chat that runs on your own computer. It sends one message to the AI command-line tools you already use (Claude Code, Codex, Antigravity, Grok Build, GitHub Copilot, Hermes Agent, OpenClaw) and to OpenAI-compatible model services (oMLX, Ollama, OpenRouter, Gemini, Perplexity and others), and shows the answers side by side.
+Ask Claude Code, Codex, Gemini and other AI tools the same question at once and compare their answers side by side. You can also have them hold a meeting on one topic and write up the result.
+
+It calls the AI tools you have already installed and logged in to on your computer, using those logins. You open it in your browser, and it runs only on your own computer.
+
+Supported: Claude Code, Codex, Antigravity, Grok Build, GitHub Copilot, Hermes Agent and OpenClaw, plus OpenAI-compatible model services such as oMLX, Ollama, LM Studio, OpenRouter, the Gemini API and Perplexity.
 
 ![Three tools answering the same question side by side](docs/images/chat.png)
 
@@ -36,7 +40,9 @@ Open http://127.0.0.1:3210. On the first run the settings screen opens, where yo
 
 ## Operating systems
 
-Checked on macOS. Linux should work but has not been tested. Windows is not supported yet (WSL2 may work, untested).
+- macOS: tested.
+- Windows: support is in the code but has not been tried on a real Windows PC yet. Tools installed with npm (`.cmd` files) are started without going through a shell, and a question too long for the Windows command line is passed to Claude Code and Codex on standard input.
+- Linux: should work, not tested.
 
 ## Safety in one paragraph
 
@@ -48,4 +54,4 @@ The server listens only on `127.0.0.1` and has no login of its own, so do not ex
 - [Service addresses and sources](docs/SERVICES.md) (Korean)
 - [Logo sources](public/brands/SOURCES.md) (Korean)
 
-License: not decided yet.
+License: [MIT](LICENSE).

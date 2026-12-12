@@ -6,7 +6,7 @@ English · [한국어](USAGE.ko.md) · [Back to README](../README.md)
 
 - Node.js 22.6 or later
 - Install the tools you want to use yourself: `claude`, `codex`, `agy`, and if you have them `grok` (Grok Build), `copilot` (GitHub Copilot CLI), `hermes` (Hermes Agent), `openclaw` (OpenClaw). This app does not install tools.
-- GitHub Copilot is logged in with `copilot login` (a GitHub account login). This app does not borrow the `gh` token. Hermes Agent has no login command; it can be used when `hermes status` shows a model. OpenClaw is set up with its own commands (model and provider); this app runs `openclaw agent exec` and reads the model list from `openclaw models list --json`. The current OpenClaw (2026.12.x) needs Node.js 24.16 or later; with Node 22, npm installs an older version that has no `agent exec`. Checked on a second Mac with OpenClaw 2026.12.9 and a local oMLX model.
+- GitHub Copilot is logged in with `copilot login` (a GitHub account login). This app does not borrow the `gh` token. Hermes Agent has no login command; it can be used when `hermes status` shows a model. OpenClaw is set up with its own commands (model and provider); this app runs `openclaw agent exec` and reads the model list from `openclaw models list --json`. The current OpenClaw (2026.12.x) needs Node.js 24.16 or later; with Node 22, npm installs an older version that has no `agent exec`. Checked on a second Mac with OpenClaw 2026.12.9 and local models (oMLX, LM Studio). If OpenClaw runs under a different Node.js than the one on your PATH, point `MMC_OPENCLAW_BIN` at a launcher that starts it.
 - Log in to each tool (your subscription) in a terminal beforehand, or with "Log in" on the settings screen. That button only runs the tool's own login command (`claude auth login`, `codex login`, `agy login`), and the login is completed on that company's own page. This app does not read, store or relay tokens or auth files.
 - A tool that is not found on PATH is shown as "Not installed" and cannot be selected. One tool is enough.
 - Model services are optional. On the settings screen you can add several servers that have an OpenAI-compatible address (`/chat/completions`), such as Ollama, LM Studio, OpenRouter, OpenAI, Anthropic or Google Gemini. Added services can be selected next to the tools.
@@ -145,7 +145,7 @@ npm start
 
 - Install the tools (`claude`, `codex`, `copilot`, …) on that computer and log in there. Logins do not move between computers.
 - Settings (`settings.json`, including API keys) and chat history (SQLite) are kept per computer in `~/.multi-model-chat/`. They are not in the repository. To move them, copy that folder yourself with the server stopped (it contains API keys, so copy it safely).
-- Operating systems: checked on macOS. Linux should work the same way but has not been tested. Windows is not supported yet: it has not been tested, and command-line tools installed with npm on Windows are started differently (`.cmd` files). WSL2 may work, but it has not been tested either.
+- Operating systems: checked on macOS. Linux should work the same way but has not been tested. On Windows, tools installed with npm (`.cmd` files) are started by reading the file npm made and running the program inside it directly, without a shell, so special characters and line breaks in a question are passed as they are. Windows limits a command line to about 32,000 characters; a longer question goes to Claude Code and Codex on standard input, and for other tools the run stops with an error instead of being cut. Windows has not been tried on a real PC yet. In PowerShell, set environment variables like this: `$env:MMC_OPENAI_BASE_URL="http://localhost:11434/v1"; npm start`.
 - Opening a server running on one computer from another computer's browser is not recommended (see "Safety"). The server listens only on `127.0.0.1`, so if you must, let a private network that only you can reach (for example Tailscale Serve) forward to it on this computer, and put that name in `MMC_ALLOWED_HOSTS`. This has not been tested, and tool logins and logouts still work only on the server computer.
 
 ## Where data is stored
@@ -229,4 +229,4 @@ Screen text is in `src/lib/chat/i18n/ko.ts` and `en.ts`. A test fails when a key
 
 ## License
 
-Not decided yet.
+[MIT](../LICENSE).
