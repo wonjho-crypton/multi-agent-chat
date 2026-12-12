@@ -168,7 +168,8 @@ describe("도구 로그인 — 가짜 도구로 실행", () => {
   it("응답에는 상태만 있고 계정 정보가 없다", async () => {
     for (const tool of TOOLS) set("state", tool, "in");
     const result = await login.loginView({ local: true, fresh: true });
-    assert.deepEqual(result, { tools: TOOLS.map((id) => ({ id, state: "in", accounts: [{ id: "", selected: true, state: "in" }], canAddAccount: id !== "agy" })), canLogin: true });
+    const missing = (id: string) => ({ id, state: "missing", accounts: [{ id: "", selected: true, state: "missing" }], canAddAccount: false });
+    assert.deepEqual(result, { tools: [...TOOLS.map((id) => ({ id, state: "in", accounts: [{ id: "", selected: true, state: "in" }], canAddAccount: id !== "agy" })), missing("grok"), missing("copilot")], canLogin: true });
     assert.equal(/@|example|Example Org|Google|ChatGPT|max/.test(JSON.stringify(result)), false);
     assert.equal((await login.loginView({ local: false })).canLogin, false);
   });

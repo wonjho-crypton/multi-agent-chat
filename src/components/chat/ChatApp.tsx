@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { setLanguageSource, t, type Lang } from "@/lib/chat/i18n";
-import { ChevronsLeft, List, Plus, Settings, Users } from "lucide-react";
+import { Bell, BellOff, Check, ChevronsLeft, List, Pencil, Plus, Settings, Users, X } from "lucide-react";
+import { useRunNotify } from "./useRunNotify";
 import {
   EMPTY_CHAT_STATE,
   applyEvents,
@@ -31,6 +32,7 @@ import {
   stateFromMeetingCreated,
   stateFromSnapshot,
   toSelection,
+  toSelections,
   withMeetingSpeak,
   withSeatOrder,
   withSeatSelection,
@@ -64,6 +66,7 @@ import {
   type SynthesizeRequest,
   type UploadResponse,
   type RelayPlanResponse,
+  targetLabel,
 } from "@/lib/chat/types";
 import { compressChatImageIfNeeded } from "@/lib/chat/clientFiles";
 import { AgentStrip } from "./AgentStrip";
@@ -364,7 +367,7 @@ function ChatScreen({
           if (source[target.id]) next[target.id] = source[target.id];
           continue;
         }
-        const clean = sanitizePreference(target, source[target.id]);
+        const clean = sanitizePreference(target, source[target.id], true);
         // 고르지 않아 기본 모델로 채워진 값은 기억하지 않는다 — 설정에서 기본 모델을 바꾸면 그 값을 따라가게.
         if (clean.model && clean.model !== source[target.id]?.model) delete clean.model;
         next[target.id] = clean;
@@ -666,6 +669,23 @@ function ChatScreen({
     return null;
   };
 
+  // 즐겨찾기를 켜고 끈다. 목록에서 바로 바꾸고, 실패하면 되돌리고 한 줄을 돌려준다.
+  const pinConversation = async (id: string, pinned: boolean): Promise<string | null> => {
+    setConversations((current) => current.map((item) => (item.id === id ? { ...item, pinned } : item)));
+    try {
+      const response = await fetch(`${API}/conversations/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned }) });
+      if (!response.ok) {
+        setConversations((current) => current.map((item) => (item.id === id ? { ...item, pinned: !pinned } : item)));
+        return await readError(response);
+      }
+    } catch {
+      setConversations((current) => current.map((item) => (item.id === id ? { ...item, pinned: !pinned } : item)));
+      return t("list.pinFailed");
+    }
+    void refreshList();
+    return null;
+  };
+
   const openMeetingSetup = () => {
     writeChatUrl(MEETING_SETUP_URL, "push");
     setRelayPrefill(null);
@@ -793,7 +813,7 @@ function ChatScreen({
     const attachmentIds = composing.flatMap((item) => (item.status === "ready" && item.attachment ? [item.attachment.id] : []));
     if ((!text && attachmentIds.length === 0) || sending || sendable.length === 0) return;
     if (composing.some((item) => item.status === "uploading")) return;
-    const selections = sendable.map((id) => toSelection(targetInfo[id], id, prefs[id]));
+    const selections = sendable.flatMap((id) => toSelections(targetInfo[id], id, prefs[id]));
     const interrupt = sendable.some((id) => busyTargets.has(id));
     const sig = JSON.stringify([text, selections, attachmentIds, interrupt, cidRef.current]);
     let pending = pendingRef.current;
@@ -1114,6 +1134,33 @@ function ChatScreen({
     turn.targets.map((item) => item.id).filter((id) => availableIds.has(id) && !busyTargets.has(id));
 
   const activeTitle = setupOpen ? t("meeting.room") : state.conversation?.title || (cid ? "" : t("conversation.new"));
+  const runName = useCallback((run: ChatRun) => run.targetLabel ?? targetLabel(run.target, targetNames.names), [targetNames]);
+  const notify = useRunNotify(state.runs, activeTitle, runName);
+  // 제목 바꾸기: 연 대화가 있을 때만. 머리줄 제목 자리에서 바로 고친다.
+  const [titleDraft, setTitleDraft] = useState<string | null>(null);
+  const [titleError, setTitleError] = useState<string | null>(null);
+  // 다른 대화로 옮기면 고치던 제목을 버린다(렌더 중에 맞춘다 — 효과에서 상태를 바꾸지 않게).
+  const [titleFor, setTitleFor] = useState(cid);
+  if (titleFor !== cid) {
+    setTitleFor(cid);
+    setTitleDraft(null);
+    setTitleError(null);
+  }
+  const saveTitle = async () => {
+    const next = titleDraft?.trim();
+    if (!cid || !next || next === state.conversation?.title) { setTitleDraft(null); return; }
+    try {
+      const response = await fetch(`${API}/conversations/${encodeURIComponent(cid)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: next }) });
+      if (!response.ok) { setTitleError(await readError(response)); return; }
+      const data = (await response.json()) as { conversation: ChatConversationSummary };
+      setState((current) => (current.conversation?.id === cid ? { ...current, conversation: { ...current.conversation, title: data.conversation.title } } : current));
+      setConversations((current) => current.map((item) => (item.id === cid ? { ...item, title: data.conversation.title } : item)));
+      setTitleDraft(null);
+      setTitleError(null);
+    } catch {
+      setTitleError(t("title.saveFailed"));
+    }
+  };
   const listProps = {
     conversations,
     activeId: cid,
@@ -1122,6 +1169,8 @@ function ChatScreen({
     onNew: startNewConversation,
     onMeeting: openMeetingSetup,
     onDelete: deleteConversation,
+    onPin: pinConversation,
+    mode: (isMeeting || setupOpen ? "meeting" : "chat") as "chat" | "meeting",
   };
 
   return (
@@ -1134,12 +1183,52 @@ function ChatScreen({
           {/* 회의실에서는 대상별 로고 줄을 쓰지 않는다 — 같은 대상이 여러 자리에 앉으므로 아래 자리 줄(MeetingSeatStrip)이 대신한다. */}
           {!setupOpen && !isMeeting && <AgentStrip ids={stripIds} latest={latest} now={now} />}
           <div className="flex min-w-0 flex-1 flex-col">
-            <h1 className="min-w-0 truncate text-xs font-semibold tracking-[-0.01em] sm:text-sm" title={activeTitle}>{activeTitle}</h1>
+            {titleDraft === null ? (
+              <div className="group/title flex min-w-0 items-center gap-0.5">
+                <h1 className="min-w-0 truncate text-xs font-semibold tracking-[-0.01em] sm:text-sm" title={activeTitle}>{activeTitle}</h1>
+                {cid && state.conversation && (
+                  <button type="button" onClick={() => setTitleDraft(state.conversation?.title ?? "")} className={`${ICON_BUTTON} opacity-60 hover:opacity-100`} style={{ color: "var(--chat-text-muted)" }} aria-label={t("title.rename")} title={t("title.rename")} data-role="rename">
+                    <Pencil size={13} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <form className="flex min-w-0 items-center gap-0.5" onSubmit={(event) => { event.preventDefault(); void saveTitle(); }}>
+                <input
+                  autoFocus
+                  value={titleDraft}
+                  maxLength={200}
+                  onChange={(event) => setTitleDraft(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === "Escape") { setTitleDraft(null); setTitleError(null); } }}
+                  aria-label={t("title.rename")}
+                  aria-invalid={titleError ? true : undefined}
+                  className="min-h-8 min-w-0 flex-1 rounded-md border px-2 text-sm font-semibold outline-none focus-visible:border-[var(--chat-focus)]"
+                  style={{ borderColor: titleError ? "var(--chat-warn)" : "var(--chat-border)", background: "var(--chat-bg)", color: "var(--chat-text)" }}
+                />
+                <button type="submit" className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label={t("common.save")} title={t("common.save")}><Check size={14} aria-hidden="true" /></button>
+                <button type="button" onClick={() => { setTitleDraft(null); setTitleError(null); }} className={ICON_BUTTON} style={{ color: "var(--chat-text-muted)" }} aria-label={t("common.cancel")} title={t("common.cancel")}><X size={14} aria-hidden="true" /></button>
+              </form>
+            )}
+            {titleError && <span role="alert" className="truncate text-[10px]" style={{ color: "var(--chat-warn)" }}>{titleError}</span>}
             {isMeeting && meeting && <MeetingStatusLine meeting={meeting} />}
           </div>
           {reconnecting && <span role="status" className="shrink-0 text-[10px]" style={{ color: "var(--chat-text-secondary)" }}>{t("status.reconnecting")}</span>}
           {isMeeting && cid && <WorkFilesButton key={`files:${cid}`} conversationId={cid} version={finishedRuns} />}
           {isMeeting && cost && <MeetingCostButton key={`cost:${cid}`} cost={cost} pipeline={isPipeline} now={costNow} />}
+          {notify.supported && (
+            <button
+              type="button"
+              onClick={() => void notify.toggle()}
+              className={ICON_BUTTON}
+              style={{ color: notify.on ? "var(--chat-accent)" : "var(--chat-text-secondary)" }}
+              aria-pressed={notify.on}
+              aria-label={notify.denied ? t("notify.blocked") : notify.on ? t("notify.off") : t("notify.on")}
+              title={notify.denied ? t("notify.blocked") : notify.on ? t("notify.off") : t("notify.on")}
+              data-role="notify"
+            >
+              {notify.on ? <Bell size={16} aria-hidden="true" /> : <BellOff size={16} aria-hidden="true" />}
+            </button>
+          )}
           <button type="button" onClick={() => setSettingsOpen(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("settings.title")} title={t("settings.title")}>
             <Settings size={16} aria-hidden="true" />
           </button>

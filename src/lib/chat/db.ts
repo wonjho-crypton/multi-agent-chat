@@ -171,6 +171,9 @@ function migrate(db: DatabaseSync) {
   // served: 그 값을 알려 준 실행이 실제로 쓴 모델 이름.
   const contextColumns = (db.prepare(`PRAGMA table_info(chat_model_context)`).all() as Row[]).map((row) => String(row.name));
   if (!contextColumns.includes("served")) db.exec(`ALTER TABLE chat_model_context ADD COLUMN served TEXT`);
+  // pinned: 목록 위에 고정한 대화(즐겨찾기).
+  const conversationColumns = (db.prepare(`PRAGMA table_info(chat_conversations)`).all() as Row[]).map((row) => String(row.name));
+  if (!conversationColumns.includes("pinned")) db.exec(`ALTER TABLE chat_conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`);
 }
 
 /** 시험용: 연결을 닫아 다음 호출이 새로 연다(재시작 흉내). */
@@ -346,6 +349,7 @@ export function rowToConversation(row: Row, joined: Participants = { ids: [], la
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     archived: Number(row.archived) === 1,
+    ...(Number(row.pinned ?? 0) === 1 ? { pinned: true } : {}),
     running: Number(row.running ?? 0) > 0 || meetingRunning,
     participants: joined.ids,
     ...(Object.keys(joined.labels).length ? { participantLabels: joined.labels } : {}),
@@ -397,7 +401,7 @@ export function getConversation(db: DatabaseSync, id: string): ChatConversationS
 }
 
 export function listConversationRows(db: DatabaseSync, limit: number): ChatConversationSummary[] {
-  const rows = db.prepare(`${CONVERSATION_SELECT} ORDER BY c.updated_at DESC LIMIT ?`).all(limit) as Row[];
+  const rows = db.prepare(`${CONVERSATION_SELECT} ORDER BY c.pinned DESC, c.updated_at DESC LIMIT ?`).all(limit) as Row[];
   return rows.map((row) => rowToConversation(row, listParticipants(db, String(row.id))));
 }
 

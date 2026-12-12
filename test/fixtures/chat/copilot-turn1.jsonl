@@ -1,0 +1,20 @@
+{"type": "session.start", "data": {"sessionId": "726e3195-36cd-4de0-99a9-8c0a57720fed", "producer": "copilot-agent"}}
+{"type": "session.model_change", "data": {"newModel": "auto", "source": "startup"}}
+{"type": "assistant.message", "data": {"messageId": "3442f265-2a1c-4c5b-9113-9d3a9d627eb5", "model": "gpt-6-luna", "providerId": "copilot", "content": "", "outputTokens": 33}}
+{"type": "tool.execution_start", "data": {"toolCallId": "call_d515298f8720441ba56364a1cceb4f13", "toolName": "bash", "toolTitle": "Running command", "arguments": {"command": "ls -1A | wc -l", "description": "Count entries in current folder"}}}
+{"type": "assistant.turn_end", "data": {"turnId": "0"}}
+{"type": "assistant.message_delta", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "deltaContent": "이"}}
+{"type": "assistant.message_delta", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "deltaContent": " 폴"}}
+{"type": "assistant.message_delta", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "deltaContent": "더"}}
+{"type": "assistant.message_delta", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "deltaContent": "의"}}
+{"type": "assistant.message_delta", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "deltaContent": " 항"}}
+{"type": "assistant.message_delta", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "deltaContent": "목"}}
+{"type": "assistant.message_delta", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "deltaContent": "은"}}
+{"type": "assistant.message_delta", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "deltaContent": " "}}
+{"type": "assistant.message_delta", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "deltaContent": "2"}}
+{"type": "assistant.message_delta", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "deltaContent": "개"}}
+{"type": "assistant.message_delta", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "deltaContent": "입니다"}}
+{"type": "assistant.message_delta", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "deltaContent": "."}}
+{"type": "assistant.message", "data": {"messageId": "a14b4c9a-d8a2-4907-be89-12ddf9c07ffb", "model": "gpt-6-luna", "providerId": "copilot", "content": "이 폴더의 항목은 2개입니다.", "phase": "final_answer", "outputTokens": 17}}
+{"type": "assistant.turn_end", "data": {"turnId": "1"}}
+{"type": "result", "sessionId": "726e3195-36cd-4de0-99a9-8c0a57720fed", "exitCode": 0, "usage": {"premiumRequests": 1}}

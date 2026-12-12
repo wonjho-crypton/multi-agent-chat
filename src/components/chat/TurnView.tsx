@@ -179,20 +179,21 @@ export function UserBubble({ turn, caption, showTargets = true }: { turn: ChatTu
   const attachments = turn.attachments ?? [];
   const naming = useTargetNames();
   return (
-    <div className="flex w-full min-w-0 flex-col items-end gap-0.5">
+    <div className="flex w-full min-w-0 flex-col items-end gap-1">
       {caption && <span className="px-1 text-[10px] font-semibold" style={{ color: "var(--chat-text-muted)" }}>{caption}</span>}
+      {/* 테두리 없는 둥근 말풍선(보낸 쪽 아래 모서리만 덜 둥글게). 보낸 대상 로고는 말풍선 밖 아래에 작게. */}
       <div
-        className="min-w-0 max-w-[92%] rounded-lg border px-2.5 py-1.5 [overflow-wrap:anywhere] md:max-w-[82%]"
-        style={{ borderColor: "var(--chat-user-border)", background: "var(--chat-user-bg)", color: "var(--chat-text)" }}
+        className="min-w-0 max-w-[88%] rounded-[20px] rounded-br-md px-3.5 py-2 [overflow-wrap:anywhere] md:max-w-[75%]"
+        style={{ background: "var(--chat-user-bg)", color: "var(--chat-text)" }}
       >
         {attachments.length > 0 && <UserAttachments attachments={attachments} />}
-        {turn.text && <p className="whitespace-pre-wrap break-words text-sm leading-5 [overflow-wrap:anywhere]">{turn.text}</p>}
-        {showTargets && turn.targets.length > 0 && (
-          <p className="mt-0.5 flex flex-wrap items-center justify-end gap-1" aria-label={t("turn.sentTo", { names: turn.targets.map((target) => naming.label(target.id)).join(", ") })}>
-            {turn.targets.map((target) => <TargetLogo key={target.id} target={target.id} size={12} />)}
-          </p>
-        )}
+        {turn.text && <p className="whitespace-pre-wrap break-words text-[15px] leading-6 [overflow-wrap:anywhere]">{turn.text}</p>}
       </div>
+      {showTargets && turn.targets.length > 0 && (
+        <p className="flex flex-wrap items-center justify-end gap-1 px-1 opacity-70" aria-label={t("turn.sentTo", { names: turn.targets.map((target) => naming.label(target.id)).join(", ") })}>
+          {turn.targets.map((target, index) => <TargetLogo key={`${target.id}-${index}`} target={target.id} size={12} />)}
+        </p>
+      )}
     </div>
   );
 }

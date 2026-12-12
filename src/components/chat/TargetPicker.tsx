@@ -4,12 +4,13 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { Check, ChevronDown, Search } from "lucide-react";
 import {
   MODEL_SEARCH_OVER,
+  isServiceId,
   matchesModelQuery,
   type ChatModelContext,
   type ChatTargetId,
   type ChatTargetInfo,
 } from "@/lib/chat/types";
-import { sanitizePreference, targetRequiresModel, type TargetPreference } from "@/lib/chat/clientState";
+import { prefModels, sanitizePreference, targetRequiresModel, toggleModel, type TargetPreference } from "@/lib/chat/clientState";
 import { contextSourceText, contextText } from "@/lib/chat/modelMeta";
 import { TargetLogo, modelLabel, pickDetail, useTargetNames } from "./agentVisual";
 import { t } from "@/lib/chat/i18n";
@@ -26,7 +27,8 @@ function optionClass(on: boolean) {
 export function chipDetail(target: ChatTargetInfo, pref: TargetPreference): string {
   const model = modelLabel(target, pref.model);
   if (!model) return "";
-  return pref.effort ? `${model} · ${pref.effort}` : model;
+  const more = pref.extraModels?.length ? ` +${pref.extraModels.length}` : "";
+  return pref.effort ? `${model} · ${pref.effort}${more}` : `${model}${more}`;
 }
 
 /** 모델 줄 오른쪽의 context length("200K"). 근거가 없으면 그리지 않는다. 직접 넣은 값은 title 로 가린다. */
@@ -48,9 +50,12 @@ export function ModelPopover({
   left,
   placement = "above",
   header,
+  multi = false,
 }: {
   target: ChatTargetInfo;
   pref: TargetPreference;
+  /** 채팅 칩: 서비스는 모델을 여러 개 고를 수 있다(모델마다 따로 답한다). 회의 자리는 한 모델. */
+  multi?: boolean;
   onChange: (pref: TargetPreference) => void;
   onClose: () => void;
   left: number;
@@ -74,7 +79,9 @@ export function ModelPopover({
   const effortModel = models.find((option) => option.id === effortModelId);
   const efforts = effortModel?.efforts ?? [];
 
-  const pickModel = (model: string | undefined) => onChange(sanitizePreference(target, { model, effort: pref.effort }));
+  const many = multi && isServiceId(target.id);
+  const chosen = prefModels(pref);
+  const pickModel = (model: string | undefined) => onChange(many && model ? toggleModel(target, pref, model) : sanitizePreference(target, { model, effort: pref.effort }));
   const pickEffort = (effort: string | undefined) => onChange(sanitizePreference(target, { model: effort ? effortModelId : pref.model, effort }));
 
   return (
@@ -114,7 +121,12 @@ export function ModelPopover({
           />
         </label>
       )}
-      <div role="radiogroup" aria-label={t("picker.models")} className="flex min-w-0 flex-col">
+      {many && (
+        <p className="px-1 text-[10px]" style={{ color: "var(--chat-text-muted)" }} data-role="multi-hint">
+          {chosen.length > 1 ? t("picker.multiCount", { n: chosen.length }) : t("picker.multiHint")}
+        </p>
+      )}
+      <div role={many ? "group" : "radiogroup"} aria-label={t("picker.models")} className="flex min-w-0 flex-col">
         {allowDefault && !query.trim() && (
           <button type="button" role="radio" aria-checked={!pref.model} onClick={() => pickModel(undefined)} className={optionClass(!pref.model)}>
             <span className="min-w-0 flex-1 break-words">{t("model.default")}{defaultLabel ? ` · ${defaultLabel}` : ""}</span>
@@ -123,12 +135,18 @@ export function ModelPopover({
           </button>
         )}
         {matched.map((option) => {
-          const on = pref.model === option.id;
+          const on = many ? chosen.includes(option.id) : pref.model === option.id;
           return (
-            <button key={option.id} type="button" role="radio" aria-checked={on} onClick={() => pickModel(option.id)} className={optionClass(on)}>
+            <button key={option.id} type="button" role={many ? "checkbox" : "radio"} aria-checked={on} onClick={() => pickModel(option.id)} className={optionClass(on)}>
+              {many && (
+                <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border" style={{ borderColor: on ? "var(--chat-accent)" : "var(--chat-border)", background: on ? "var(--chat-accent)" : "transparent" }} aria-hidden="true">
+                  {on && <Check size={10} strokeWidth={3} style={{ color: "var(--chat-surface)" }} />}
+                </span>
+              )}
               <span className="min-w-0 flex-1 break-words">{option.label}</span>
+              {option.free && <span className="shrink-0 rounded-full px-1.5 text-[9px] font-semibold" style={{ background: "var(--chat-accent-soft)", color: "var(--chat-accent)" }}>{t("settings.models.free")}</span>}
               <ContextTag context={option.context} />
-              {on && <Check size={12} aria-hidden="true" style={{ color: "var(--chat-accent)" }} />}
+              {on && !many && <Check size={12} aria-hidden="true" style={{ color: "var(--chat-accent)" }} />}
             </button>
           );
         })}
@@ -231,7 +249,7 @@ export function TargetPicker({
         {targets.map((target) => {
           const on = selected.has(target.id);
           const busy = busyTargets.has(target.id);
-          const pref = sanitizePreference(target, prefs[target.id]);
+          const pref = sanitizePreference(target, prefs[target.id], true);
           const detail = target.available ? chipDetail(target, pref) : "";
           // 보낼 모델·생각 수준·context length 한 줄. 칩에는 넓을 때만 일부가 보이고, 전체는 읽어 주는 이름과 꺾쇠의 title 에 있다.
           const meta = target.available ? pickDetail(target, pref) : null;
@@ -298,10 +316,11 @@ export function TargetPicker({
         <ModelPopover
           key={openTarget.id}
           target={openTarget}
-          pref={sanitizePreference(openTarget, prefs[openTarget.id])}
+          pref={sanitizePreference(openTarget, prefs[openTarget.id], true)}
           onChange={(pref) => onPrefChange(openTarget.id, pref)}
           onClose={() => setOpenId(null)}
           left={left}
+          multi
         />
       )}
     </div>

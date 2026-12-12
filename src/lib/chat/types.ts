@@ -5,14 +5,16 @@
 import { t } from "./i18n/index.ts";
 
 /** 명령줄 도구. 이 셋은 고정이다. */
-export type ChatToolId = "claude" | "codex" | "agy";
+export type ChatToolId = "claude" | "codex" | "agy" | "grok" | "copilot";
 
-export const CHAT_TOOL_IDS: readonly ChatToolId[] = ["claude", "codex", "agy"];
+export const CHAT_TOOL_IDS: readonly ChatToolId[] = ["claude", "codex", "agy", "grok", "copilot"];
 
 export const CHAT_TOOL_LABEL: Record<ChatToolId, string> = {
   claude: "Claude Code",
   codex: "Codex",
   agy: "Agy",
+  grok: "Grok",
+  copilot: "Copilot",
 };
 
 /**
@@ -45,6 +47,20 @@ export function isTargetId(value: unknown): value is ChatTargetId {
  * 대상의 화면 이름. 도구는 고정된 이름, 서비스는 names(지금 설정의 이름이나 기록에 남은 이름)에서 찾는다.
  * 이름을 모르는 서비스(지워진 뒤 이름이 남지 않은 것)는 "Local"(옛 한 칸) 또는 "서비스".
  */
+/** 서비스 모델 id 의 짧은 이름: 공급자 접두("openai/")를 뗀다. 화면과 앞 대화 머리말에 쓴다. */
+export function shortModelName(model: string): string {
+  const tail = model.slice(model.lastIndexOf("/") + 1);
+  return tail || model;
+}
+
+/**
+ * 한 질문 안에서 답하는 자리를 가르는 열쇠. 서비스는 모델마다 따로 답하므로(OpenRouter 의 두 모델 등) "서비스::모델",
+ * 도구는 대상 하나가 한 자리다.
+ */
+export function selectionKey(selection: { id: string; model?: string | null }): string {
+  return isServiceId(selection.id) ? `${selection.id}::${selection.model ?? ""}` : selection.id;
+}
+
 export function targetLabel(id: string, names?: Readonly<Record<string, string | undefined>>): string {
   if (isToolId(id)) return CHAT_TOOL_LABEL[id];
   return names?.[id] || (id === LOCAL_SERVICE_ID ? "Local" : t("service.unnamed"));
@@ -179,6 +195,8 @@ export interface ChatTargetModel {
   defaultEffort?: string;
   /** 이 모델의 context length. 근거가 있을 때만. */
   context?: ChatModelContext;
+  /** 서비스 목록이 무료라고 알려 준 모델(OpenRouter 의 `:free`·단가 0). */
+  free?: boolean;
 }
 
 export interface ChatTargetInfo {
@@ -215,6 +233,8 @@ export interface ChatSettingsModel {
   hidden: boolean;
   /** 이 모델의 context length. 근거가 있을 때만. source 가 manual 이면 설정에서 직접 넣은 값이다. */
   context?: ChatModelContext;
+  /** 서비스 목록이 무료라고 알려 준 모델. */
+  free?: boolean;
 }
 
 export interface ChatToolSettingsView {
@@ -270,7 +290,12 @@ export interface ChatSettingsView {
   defaultTargets: ChatTargetId[];
   /** 지금 쓰는 언어(설정에 정한 것, 없으면 브라우저의 언어). */
   language: "ko" | "en";
+  /** 화면 색: jhj(기본, 어두운 화면) 또는 light(밝은 화면). */
+  theme: ChatTheme;
 }
+
+export type ChatTheme = "jhj" | "light";
+export const CHAT_THEMES: readonly ChatTheme[] = ["jhj", "light"];
 
 /** 구독 도구의 로그인 상태. in 로그인됨 / out 로그인 필요 / missing 설치 안 됨 / unknown 확인하지 못함. */
 export type ChatLoginState = "in" | "out" | "missing" | "unknown";
@@ -369,6 +394,8 @@ export interface ChatSettingsPatch {
   defaultTargets?: ChatTargetId[] | null;
   /** 화면 언어. null 이면 정한 것을 지운다(브라우저의 언어를 따른다). */
   language?: "ko" | "en" | null;
+  /** 화면 색. null 이면 기본(jhj). */
+  theme?: ChatTheme | null;
 }
 
 /** POST /api/chat/settings/check 응답. 저장된 서비스 설정으로 모델 목록을 읽어 본 결과. */
@@ -399,6 +426,8 @@ export interface ChatConversationSummary {
   createdAt: string;
   updatedAt: string;
   archived: boolean;
+  /** 즐겨찾기 — 목록 맨 위에 고정한다. */
+  pinned?: boolean;
   /** 진행 중인 실행이 하나라도 있는지. 회의가 진행 상태(다음 발언을 곧 시작)여도 true. */
   running: boolean;
   /** 이 대화에서 답(종합 포함)을 한 대상. 처음 참여한 순서. */
@@ -877,6 +906,8 @@ export interface SynthesizeRequest {
 export const CHAT_LIMITS = {
   /** 사용자 입력 한 건의 최대 글자 수. */
   maxTextChars: 20_000,
+  /** 질문 하나에 함께 답할 수 있는 자리 수(서비스는 모델마다 한 자리). */
+  maxTurnTargets: 12,
   /** 앞 대화를 원문 그대로 붙이는 한도. 넘으면 요약하거나 앞부분만 남긴다. */
   carryVerbatimChars: 12_000,
   /** 한 실행에 보내는 전체 프롬프트 상한. */

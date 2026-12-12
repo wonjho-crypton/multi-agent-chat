@@ -1,5 +1,5 @@
 import type { ChatRunUsage, ChatTargetModel } from "./types.ts";
-import { MESSAGES, t } from "./i18n/index.ts";
+import { MESSAGES, isMessage, t } from "./i18n/index.ts";
 
 /**
  * OpenAI 호환 서버(`/v1/chat/completions`, `/v1/models`)를 부르는 부분. `local` 도구가 쓴다.
@@ -89,7 +89,16 @@ function connectReason(error: unknown): string {
 }
 
 /** noList: 서버는 답했지만 모델 목록을 주지 않는다(경로가 없거나 목록 형식이 아니다). 연결 실패·키 거절과는 다르다. */
-export type ModelsResult = { ok: true; ids: string[]; context?: Record<string, number> } | { ok: false; error: string; noList?: boolean };
+export type ModelsResult = { ok: true; ids: string[]; context?: Record<string, number>; free?: string[] } | { ok: false; error: string; noList?: boolean };
+
+/** 목록 항목이 무료인지: id 가 `:free` 로 끝나거나(OpenRouter), 입력·출력 단가가 모두 0. 단가를 주지 않으면 무료로 보지 않는다. */
+export function isFreeModelItem(item: Record<string, unknown>): boolean {
+  if (typeof item.id === "string" && item.id.endsWith(":free")) return true;
+  const pricing = item.pricing as { prompt?: unknown; completion?: unknown } | undefined;
+  if (!pricing || typeof pricing !== "object") return false;
+  const price = (value: unknown) => (typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN);
+  return price(pricing.prompt) === 0 && price(pricing.completion) === 0;
+}
 
 /**
  * 모델 목록의 항목에서 context length 로 읽는 이름. 앞의 것이 먼저다. 항목에 실제로 있을 때만 읽고, 없으면 값을 만들지 않는다.
@@ -111,6 +120,17 @@ export const NO_MODEL_LIST_NOTE = MESSAGES.ko["service.noModelList"];
 /** 이 상태 코드로 답하면 `/models` 경로가 없는 서버로 본다. */
 const NO_LIST_STATUS: readonly number[] = [404, 405, 501];
 
+/** 이 컴퓨터나 집안 망의 주소인지(로컬 모델 서버는 키 없이도 돈다). */
+export function isLocalAddress(baseUrl: string): boolean {
+  let host: string;
+  try {
+    host = new URL(baseUrl).hostname.replace(/^\[|\]$/g, "");
+  } catch {
+    return false;
+  }
+  return host === "localhost" || host.endsWith(".local") || host === "::1" || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+}
+
 /** `GET {base}/models`. 실패하면 이유를 돌려준다(던지지 않는다). */
 export async function fetchLocalModels(config: LocalConfig, timeoutMs = 4000): Promise<ModelsResult> {
   let res: Response;
@@ -121,6 +141,8 @@ export async function fetchLocalModels(config: LocalConfig, timeoutMs = 4000): P
   }
   const body = await res.text().catch(() => "");
   if (!res.ok) {
+    // 키 없이 부른 인터넷 서비스는 401·403 이나 404(Google Gemini)로 답한다 — "목록 없음"이 아니라 키가 없는 것이다.
+    if (!config.apiKey && [401, 403, 404].includes(res.status) && !isLocalAddress(config.baseUrl)) return { ok: false, error: t("service.needKey") };
     const error = scrub(`HTTP ${res.status}${reasonFromBody(body) ? `: ${reasonFromBody(body)}` : ""}`, config);
     return { ok: false, error, ...(NO_LIST_STATUS.includes(res.status) ? { noList: true } : {}) };
   }
@@ -130,14 +152,16 @@ export async function fetchLocalModels(config: LocalConfig, timeoutMs = 4000): P
     if (!list) return { ok: false, error: t("service.modelListFormat"), noList: true };
     const ids: string[] = [];
     const context: Record<string, number> = {};
+    const free: string[] = [];
     for (const item of list) {
       if (!item || typeof item !== "object" || typeof (item as { id?: unknown }).id !== "string") continue;
       const id = (item as { id: string }).id;
       ids.push(id);
       const size = contextFromModelItem(item as Record<string, unknown>);
       if (size !== undefined) context[id] = size;
+      if (isFreeModelItem(item as Record<string, unknown>)) free.push(id);
     }
-    return { ok: true, ids: [...new Set(ids)], ...(Object.keys(context).length ? { context } : {}) };
+    return { ok: true, ids: [...new Set(ids)], ...(Object.keys(context).length ? { context } : {}), ...(free.length ? { free } : {}) };
   } catch {
     return { ok: false, error: t("service.modelListFormat"), noList: true };
   }
@@ -157,10 +181,11 @@ export function buildLocalModelList(config: LocalConfig, result: ModelsResult): 
   return {
     models: ids.map((id) => {
       const tokens = result.ok ? result.context?.[id] : undefined;
-      return { id, label: id, ...(tokens ? { context: { tokens, source: "list" as const } } : {}) };
+      const free = result.ok && result.free?.includes(id);
+      return { id, label: id, ...(tokens ? { context: { tokens, source: "list" as const } } : {}), ...(free ? { free: true } : {}) };
     }),
     ...(defaultModel ? { defaultModel } : {}),
-    ...(result.ok ? {} : { modelsNote: result.noList ? t("service.noModelList") : t("service.modelListFailed", { reason: result.error }) }),
+    ...(result.ok ? {} : { modelsNote: result.noList ? t("service.noModelList") : isMessage(result.error, "service.needKey") ? result.error : t("service.modelListFailed", { reason: result.error }) }),
   };
 }
 

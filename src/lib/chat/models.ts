@@ -217,3 +217,57 @@ export async function agyModels(defaultRunner: AgyModelsRunner): Promise<ModelLi
   globalThis.__mmcChatAgyModels = { at: cached?.at ?? 0, ok: cached?.ok ?? false, list: cached?.list ?? { models: [] }, inflight };
   return inflight;
 }
+
+/* ---------- Grok: `grok models` ---------- */
+
+/**
+ * `grok models` 출력 → 목록(2026-12-12 실측 grok 1.0.106):
+ *   "You are logged in with grok.com.\n\nDefault model: grok-4.7\n\nAvailable models:\n  * grok-4.7 (default)"
+ * "Available models:" 아래의 `* <id>` 줄만 모델로 읽는다. 읽지 못하면 빈 목록(지어내지 않는다).
+ */
+export function parseGrokModels(text: string): ModelList {
+  const lines = text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").split(/\r?\n/);
+  const start = lines.findIndex((line) => /^\s*available models\s*:/i.test(line));
+  const models: ChatTargetModel[] = [];
+  let defaultModel: string | undefined;
+  if (start >= 0) {
+    for (const line of lines.slice(start + 1)) {
+      const m = /^\s*[*-]\s+([A-Za-z0-9._:/-]+)(\s*\(default\))?/.exec(line);
+      if (!m) {
+        if (line.trim()) break;
+        continue;
+      }
+      if (!models.some((model) => model.id === m[1])) models.push({ id: m[1], label: m[1] });
+      if (m[2]) defaultModel = m[1];
+    }
+  }
+  const named = /^\s*default model\s*:\s*(\S+)/im.exec(lines.join("\n"))?.[1];
+  if (!defaultModel && named && models.some((model) => model.id === named)) defaultModel = named;
+  return { models, ...(defaultModel ? { defaultModel } : {}) };
+}
+
+declare global {
+  var __mmcGrokModels: { at: number; ok: boolean; list: ModelList; inflight: Promise<ModelList> | null } | undefined;
+}
+
+export function grokModels(bin: string, cwd: string, env: NodeJS.ProcessEnv): Promise<ModelList> {
+  const now = Date.now();
+  const cached = globalThis.__mmcGrokModels;
+  if (cached?.inflight) return cached.inflight;
+  if (cached && now - cached.at < (cached.ok ? AGY_CACHE_MS : AGY_FAIL_CACHE_MS)) return Promise.resolve(cached.list);
+  const inflight = runAgyModelsCommand(bin, cwd, env)
+    .then((text) => {
+      const list = parseGrokModels(text);
+      const ok = list.models.length > 0;
+      const result = ok ? list : { models: [], modelsNote: t("models.grokNoList") };
+      globalThis.__mmcGrokModels = { at: Date.now(), ok, list: result, inflight: null };
+      return result;
+    })
+    .catch(() => {
+      const result = { models: [], modelsNote: t("models.grokNoList") };
+      globalThis.__mmcGrokModels = { at: Date.now(), ok: false, list: result, inflight: null };
+      return result;
+    });
+  globalThis.__mmcGrokModels = { at: now, ok: false, list: cached?.list ?? { models: [] }, inflight };
+  return inflight;
+}

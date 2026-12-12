@@ -473,6 +473,28 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     assert.equal(last[4].content, "넷째 질문\n\n다섯째 질문");
   });
 
+  it("한 서비스의 두 모델: 모델마다 따로 답하고, 이어갈 때 자기 답만 자기 기록으로 싣고 다른 모델의 답은 앞에 붙인다", async () => {
+    const conv = service.createConversation();
+    const sent = await service.sendTurn(conv.id, { text: "첫 질문", targets: [{ id: "local", model: "fake-small" }, { id: "local", model: "fake-large" }, { id: "local", model: "fake-small" }], clientRequestId: rid() });
+    assert.deepEqual(sent.runs.map((r) => r.model), ["fake-small", "fake-large"], "같은 모델은 한 번만");
+    await waitRunsDone(conv.id);
+    await service.sendTurn(conv.id, { text: "둘째 질문", targets: [{ id: "local", model: "fake-small" }, { id: "local", model: "fake-large" }], clientRequestId: rid() });
+    const snap = await waitRunsDone(conv.id);
+    assert.equal(snap.runs.filter((r) => r.status === "done").length, 4);
+    const second = chats().slice(2);
+    for (const call of second) {
+      const messages = call.body!.messages!;
+      const other = call.body!.model === "fake-small" ? "fake-large" : "fake-small";
+      assert.deepEqual(messages.slice(0, 2), [{ role: "user", content: "첫 질문" }, { role: "assistant", content: PIECES.join("") }]);
+      // 다른 모델의 첫 답은 그 모델 이름을 단 앞 대화로 붙는다.
+      assert.ok(messages[2].content.includes(`· ${other} 답)`), messages[2].content);
+      assert.ok(messages[2].content.endsWith("[현재 질문]\n둘째 질문"));
+    }
+    // 한 번에 보낼 수 있는 자리 수(12)를 넘으면 거절한다.
+    const many = Array.from({ length: 13 }, (_, i) => ({ id: "local", model: `extra-${i}` }));
+    await assert.rejects(service.sendTurn(conv.id, { text: "q", targets: many, clientRequestId: rid() }), (e: unknown) => service.toHttpError(e).status === 400);
+  });
+
   it("속도: 생각 토큰을 뺀 출력을 글이 나온 시간으로 나눈다. 생각 토큰 수를 모르면 속도를 내지 않는다", async () => {
     mode = "think";
     const conv = service.createConversation();

@@ -244,7 +244,7 @@ describe("설정 — 입력 검증(순수 함수)", () => {
     };
     const read = parseSettingsFile(old);
     assert.equal(read.tools.claude.enabled, false);
-    assert.deepEqual(Object.keys(read.tools), ["claude", "codex", "agy"]);
+    assert.deepEqual(Object.keys(read.tools), ["claude", "codex", "agy", "grok", "copilot"]);
     assert.deepEqual(read.services, [{ id: "local", name: "Local", baseUrl: "http://localhost:11434/v1", apiKey: "sk-old", enabled: true, defaultModel: "llama3.1:8b", addedModels: ["mine:1"], hiddenModels: ["big"] }]);
     assert.deepEqual(read.defaultTargets, ["codex", "local"]);
     // version 이 없는 옛 파일도 같다. 서버 칸을 건드린 적이 없으면 서비스를 만들지 않는다.
@@ -606,7 +606,7 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     const stored = JSON.parse(fs.readFileSync(file, "utf8"));
     assert.equal(stored.version, 2);
     assert.deepEqual(Object.keys(stored).sort(), ["defaultTargets", "services", "tools", "version"]);
-    assert.deepEqual(Object.keys(stored.tools), ["claude", "codex", "agy"]);
+    assert.deepEqual(Object.keys(stored.tools), ["claude", "codex", "agy", "grok", "copilot"]);
     assert.deepEqual(stored.services, [{ id, name: "A", enabled: true, addedModels: [], hiddenModels: [], baseUrl: base, apiKey: KEY }]);
     assert.deepEqual(stored.defaultTargets, ["codex"]);
     // 다시 읽어도 같다(파일 → 설정 → 파일).
@@ -649,7 +649,7 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     const { settings: view } = await settingsService.updateSettings({ tools: { codex: { enabled: false }, claude: { enabled: false } }, defaultTargets: ["codex", "agy"] });
     assert.deepEqual((await service.listTargets()).map((t) => t.id), ["agy"]);
     assert.deepEqual(service.defaultTargets(), ["agy"], "끈 도구는 처음 고를 도구에서도 빠진다");
-    assert.deepEqual(view.tools.map((t) => t.id), ["claude", "codex", "agy"]);
+    assert.deepEqual(view.tools.map((t) => t.id), ["claude", "codex", "agy", "grok", "copilot"]);
     assert.deepEqual(view.services, []);
     const byId = Object.fromEntries(view.tools.map((t) => [t.id, t]));
     assert.deepEqual([byId.codex.enabled, byId.codex.available], [false, true]);

@@ -37,6 +37,7 @@ function modelRows(info: ChatTargetInfo, saved: ModelVisibility & { modelContext
     source: "tool",
     hidden: isHidden(model.id),
     ...(model.context ? { context: model.context } : {}),
+    ...(model.free ? { free: true } : {}),
   }));
   const known = new Set(models.map((model) => model.id));
   for (const added of [...(saved.defaultModel ? [saved.defaultModel] : []), ...saved.addedModels]) {
@@ -117,7 +118,7 @@ export async function getSettingsView(): Promise<ChatSettingsView> {
     Promise.all(CHAT_TOOL_IDS.map((id) => toolView(id, settings))),
     Promise.all(resolveServices(settings).map(serviceView)),
   ]);
-  return { tools, services, defaultTargets: settings.defaultTargets, language: serverLanguage() };
+  return { tools, services, defaultTargets: settings.defaultTargets, language: serverLanguage(), theme: settings.theme ?? "jhj" };
 }
 
 /**

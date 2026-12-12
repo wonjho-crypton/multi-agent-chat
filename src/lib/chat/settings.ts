@@ -16,6 +16,7 @@ import {
   isToolId,
   serviceColorSlot,
   type ChatServiceId,
+  type ChatTheme,
   type ChatTargetId,
   type ChatTargetInfo,
   type ChatTargetModel,
@@ -122,6 +123,14 @@ export interface Settings {
   defaultTargets: ChatTargetId[];
   /** 화면과 서버가 만드는 글의 언어. 정하지 않았으면 항목이 없다(브라우저의 언어를 따른다). */
   language?: Lang;
+  /** 화면 색. 정하지 않았으면 항목이 없다(jhj). */
+  theme?: ChatTheme;
+}
+
+function themeValue(value: unknown): ChatTheme | undefined {
+  if (value === null || value === "jhj") return undefined;
+  if (value === "light") return value;
+  throw new SettingsError(400, t("settings.error.theme"));
 }
 
 /** 언어 값. null 은 "정하지 않음"(브라우저의 언어를 따른다). */
@@ -395,8 +404,13 @@ function envBaseUrl(env: Env): string | null {
  */
 export function applySettingsPatch(current: Settings, raw: unknown, env: Env = process.env): Settings {
   if (!isObject(raw)) throw new SettingsError(400, t("settings.error.settingsFormat"));
-  onlyKeys(raw, ["tools", "services", "addService", "defaultTargets", "language"], t("settings.where.settings"));
-  const next: Settings = { tools: { ...current.tools }, services: [...current.services], defaultTargets: [...current.defaultTargets], ...(current.language ? { language: current.language } : {}) };
+  onlyKeys(raw, ["tools", "services", "addService", "defaultTargets", "language", "theme"], t("settings.where.settings"));
+  const next: Settings = { tools: { ...current.tools }, services: [...current.services], defaultTargets: [...current.defaultTargets], ...(current.language ? { language: current.language } : {}), ...(current.theme ? { theme: current.theme } : {}) };
+  if (raw.theme !== undefined) {
+    const theme = themeValue(raw.theme);
+    if (theme) next.theme = theme;
+    else delete next.theme;
+  }
   if (raw.language !== undefined) {
     const language = languageValue(raw.language);
     if (language) next.language = language;
@@ -502,8 +516,12 @@ export function parseSettingsFile(raw: unknown): Settings {
   const { version, ...rest } = raw;
   const legacy = version === 1 || (version === undefined && rest.services === undefined);
   if (legacy) return migrateV1(rest);
-  onlyKeys(rest, ["tools", "services", "defaultTargets", "language"], t("settings.where.settings"));
+  onlyKeys(rest, ["tools", "services", "defaultTargets", "language", "theme"], t("settings.where.settings"));
   const next = emptySettings();
+  if (rest.theme !== undefined) {
+    const theme = themeValue(rest.theme);
+    if (theme) next.theme = theme;
+  }
   if (rest.language !== undefined) {
     const language = languageValue(rest.language);
     if (language) next.language = language;
@@ -560,7 +578,7 @@ export function writeSettings(settings: Settings): void {
   const file = settingsPath();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tools = Object.fromEntries(CHAT_TOOL_IDS.map((id) => [id, settings.tools[id]]));
-  const body = JSON.stringify({ version: 2, tools, services: settings.services, defaultTargets: settings.defaultTargets, ...(settings.language ? { language: settings.language } : {}) }, null, 2);
+  const body = JSON.stringify({ version: 2, tools, services: settings.services, defaultTargets: settings.defaultTargets, ...(settings.language ? { language: settings.language } : {}), ...(settings.theme ? { theme: settings.theme } : {}) }, null, 2);
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${body}\n`, { mode: 0o600 });
   fs.chmodSync(tmp, 0o600);
@@ -740,3 +758,12 @@ export function serverLanguage(): Lang {
 }
 
 setLanguageSource(serverLanguage);
+
+/** 화면 색. 설정 파일을 읽지 못하면 기본(jhj). */
+export function serverTheme(): ChatTheme {
+  try {
+    return readSettings().theme ?? "jhj";
+  } catch {
+    return "jhj";
+  }
+}

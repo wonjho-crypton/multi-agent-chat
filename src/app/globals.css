@@ -2,7 +2,7 @@
 
 /*
  * 색은 여기의 --chat-* 토큰으로만 쓴다. 컴포넌트에는 색 값을 직접 적지 않는다.
- * 어두운 값이 기본이고, 시스템이 밝은 모드면 밝은 값을 쓴다.
+ * 어두운 값(JHJ)이 기본이고, 설정에서 밝은 화면을 고르면 html[data-theme="light"] 의 값을 쓴다.
  */
 :root {
   color-scheme: dark;
@@ -15,8 +15,8 @@
   --chat-text-muted: #a09d96;
   --chat-accent: #cc785c;
   --chat-accent-soft: rgb(204 120 92 / 0.16);
-  --chat-user-bg: #173b60;
-  --chat-user-border: #4276a5;
+  --chat-user-bg: #34302b;
+  --chat-user-border: #4a453e;
   --chat-focus: #cc785c;
   --chat-ok: #5db872;
   --chat-warn: #f08a6b;
@@ -28,30 +28,28 @@
   --chat-shadow: 0 1px 3px rgb(20 20 19 / 0.24);
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --chat-bg: #f3f3f0;
-    --chat-surface: #fbfbf9;
-    --chat-surface-muted: #ecece8;
-    --chat-border: #d8d7d0;
-    --chat-text: #20201e;
-    --chat-text-secondary: #45443f;
-    --chat-text-muted: #6d6b64;
-    --chat-accent: #0066cc;
-    --chat-accent-soft: rgb(0 102 204 / 0.1);
-    --chat-user-bg: #dcecff;
-    --chat-user-border: #8ab5e5;
-    --chat-focus: #0071e3;
-    --chat-ok: #15803d;
-    --chat-warn: #c2410c;
-    --chat-idle: #4b5563;
-    --chat-tool-claude: #b45309;
-    --chat-tool-codex: #0f766e;
-    --chat-tool-agy: #1d4ed8;
-    --chat-tool-local: #6d28d9;
-    --chat-shadow: 0 1px 2px rgb(32 32 30 / 0.08);
-  }
+html[data-theme="light"] {
+  color-scheme: light;
+  --chat-bg: #f3f3f0;
+  --chat-surface: #fbfbf9;
+  --chat-surface-muted: #ecece8;
+  --chat-border: #d8d7d0;
+  --chat-text: #20201e;
+  --chat-text-secondary: #45443f;
+  --chat-text-muted: #6d6b64;
+  --chat-accent: #0066cc;
+  --chat-accent-soft: rgb(0 102 204 / 0.1);
+  --chat-user-bg: #e7e4dc;
+  --chat-user-border: #d3cfc5;
+  --chat-focus: #0071e3;
+  --chat-ok: #15803d;
+  --chat-warn: #c2410c;
+  --chat-idle: #4b5563;
+  --chat-tool-claude: #b45309;
+  --chat-tool-codex: #0f766e;
+  --chat-tool-agy: #1d4ed8;
+  --chat-tool-local: #6d28d9;
+  --chat-shadow: 0 1px 2px rgb(32 32 30 / 0.08);
 }
 
 @theme {

@@ -25,14 +25,14 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (guard) return NextResponse.json({ error: guard }, { status: 403, headers: NO_STORE });
   const { id } = await params;
   if (!validId(id)) return NextResponse.json({ error: "Invalid conversation ID" }, { status: 400, headers: NO_STORE });
-  let body: { title?: unknown; archived?: unknown };
+  let body: { title?: unknown; archived?: unknown; pinned?: unknown };
   try {
-    body = (await request.json()) as { title?: unknown; archived?: unknown };
+    body = (await request.json()) as { title?: unknown; archived?: unknown; pinned?: unknown };
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400, headers: NO_STORE });
   }
   try {
-    return NextResponse.json({ conversation: updateConversation(id, { title: body?.title, archived: body?.archived }) }, { headers: NO_STORE });
+    return NextResponse.json({ conversation: updateConversation(id, { title: body?.title, archived: body?.archived, pinned: body?.pinned }) }, { headers: NO_STORE });
   } catch (error) {
     const e = toHttpError(error);
     return NextResponse.json(e.body, { status: e.status, headers: NO_STORE });

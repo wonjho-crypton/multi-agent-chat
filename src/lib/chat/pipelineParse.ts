@@ -32,6 +32,8 @@ const TOOL_ALIASES: [RegExp, ChatTargetId][] = [
   [/클로드\s*코드|claude\s*code|클로드|claude|오퍼스|opus|소넷|sonnet/i, "claude"],
   [/코덱스|codex|챗\s*지피티|chat\s*gpt|지피티|gpt/i, "codex"],
   [/안티\s*그래비티|antigravity|에이지와이|agy|제미나이|gemini/i, "agy"],
+  [/그록|grok/i, "grok"],
+  [/코파일럿|copilot/i, "copilot"],
 ];
 
 /** 서비스를 가리키는 일반 이름. */

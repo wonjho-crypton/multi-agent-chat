@@ -1,19 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronsRight, Flag, Plus, Search, Trash2, Users, X } from "lucide-react";
+import { Check, ChevronsRight, Flag, MessageCircle, Plus, Search, Star, Trash2, Users, X } from "lucide-react";
 import type { ChatConversationSummary, ConversationFilesResponse } from "@/lib/chat/types";
 import { loadWorkFiles, workFileCount } from "./WorkFiles";
 import { ICON_BUTTON, TargetLogo, relativeTime, useTargetNames } from "./agentVisual";
 import { t } from "@/lib/chat/i18n";
 
 const MAX_LOGOS = 4;
-/**
- * 지우기 단추: 마우스로는 줄에 올리거나 줄 안에 초점이 있을 때만 상대시간 자리에 겹쳐 보인다(그동안 상대시간은 숨는다) — 줄 폭을 더 쓰지 않는다.
- * 올려 둘 수 없는 화면(터치)에서는 상대시간 옆에 늘 보인다.
- */
-const DELETE_REVEAL =
-  "absolute right-0 top-1/2 -translate-y-1/2 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:translate-y-0 [@media(hover:none)]:opacity-100";
+/** 줄 단추(즐겨찾기·지우기): 마우스로는 줄에 올리거나 초점이 있을 때만 또렷하게, 터치 화면·지금 연 줄에서는 늘 또렷하게. */
+const ROW_ACTION_FADE = "opacity-40 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100";
 /**
  * 지울지 묻는 줄에서, 회의·단계 진행이 만든 자료가 몇 개이고 지운 뒤에 남는지 적는다: "자료 3개는 남습니다"(회의) / "자료 3개도 지워집니다"(단계 진행).
  * 개수를 읽는 동안에는 onReady(false) 로 지우기 단추를 잠근다 — 무엇이 지워지는지 알기 전에 지우지 않게 한다. 자료가 없으면 아무것도 그리지 않는다.
@@ -41,12 +37,26 @@ function DeleteFilesNote({ conversationId, onReady }: { conversationId: string; 
   );
 }
 
-const TIME_YIELD = "transition-opacity duration-150 [@media(hover:hover)]:group-hover:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-0";
+/** 머리의 채팅/회의 바꾸기: 둥근 틀 안 아이콘 두 개, 지금 쪽만 채운다. */
+function ModeSwitch({ mode, onChat, onMeeting }: { mode: "chat" | "meeting"; onChat: () => void; onMeeting: () => void }) {
+  const item = (on: boolean) =>
+    `inline-flex min-h-10 min-w-10 items-center justify-center rounded-full transition-colors duration-150 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:min-w-8 ${on ? "" : "hover:bg-[var(--chat-surface-muted)]"}`;
+  return (
+    <div role="radiogroup" aria-label={t("list.mode")} className="inline-flex shrink-0 items-center gap-0.5 rounded-full border p-0.5" style={{ borderColor: "var(--chat-border)", background: "var(--chat-bg)" }}>
+      <button type="button" role="radio" aria-checked={mode === "chat"} onClick={onChat} className={item(mode === "chat")} style={mode === "chat" ? { background: "var(--chat-surface-muted)", color: "var(--chat-text)" } : { color: "var(--chat-text-muted)" }} aria-label={t("list.modeChat")} title={t("list.modeChat")} data-role="mode-chat">
+        <MessageCircle aria-hidden="true" className="h-4 w-4" />
+      </button>
+      <button type="button" role="radio" aria-checked={mode === "meeting"} onClick={onMeeting} className={item(mode === "meeting")} style={mode === "meeting" ? { background: "var(--chat-surface-muted)", color: "var(--chat-text)" } : { color: "var(--chat-text-muted)" }} aria-label={t("meeting.room")} title={t("meeting.room")} data-role="mode-meeting">
+        <Users aria-hidden="true" className="h-4 w-4" />
+      </button>
+    </div>
+  );
+}
 
 /**
- * 오른쪽 대화 목록. 머리: 새 대화 · 회의실 · 검색 · 접기(또는 닫기).
- * 줄: 답한 도구 배지(최대 4) · (회의실이면 작은 아이콘) · 제목 · 실행 중 점 · 상대시간 · 지우기.
- * 지우기 단추는 마우스에서는 줄에 올리거나 초점이 갔을 때, 터치 화면과 지금 연 대화의 줄에서는 늘 보인다. 누르면 그 줄 안에서 한 번 더 묻는다.
+ * 오른쪽 대화 목록. 머리: 채팅/회의 바꾸기 · 새로 만들기 · 검색 · 접기(또는 닫기). 목록은 지금 쪽(채팅 또는 회의)의 대화만 보인다.
+ * 줄은 두 줄: 첫 줄에 답한 도구 배지(최대 4) · 진행/결론 표시 · 상대시간 · 즐겨찾기 · 지우기, 둘째 줄에 제목.
+ * 즐겨찾기한 대화는 맨 위에 모인다. 지우기는 누르면 그 줄 안에서 한 번 더 묻는다.
  */
 export function ConversationList({
   conversations,
@@ -55,6 +65,8 @@ export function ConversationList({
   onNew,
   onMeeting,
   onDelete,
+  onPin,
+  mode,
   loadError,
   now,
   onCollapse,
@@ -68,6 +80,10 @@ export function ConversationList({
   onMeeting: () => void;
   /** 대화를 지운다. 지우지 못하면 보여 줄 글을 돌려준다. */
   onDelete: (id: string) => Promise<string | null>;
+  /** 즐겨찾기를 켜고 끈다. 바꾸지 못하면 보여 줄 글을 돌려준다. */
+  onPin: (id: string, pinned: boolean) => Promise<string | null>;
+  /** 지금 보고 있는 쪽. 목록은 이 쪽의 대화만 보인다. */
+  mode: "chat" | "meeting";
   loadError: string | null;
   now: number;
   /** 데스크톱: 목록 접기. */
@@ -137,8 +153,14 @@ export function ConversationList({
   };
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return needle ? conversations.filter((item) => (item.title || t("conversation.new")).toLowerCase().includes(needle)) : conversations;
-  }, [conversations, query]);
+    const sameMode = conversations.filter((item) => (item.kind === "meeting" ? "meeting" : "chat") === mode);
+    return needle ? sameMode.filter((item) => (item.title || t("conversation.new")).toLowerCase().includes(needle)) : sameMode;
+  }, [conversations, query, mode]);
+  const togglePin = async (id: string, pinned: boolean) => {
+    setDeleteError(null);
+    const error = await onPin(id, pinned);
+    if (error) setDeleteError(error);
+  };
 
   return (
     <nav className="flex h-full min-h-0 min-w-0 flex-col" aria-label={t("list.title")} style={{ background: "var(--chat-surface)", color: "var(--chat-text)" }}>
@@ -164,28 +186,17 @@ export function ConversationList({
           </>
         ) : (
           <>
+            <ModeSwitch mode={mode} onChat={onNew} onMeeting={onMeeting} />
             <button
               type="button"
-              onClick={onNew}
-              className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition-[filter,opacity] duration-150 hover:brightness-110 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] sm:min-h-8"
-              style={{ background: "var(--chat-accent)", color: "var(--chat-bg)" }}
-              title={t("list.newTitle")}
+              onClick={mode === "meeting" ? onMeeting : onNew}
+              className={ICON_BUTTON}
+              style={{ color: "var(--chat-accent)" }}
+              aria-label={mode === "meeting" ? t("list.newMeeting") : t("list.newTitle")}
+              title={mode === "meeting" ? t("list.newMeeting") : t("list.newTitle")}
+              data-role="new"
             >
-              <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-              {t("conversation.new")}
-            </button>
-            {/* 목록 폭이 좁을 때(768px 화면의 15rem 목록)는 아이콘만 — 글자까지 넣으면 머리줄이 넘친다. 폭은 화면이 아니라 이 줄의 실제 폭으로 본다.
-                터치 화면(sm 미만)은 버튼이 44px 씩이라 글자를 넣을 수 있는 폭이 더 크다. */}
-            <button
-              type="button"
-              onClick={onMeeting}
-              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-md border px-1 text-xs font-semibold transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)] @[19.5rem]:px-2 sm:min-h-8 sm:min-w-7 sm:@[16rem]:px-2"
-              style={{ borderColor: "var(--chat-border)", color: "var(--chat-accent)" }}
-              aria-label={t("meeting.room")}
-              title={t("meeting.room")}
-            >
-              <Users aria-hidden="true" className="h-3.5 w-3.5" />
-              <span className="hidden @[19.5rem]:inline sm:@[16rem]:inline" aria-hidden="true">{t("meeting.room")}</span>
+              <Plus aria-hidden="true" className="h-4 w-4" />
             </button>
             <span className="min-w-0 flex-1" />
             <button type="button" onClick={() => setSearchOpen(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("list.searchOpen")} title={t("list.searchShort")}>
@@ -235,10 +246,11 @@ export function ConversationList({
               </li>
             );
           }
+          const pinned = conversation.pinned === true;
           return (
             <li
               key={conversation.id}
-              className="group relative flex min-w-0 items-center rounded-md transition-colors duration-150 hover:bg-[var(--chat-surface-muted)]"
+              className="group relative my-0.5 min-w-0 rounded-lg transition-colors duration-150 hover:bg-[var(--chat-surface-muted)]"
               style={{ background: active ? "var(--chat-accent-soft)" : undefined }}
             >
               <button
@@ -246,42 +258,55 @@ export function ConversationList({
                 onClick={() => onSelect(conversation.id)}
                 aria-current={active ? "true" : undefined}
                 title={title}
-                className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left transition-opacity duration-150 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] md:min-h-9"
+                className="flex w-full min-w-0 flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left transition-opacity duration-150 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)]"
               >
-                {participants.length > 0 && (
-                  <span className="flex shrink-0 items-center gap-0.5" aria-label={t("list.answeredBy", { names: (conversation.participants ?? []).map((id) => naming.label(id)).join(", ") })}>
-                    {participants.map((id) => <TargetLogo key={id} target={id} size={14} />)}
-                    {extra > 0 && <span className="text-[9px] tabular-nums" style={{ color: "var(--chat-text-muted)" }}>+{extra}</span>}
-                  </span>
-                )}
-                {conversation.kind === "meeting" && (
-                  <span role="img" aria-label={t("meeting.room")} title={t("meeting.room")} className="inline-flex shrink-0" style={{ color: "var(--chat-text-muted)" }}>
-                    <Users aria-hidden="true" className="h-3 w-3" />
-                  </span>
-                )}
-                <span className={`min-w-0 flex-1 truncate text-[13px] ${active ? "font-semibold" : "font-medium"}`} style={{ color: active ? "var(--chat-accent)" : "var(--chat-text)" }}>{title}</span>
-                {conversation.running && (
-                  <span title={t("state.writing")} aria-label={t("state.writing")} className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full bg-current motion-safe:animate-pulse" style={{ color: "var(--chat-ok)" }} />
-                )}
-                {/* 결론이 난 자동 회의: 진행 표시 자리에 결론 표시를 둔다(다시 돌면 진행 표시로 바뀐다). */}
-                {conversation.concluded && !conversation.running && (
-                  <span role="img" title={t("list.concluded")} aria-label={t("list.concluded")} data-concluded className="inline-flex shrink-0" style={{ color: "var(--chat-accent)" }}>
-                    <Flag aria-hidden="true" className="h-3 w-3" />
-                  </span>
-                )}
-                <span className={`shrink-0 text-[10px] tabular-nums ${active ? "" : TIME_YIELD}`} style={{ color: "var(--chat-text-muted)" }}>{relativeTime(conversation.updatedAt, now)}</span>
+                {/* 첫 줄: 오른쪽 끝은 즐겨찾기·지우기 단추 자리(단추는 버튼 밖에 겹쳐 놓인다). */}
+                <span className="flex min-h-7 min-w-0 items-center gap-1.5 pr-[92px] sm:pr-16">
+                  {participants.length > 0 && (
+                    <span className="flex shrink-0 items-center gap-0.5" aria-label={t("list.answeredBy", { names: (conversation.participants ?? []).map((id) => naming.label(id)).join(", ") })}>
+                      {participants.map((id) => <TargetLogo key={id} target={id} size={14} />)}
+                      {extra > 0 && <span className="text-[9px] tabular-nums" style={{ color: "var(--chat-text-muted)" }}>+{extra}</span>}
+                    </span>
+                  )}
+                  {conversation.running && (
+                    <span title={t("state.writing")} aria-label={t("state.writing")} className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full bg-current motion-safe:animate-pulse" style={{ color: "var(--chat-ok)" }} />
+                  )}
+                  {/* 결론이 난 자동 회의: 진행 표시 자리에 결론 표시를 둔다(다시 돌면 진행 표시로 바뀐다). */}
+                  {conversation.concluded && !conversation.running && (
+                    <span role="img" title={t("list.concluded")} aria-label={t("list.concluded")} data-concluded className="inline-flex shrink-0" style={{ color: "var(--chat-accent)" }}>
+                      <Flag aria-hidden="true" className="h-3 w-3" />
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1" />
+                  <span className="shrink-0 text-[11px] tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{relativeTime(conversation.updatedAt, now)}</span>
+                </span>
+                <span className={`block min-w-0 truncate text-[13px] leading-5 ${active ? "font-semibold" : "font-medium"}`} style={{ color: active ? "var(--chat-accent)" : "var(--chat-text)" }}>{title}</span>
               </button>
-              <button
-                type="button"
-                data-delete-for={conversation.id}
-                onClick={() => { setDeleteError(null); setConfirmId(conversation.id); }}
-                className={`${ICON_BUTTON} ${active ? "" : DELETE_REVEAL}`}
-                style={{ color: "var(--chat-text-muted)" }}
-                aria-label={t("list.deleteOne", { title })}
-                title={t("common.delete")}
-              >
-                <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
+              <span className="absolute right-1 top-1 flex items-center">
+                <button
+                  type="button"
+                  onClick={() => void togglePin(conversation.id, !pinned)}
+                  className={`${ICON_BUTTON} ${pinned || active ? "" : ROW_ACTION_FADE}`}
+                  style={{ color: pinned ? "var(--chat-idle)" : "var(--chat-text-muted)" }}
+                  aria-pressed={pinned}
+                  aria-label={pinned ? t("list.unpinOf", { title }) : t("list.pinOf", { title })}
+                  title={t("list.pin")}
+                  data-pin-for={conversation.id}
+                >
+                  <Star aria-hidden="true" className="h-3.5 w-3.5" fill={pinned ? "currentColor" : "none"} />
+                </button>
+                <button
+                  type="button"
+                  data-delete-for={conversation.id}
+                  onClick={() => { setDeleteError(null); setConfirmId(conversation.id); }}
+                  className={`${ICON_BUTTON} ${active ? "" : ROW_ACTION_FADE}`}
+                  style={{ color: "var(--chat-text-muted)" }}
+                  aria-label={t("list.deleteOne", { title })}
+                  title={t("common.delete")}
+                >
+                  <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                </button>
+              </span>
             </li>
           );
         })}

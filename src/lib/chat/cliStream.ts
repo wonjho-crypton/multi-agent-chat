@@ -8,7 +8,7 @@ import { t } from "./i18n/index.ts";
  * 모르는 줄·JSON 이 아닌 줄은 빈 배열을 돌려준다(죽지 않는다).
  */
 
-export type CliTarget = "claude" | "codex" | "agy";
+export type CliTarget = "claude" | "codex" | "agy" | "grok" | "copilot";
 
 export type StreamRecord =
   /** 이어가기에 쓸 세션 ID. 보이는 즉시 저장한다. */
@@ -77,6 +77,8 @@ export function parseCliLine(target: CliTarget, line: string): StreamRecord[] {
   try {
     if (target === "claude") return parseClaude(obj);
     if (target === "codex") return parseCodex(obj);
+    if (target === "grok") return parseGrok(obj);
+    if (target === "copilot") return parseCopilot(obj);
     return parseAgy(obj);
   } catch {
     return [];
@@ -308,6 +310,111 @@ function parseAgy(obj: Obj): StreamRecord[] {
   return [];
 }
 
+/**
+ * Grok Build CLI `--output-format stream-json`(부분 메시지 없이). 형식 근거: test/fixtures/chat/grok-turn1.jsonl
+ * (2026-12-12 실제 grok 1.0.106 출력). assistant 줄은 도구 앞뒤로 끊긴 글 한 덩어리씩 온다 — 덩어리를 빈 줄로 잇는다.
+ * --include-partial-messages 를 켜면 조각과 완성본이 같은 모양으로 함께 와 구별할 수 없어 쓰지 않는다.
+ * result.result 는 덩어리를 빈칸 없이 붙인 글이라 답으로는 이어 붙인 덩어리를 쓴다(runner cliOutcome).
+ */
+function parseGrok(obj: Obj): StreamRecord[] {
+  const type = str(obj.type);
+  const subtype = str(obj.subtype);
+  if (type === "system" && subtype === "init") {
+    const out: StreamRecord[] = [];
+    const id = str(obj.session_id);
+    if (id) out.push({ kind: "session", sessionId: id });
+    const model = str(obj.model);
+    if (model) out.push({ kind: "model", model });
+    return out;
+  }
+  if (type === "assistant") {
+    const content = asObj(obj.message)?.content;
+    const text = Array.isArray(content)
+      ? content.map((part) => { const o = asObj(part); return o?.type === "text" ? str(o.text) ?? "" : ""; }).join("")
+      : "";
+    return text.trim() ? [{ kind: "answer", text }] : [];
+  }
+  if (type === "tool_call" && subtype === "started") {
+    const call = asObj(obj.tool_call) ?? {};
+    const shell = asObj(asObj(call.shellToolCall)?.args);
+    const fn = asObj(call.function);
+    let detail = str(shell?.description) || str(shell?.command) || "";
+    const name = shell ? t("status.commandWord") : str(fn?.name) || t("status.toolWord");
+    if (fn && !detail) {
+      try {
+        const args = asObj(JSON.parse(str(fn.arguments) ?? "{}"));
+        detail = str(args?.file_path) || str(args?.path) || str(args?.query) || str(args?.url) || "";
+      } catch {
+        /* 인자를 못 읽어도 도구 이름은 남긴다 */
+      }
+    }
+    return [{ kind: "status", text: clip(detail ? `${name}: ${detail}` : name, 120), step: true, phase: "working" }];
+  }
+  if (type === "result") {
+    const out: StreamRecord[] = [];
+    const usage = asObj(obj.usage);
+    if (usage) {
+      const clean = cleanUsage({
+        inputTokens: num(usage.inputTokens),
+        outputTokens: num(usage.outputTokens),
+        thinkingTokens: num(usage.reasoningTokens),
+        cachedInputTokens: num(usage.cacheReadTokens),
+      });
+      if (clean) out.push({ kind: "usage", usage: clean });
+    }
+    const isError = obj.is_error === true || (subtype !== null && subtype !== "success");
+    const text = str(obj.result);
+    out.push({ kind: "final", text: isError ? null : text, isError, errorText: isError ? text || t("cli.error.ended", { name: "Grok", reason: subtype ?? "error" }) : null });
+    return out;
+  }
+  if (type === "error" || subtype === "error") {
+    return [{ kind: "error", text: str(obj.message) || str(obj.error) || t("cli.error.generic", { name: "Grok" }) }];
+  }
+  return [];
+}
+
+/**
+ * GitHub Copilot CLI `--output-format json`(JSONL). 형식 근거: test/fixtures/chat/copilot-turn1.jsonl
+ * (2026-12-12 실제 copilot 1.0.125 출력). 한 줄 = { type, data }. 답은 assistant.message 중 phase "final_answer" 의 content.
+ * 도구 전에 쓴 글도 delta 로 오므로 화면에는 이어 붙이고, 끝난 뒤에는 마지막 final_answer 로 바꾼다.
+ */
+function parseCopilot(obj: Obj): StreamRecord[] {
+  const type = str(obj.type);
+  const data = asObj(obj.data) ?? {};
+  if (type === "session.start") {
+    const id = str(data.sessionId);
+    return id ? [{ kind: "session", sessionId: id }] : [];
+  }
+  if (type === "assistant.message_delta") {
+    const piece = str(data.deltaContent);
+    return piece ? [{ kind: "delta", text: piece }] : [];
+  }
+  if (type === "tool.execution_start") {
+    const args = asObj(data.arguments);
+    const detail = str(args?.description) || str(args?.command) || str(args?.path) || "";
+    const name = str(data.toolTitle) || str(data.toolName) || t("status.toolWord");
+    return [{ kind: "status", text: clip(detail ? `${name}: ${detail}` : name, 120), step: true, phase: "working" }];
+  }
+  if (type === "assistant.message") {
+    const out: StreamRecord[] = [];
+    const model = str(data.model);
+    if (model) out.push({ kind: "model", model });
+    const outputTokens = num(data.outputTokens);
+    if (outputTokens !== undefined) out.push({ kind: "usage", usage: { outputTokens }, mode: "add" });
+    const content = str(data.content);
+    if (data.phase === "final_answer" && content?.trim()) out.push({ kind: "final", text: content, isError: false, errorText: null });
+    return out;
+  }
+  if (type === "result") {
+    const code = num(obj.exitCode);
+    return code !== undefined && code !== 0 ? [{ kind: "final", text: null, isError: true, errorText: t("cli.error.exit", { name: "Copilot", code }) }] : [];
+  }
+  if (type && /(^|\.)error$/.test(type)) {
+    return [{ kind: "error", text: str(data.message) || str(data.error) || t("cli.error.generic", { name: "Copilot" }) }];
+  }
+  return [];
+}
+
 export interface CliRunOptions {
   /** 고른 모델(agy 는 계열 id). 비우면 인자를 붙이지 않는다. */
   model?: string;
@@ -351,6 +458,22 @@ export function buildCliCommand(
     return resumeSessionId
       ? { cmd: bin, args: ["exec", "resume", ...common, "--", resumeSessionId, prompt] }
       : { cmd: bin, args: ["exec", ...common, "-C", cwd, "--", prompt] };
+  }
+  if (target === "grok") {
+    // 도구 허가는 Claude Code 와 같은 auto 판정 모드.
+    const args = ["-p", prompt, "--output-format", "stream-json", "--permission-mode", "auto", "--cwd", cwd, ...addDirs];
+    if (options.model) args.push("--model", options.model);
+    if (options.effort) args.push("--reasoning-effort", options.effort);
+    if (resumeSessionId) args.push("--resume", resumeSessionId);
+    return { cmd: bin, args };
+  }
+  if (target === "copilot") {
+    // 도구 허가는 Copilot 의 안전 판정기(--assisted-approval)가 본다. 업데이트 확인·질문 창은 끈다.
+    const args = ["-p", prompt, "--output-format", "json", "--allow-all-tools", "--assisted-approval", "--no-ask-user", "--no-auto-update", "--add-dir", cwd, ...addDirs];
+    if (options.model) args.push("--model", options.model);
+    if (options.effort) args.push("--reasoning-effort", options.effort);
+    if (resumeSessionId) args.push("--resume", resumeSessionId);
+    return { cmd: bin, args };
   }
   const args = ["-p", prompt, "--output-format", "stream-json", "--mode", "auto", "--add-dir", cwd, ...addDirs];
   if (options.model) args.push("--model", options.effort ? `${options.model}-${options.effort}` : options.model);

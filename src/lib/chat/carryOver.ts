@@ -34,6 +34,8 @@ export interface CarryRun {
   label?: string;
   /** 그 실행을 보낸 구독 계정의 id(이 컴퓨터의 로그인이면 비어 있다). 도구의 세션은 계정마다 따로다. */
   account?: string;
+  /** 서비스로 보낸 실행의 모델. 서비스는 모델마다 따로 주고받는다(같은 질문에 두 모델이 답할 수 있다). */
+  model?: string;
 }
 
 export type CarryItem =
@@ -67,13 +69,15 @@ export function computeUnseen(input: {
    * 다른 대상의 답처럼 앞에 붙인다.
    */
   account?: string;
+  /** 서비스로 보낼 때 그 모델. 주면 같은 서비스라도 다른 모델의 답은 다른 대상의 답처럼 앞에 붙인다. */
+  model?: string;
 }): CarryItem[] {
   const turnById = new Map(input.turns.map((t) => [t.id, t]));
   const current = turnById.get(input.currentTurnId);
   if (!current) return [];
   const runs = input.runs.filter((r) => r.id !== input.excludeRunId);
   const account = input.account ?? "";
-  const mine = (r: CarryRun) => r.target === input.target && (r.account ?? "") === account;
+  const mine = (r: CarryRun) => r.target === input.target && (r.account ?? "") === account && (input.model === undefined || (r.model ?? "") === input.model);
   const own = runs.filter(mine);
   const seenTurns = new Set<string>();
   const seenRuns = new Set<string>();
@@ -281,6 +285,7 @@ export async function prepareCarry(input: {
   synthesis: boolean;
   excludeRunId?: string;
   account?: string;
+  model?: string;
   userText: string;
   summarizer?: CarrySummarizer | null;
 }): Promise<CarryResult> {

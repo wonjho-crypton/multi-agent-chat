@@ -1043,6 +1043,8 @@ export interface TargetPreference {
   /** 비우면 도구 기본값. */
   model?: string;
   effort?: string;
+  /** 서비스에서 함께 보낼 다른 모델(채팅만). 같은 질문에 모델마다 따로 답한다. model 과 겹치지 않는다. */
+  extraModels?: string[];
 }
 
 export interface StoredChatSelection {
@@ -1063,10 +1065,12 @@ export function parseStoredSelection(raw: string | null): StoredChatSelection | 
   if (record.prefs && typeof record.prefs === "object") {
     for (const [id, pref] of Object.entries(record.prefs as Record<string, unknown>)) {
       if (!isTargetId(id) || !pref || typeof pref !== "object") continue;
-      const { model, effort } = pref as { model?: unknown; effort?: unknown };
+      const { model, effort, extraModels } = pref as { model?: unknown; effort?: unknown; extraModels?: unknown };
+      const extras = isServiceId(id) && Array.isArray(extraModels) ? [...new Set(extraModels.filter((item): item is string => typeof item === "string" && !!item && item !== model))] : [];
       prefs[id] = {
         ...(typeof model === "string" && model ? { model } : {}),
         ...(typeof effort === "string" && effort ? { effort } : {}),
+        ...(extras.length ? { extraModels: extras } : {}),
       };
     }
   }
@@ -1082,7 +1086,7 @@ export function targetRequiresModel(target: ChatTargetInfo): boolean {
  * 기억해 둔 모델·강도를 지금의 대상 목록에 맞춘다. 목록에 없는 모델·강도는 버린다.
  * 모델을 꼭 골라야 하는 도구는 모델이 비면 defaultModel(없으면 첫 모델)로 채운다.
  */
-export function sanitizePreference(target: ChatTargetInfo, pref: TargetPreference | undefined): TargetPreference {
+export function sanitizePreference(target: ChatTargetInfo, pref: TargetPreference | undefined, multi = false): TargetPreference {
   const models = target.models ?? [];
   let model = pref?.model && models.some((option) => option.id === pref.model) ? pref.model : undefined;
   if (!model && targetRequiresModel(target)) {
@@ -1090,7 +1094,37 @@ export function sanitizePreference(target: ChatTargetInfo, pref: TargetPreferenc
   }
   const efforts = models.find((option) => option.id === model)?.efforts ?? [];
   const effort = model && pref?.effort && efforts.includes(pref.effort) ? pref.effort : undefined;
-  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+  // 함께 보낼 모델은 서비스에서, 목록에 있고 고른 모델과 다른 것만.
+  // 회의 자리·종합 등 한 모델만 쓰는 곳(multi=false)에는 싣지 않는다.
+  const extras = multi && model && isServiceId(target.id)
+    ? [...new Set((pref?.extraModels ?? []).filter((id) => id !== model && models.some((option) => option.id === id)))].slice(0, CHAT_LIMITS.maxTurnTargets - 1)
+    : [];
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(extras.length ? { extraModels: extras } : {}) };
+}
+
+/** 서비스에서 고른 모델 전부(첫째가 model). 모델을 고르지 않았으면 빈 목록. */
+export function prefModels(pref: TargetPreference): string[] {
+  return pref.model ? [pref.model, ...(pref.extraModels ?? [])] : [];
+}
+
+/**
+ * 여러 모델 고르기에서 한 모델을 켜고 끈다. 마지막 하나는 끄지 않는다. 첫째(남은 것 가운데 맨 앞)가 model 이 된다.
+ * 모델을 고르지 않았던(기본) 상태에서 켜면 기본 모델과 그 모델 둘을 고른 것으로 본다.
+ */
+export function toggleModel(target: ChatTargetInfo, pref: TargetPreference, id: string): TargetPreference {
+  const current = prefModels(pref);
+  const base = current.length ? current : target.defaultModel && target.defaultModel !== id ? [target.defaultModel] : [];
+  const next = base.includes(id) ? (base.length > 1 ? base.filter((item) => item !== id) : base) : [...base, id];
+  const [model, ...extraModels] = next;
+  return sanitizePreference(target, { model, effort: model === pref.model ? pref.effort : undefined, extraModels }, true);
+}
+
+/** 채팅 전송용: 서비스에서 여러 모델을 골랐으면 모델마다 한 자리. */
+export function toSelections(target: ChatTargetInfo | undefined, id: ChatTargetId, pref: TargetPreference | undefined): ChatTargetSelection[] {
+  const first = toSelection(target, id, pref);
+  if (!target) return [first];
+  const extras = sanitizePreference(target, pref, true).extraModels ?? [];
+  return [first, ...extras.map((model) => ({ id, model }))];
 }
 
 /** 전송용 대상 선택. 쓸 수 있는 값만 싣는다. */

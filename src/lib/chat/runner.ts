@@ -26,7 +26,7 @@ import {
   type RunRow,
 } from "./db.ts";
 import { runDir, workRoot } from "./paths.ts";
-import { CHAT_LIMITS, isServiceId, type ChatRunStep, type ChatRunUsage } from "./types.ts";
+import { CHAT_LIMITS, CHAT_TOOL_LABEL, isServiceId, type ChatRunStep, type ChatRunUsage } from "./types.ts";
 import { agyLimitsForModel, codexSessionsDir, mergeLimits, readCodexLimits } from "./usageLimits.ts";
 import { accountDir, withAccountEnv } from "./accounts.ts";
 import { readAgyQuota, resetQuotaCache, runAgyUsageCommand } from "./toolQuota.ts";
@@ -169,6 +169,8 @@ const BIN_ENV: Record<CliTarget, string> = {
   claude: "MMC_CLAUDE_BIN",
   codex: "MMC_CODEX_BIN",
   agy: "MMC_AGY_BIN",
+  grok: "MMC_GROK_BIN",
+  copilot: "MMC_COPILOT_BIN",
 };
 
 /** PATH 에 없을 때 더 찾아보는 곳(서버를 띄운 셸의 PATH 가 짧을 수 있다). */
@@ -532,13 +534,18 @@ function cliOutcome(run: RunRow, code: number, files: ReturnType<typeof runFiles
     }
     answer = last.trim() ? last : text.trim() ? text : null;
     if (errors.length) errorText = errors[errors.length - 1];
+  } else if (target === "grok") {
+    // result.result 는 도구 앞뒤 덩어리를 빈칸 없이 붙인 글이다 — 빈 줄로 이어 받은 덩어리를 답으로 쓴다.
+    answer = final && !final.isError ? (text.trim() ? text : final.text) : null;
+    if (final?.isError) errorText = final.errorText;
+    else if (!final && errors.length) errorText = errors[errors.length - 1];
   } else {
     answer = final && !final.isError && final.text ? final.text : null;
     if (final?.isError) errorText = final.errorText;
     else if (!final && errors.length) errorText = errors[errors.length - 1];
   }
   if (code === 0 && answer && !errorText) return { ...patch, status: "done", text: answer, errorText: null };
-  const label = { claude: "Claude Code", codex: "Codex", agy: "Agy" }[target];
+  const label = CHAT_TOOL_LABEL[target];
   const fallback = code !== 0 ? t("run.error.exitCode", { label, code }) : t("run.error.noAnswer", { label });
   return { ...patch, status: "error", errorText: errorText || stderrTail() || fallback };
 }

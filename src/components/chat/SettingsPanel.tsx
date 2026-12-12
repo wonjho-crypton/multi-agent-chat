@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Check, ChevronDown, Eye, EyeOff, KeyRound, Languages, LogOut, Pencil, PlugZap, Plus, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Eye, EyeOff, KeyRound, Languages, LogOut, Palette, Pencil, PlugZap, Plus, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
 import { LANGS, LANG_NAMES, isLang, t, type Lang } from "@/lib/chat/i18n";
+
 import {
+  CHAT_THEMES,
   MODEL_SEARCH_OVER,
   SERVICE_LIMITS,
   SERVICE_PRESET_GROUPS,
@@ -30,6 +32,11 @@ import { contextSourceText, contextText, effortRangeText, parseContextInput } fr
 import { formatTimeSpan, limitName, resetInText } from "@/lib/chat/limitText";
 import { ICON_BUTTON, TargetLogo, pickDetail } from "./agentVisual";
 import { ModelPopover, POPOVER_MAX_PX } from "./TargetPicker";
+
+/** 화면 색을 바로 바꾼다(다음에 열 때는 서버가 html 에 넣어 준다). */
+function applyTheme(theme: string | undefined) {
+  if (typeof document !== "undefined" && theme) document.documentElement.dataset.theme = theme;
+}
 
 const API = "/api/chat/settings";
 const LOGIN_API = "/api/chat/login";
@@ -196,13 +203,15 @@ function ModelList({
 }) {
   const [newModel, setNewModel] = useState("");
   const [query, setQuery] = useState("");
+  const [freeOnly, setFreeOnly] = useState(false);
   const [editingContext, setEditingContext] = useState<string | null>(null);
   const added = models.filter((model) => model.source === "added").map((model) => model.id);
   const hidden = models.filter((model) => model.hidden).map((model) => model.id);
   const listed = models.filter((model) => model.source === "tool");
   const shown = listed.filter((model) => !model.hidden).map((model) => model.id);
   const searchable = models.length > MODEL_SEARCH_OVER;
-  const matched = searchable ? models.filter((model) => matchesModelQuery(model, query)) : models;
+  const hasFree = models.some((model) => model.free);
+  const matched = (searchable ? models.filter((model) => matchesModelQuery(model, query)) : models).filter((model) => !freeOnly || model.free);
   // 고른 것만 보이는 방식에서는 기본 모델(정하지 않았으면 서버 목록의 첫 모델)을 숨길 수 없다.
   const fixedId = defaultModel ?? (pick?.on ? pick.listDefault : undefined);
   const setHidden = (id: string, hide: boolean): ModelPatch =>
@@ -246,7 +255,19 @@ function ModelList({
               maxLength={200}
             />
           </label>
-          <span className="shrink-0 text-[11px]" style={SECONDARY} data-role="model-count">{t("settings.models.count", { shown: models.length - hidden.length, total: models.length })}</span>
+          {hasFree && (
+            <button
+              type="button"
+              aria-pressed={freeOnly}
+              onClick={() => setFreeOnly((on) => !on)}
+              className={`inline-flex min-h-11 shrink-0 items-center rounded-full border px-2.5 text-[11px] font-semibold transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 sm:min-h-7 ${FOCUS}`}
+              style={{ borderColor: freeOnly ? "var(--chat-accent)" : "var(--chat-border)", background: freeOnly ? "var(--chat-accent-soft)" : "transparent", color: freeOnly ? "var(--chat-accent)" : "var(--chat-text-secondary)" }}
+              data-role="free-only"
+            >
+              {t("settings.models.freeOnly")}
+            </button>
+          )}
+          <span className="shrink-0 text-[11px]" style={SECONDARY} data-role="model-count">{freeOnly ? t("settings.models.freeCount", { n: models.filter((model) => model.free).length }) : t("settings.models.count", { shown: models.length - hidden.length, total: models.length })}</span>
           {pick && listed.length > 0 && (
             <>
               <button type="button" className={ICON_BUTTON} style={SECONDARY} disabled={busy || (pick.on && shown.every((id) => id === fixedId))} aria-label={t("settings.models.hideAll")} title={t("settings.models.hideAll")} onClick={() => void onSave({ modelMode: "picked", shownModels: [] })}>
@@ -276,6 +297,7 @@ function ModelList({
                 <span className={`block break-all text-[12px] ${model.hidden ? "line-through" : ""}`} style={model.hidden ? MUTED : undefined}>
                   {model.label}
                   {model.label !== model.id && <span className="ml-1 text-[11px]" style={MUTED}>{model.id}</span>}
+                  {model.free && <span className="ml-1.5 rounded-full px-1.5 text-[10px] font-semibold" style={{ background: "var(--chat-accent-soft)", color: "var(--chat-accent)" }}>{t("settings.models.free")}</span>}
                 </span>
                 <ModelMetaLine model={model} />
               </span>
@@ -1161,6 +1183,7 @@ export function SettingsPanel({
       setView(data.settings);
       setError(null);
       onLanguage(data.settings.language);
+      applyTheme(data.settings.theme);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("settings.loadFailed"));
     }
@@ -1239,6 +1262,7 @@ export function SettingsPanel({
       onChanged();
       // 언어를 바꿨으면 화면 전체가 새 언어로 다시 그려진다(설정 화면은 연 채로).
       onLanguage(data.settings.language);
+      applyTheme(data.settings.theme);
       return data;
     } catch (err) {
       setError(err instanceof Error ? err.message : t("settings.saveFailed"));
@@ -1292,6 +1316,21 @@ export function SettingsPanel({
             onChange={(event) => { if (isLang(event.target.value)) void save({ language: event.target.value }); }}
           >
             {LANGS.map((code) => <option key={code} value={code}>{LANG_NAMES[code]}</option>)}
+          </select>
+        </label>
+        <label className="flex shrink-0 items-center gap-1" style={SECONDARY}>
+          <Palette size={16} aria-hidden="true" />
+          <select
+            className={`min-h-11 rounded-md border bg-transparent px-1 text-[16px] transition-colors duration-150 hover:border-[var(--chat-text-muted)] disabled:opacity-40 sm:min-h-8 sm:text-[13px] ${FOCUS}`}
+            style={{ ...BORDER, color: "var(--chat-text)", background: "var(--chat-surface)" }}
+            value={view?.theme ?? "jhj"}
+            disabled={busy || !view}
+            aria-label={t("settings.theme")}
+            title={t("settings.theme")}
+            data-role="theme"
+            onChange={(event) => { const next = event.target.value === "light" ? "light" : "jhj"; applyTheme(next); void save({ theme: next }); }}
+          >
+            {CHAT_THEMES.map((code) => <option key={code} value={code}>{t(code === "light" ? "settings.theme.light" : "settings.theme.jhj")}</option>)}
           </select>
         </label>
         <button type="button" className={ICON_BUTTON} style={SECONDARY} onClick={() => { void load(); void loadLogin(true); }} aria-label={t("settings.reload")} title={t("settings.reloadShort")}>

@@ -6,7 +6,7 @@ import { AccountError, addAccount, forgetAccount, knownAccount, listAccounts, se
 import { deleteAccountData, deleteToolQuota, listRunningRuns, readTx, tx } from "./db.ts";
 import { cliBinPath, cliEnv, toolEnv } from "./runner.ts";
 import { SettingsError } from "./settings.ts";
-import { quotaOf, readAgyQuota, resetQuotaCache, runAgyUsageCommand } from "./toolQuota.ts";
+import { quotaOf, readAgyQuota, readLiveQuota, resetQuotaCache, runAgyUsageCommand } from "./toolQuota.ts";
 import { CHAT_TOOL_IDS, CHAT_TOOL_LABEL, isToolId, type ChatAccountLoginView, type ChatLoginState, type ChatLoginView, type ChatToolLoginView } from "./types.ts";
 
 /**
@@ -25,6 +25,10 @@ export const STATUS_ARGS: Record<CliTarget, string[]> = {
   claude: ["auth", "status"],
   codex: ["login", "status"],
   agy: ["login", "--status"],
+  // Grok: 모델 목록 명령이 첫 줄에 로그인 여부를 적는다(모델을 부르지 않는다, 2026-12-12 실측).
+  grok: ["models"],
+  // Copilot 에는 로그인 상태만 묻는 명령이 없다(/usage 도 모델을 부른다 — 실측). 설치 확인만 하고 상태는 "알 수 없음"으로 둔다.
+  copilot: ["version"],
 };
 
 /** 로그인을 시작하는 명령(도구의 기본 방식 그대로). */
@@ -32,13 +36,17 @@ export const LOGIN_ARGS: Record<CliTarget, string[]> = {
   claude: ["auth", "login"],
   codex: ["login"],
   agy: ["login"],
+  grok: ["login"],
+  copilot: ["login"],
 };
 
-/** 로그아웃하는 명령. */
-export const LOGOUT_ARGS: Record<CliTarget, string[]> = {
+/** 로그아웃하는 명령. Copilot CLI 에는 로그아웃 명령이 없다(null). */
+export const LOGOUT_ARGS: Record<CliTarget, string[] | null> = {
   claude: ["auth", "logout"],
   codex: ["logout"],
   agy: ["logout"],
+  grok: ["logout"],
+  copilot: null,
 };
 
 export const LOGIN_LIMITS = {
@@ -78,6 +86,13 @@ export function parseLoginStatus(tool: CliTarget, result: StatusResult): ChatLog
       if (data && typeof data === "object" && typeof data.loggedIn === "boolean") return data.loggedIn ? "in" : "out";
     } catch { /* JSON 이 아니다 */ }
     return "unknown";
+  }
+  if (tool === "copilot") return "unknown";
+  if (tool === "grok") {
+    const text = result.stdout.replace(ANSI, "");
+    if (/not (?:logged|signed) in|log ?in required|please (?:log|sign) in/i.test(text)) return "out";
+    if (/you are (?:logged|signed) in/i.test(text)) return "in";
+    return result.code === 0 ? "unknown" : "out";
   }
   if (result.code === 0) return "in";
   if (result.code === 1) return "out";
@@ -243,15 +258,17 @@ async function accountView(tool: CliTarget, account: string, name: string | unde
   const state = await readLoginState(tool, { fresh, account });
   const session = s.sessions.get(key);
   const failure = s.failures.get(key);
-  // Agy 는 여기서 묻고(조금 전에 물었으면 그 값), 다른 도구는 그 계정의 마지막 실행이 알려 준 값이다.
+  // 도구마다 자기 명령으로 남은 한도를 묻는다(조금 전에 물었으면 그 값). 읽지 못하면 마지막 실행이 알려 준 값을 보인다.
   // 그 명령은 몇 초 걸린다 — 잠깐만 기다리고, 아직이면 지금 아는 값과 "읽는 중"을 돌려준다(화면이 곧 다시 묻는다).
   let quotaPending = false;
-  if (tool === "agy" && state === "in") {
-    const bin = cliBinPath("agy");
-    if (bin) {
-      const reading = readAgyQuota(() => runAgyUsageCommand(bin, cliEnv()), { fresh }).then(() => false);
-      quotaPending = await Promise.race([reading, new Promise<boolean>((resolve) => setTimeout(() => resolve(true), LOGIN_LIMITS.quotaWaitMs).unref())]);
-    }
+  if (state === "in") {
+    const bin = cliBinPath(tool);
+    // Claude Code 는 `claude -p /usage`, Codex 는 app-server 의 한도 읽기 — 모두 모델을 부르지 않는다(toolQuota.ts).
+    const reading = !bin ? null
+      : tool === "agy" ? readAgyQuota(() => runAgyUsageCommand(bin, cliEnv()), { fresh }).then(() => false)
+      : tool === "claude" || tool === "codex" ? readLiveQuota(tool, account, bin, toolEnv(tool, account), { fresh }).then(() => false)
+      : null;
+    if (reading) quotaPending = await Promise.race([reading, new Promise<boolean>((resolve) => setTimeout(() => resolve(true), LOGIN_LIMITS.quotaWaitMs).unref())]);
   }
   const quota = state === "in" ? quotaOf(tool, account) : undefined;
   return {
@@ -416,7 +433,9 @@ export async function logoutTool(tool: CliTarget, account = "", options: { timeo
   if (!bin) throw new LoginError(400, t("login.error.missing", { name }));
   if (answering(tool, account)) throw new LoginError(409, t("login.error.busy", { name }));
   await cancelLogin(tool, account);
-  const result = await runCommand(bin, LOGOUT_ARGS[tool], toolEnv(tool, account), options.timeoutMs ?? LOGIN_LIMITS.logoutMs, true);
+  const logoutArgs = LOGOUT_ARGS[tool];
+  if (!logoutArgs) throw new LoginError(400, t("login.error.noLogout", { name }));
+  const result = await runCommand(bin, logoutArgs, toolEnv(tool, account), options.timeoutMs ?? LOGIN_LIMITS.logoutMs, true);
   const state = await readLoginState(tool, { fresh: true, timeoutMs: options.statusTimeoutMs, account });
   forgetQuota(tool, account);
   if (state === "in") {
