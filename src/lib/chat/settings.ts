@@ -125,6 +125,13 @@ export interface Settings {
   language?: Lang;
   /** 화면 색. 정하지 않았으면 항목이 없다(jhj). */
   theme?: ChatTheme;
+  /** 새 버전 확인을 껐으면 false. 켜 둔 것(기본)은 항목이 없다. */
+  updateCheck?: false;
+}
+
+function updateCheckValue(value: unknown): false | undefined {
+  if (typeof value !== "boolean") throw new SettingsError(400, t("settings.error.updateCheck"));
+  return value ? undefined : false;
 }
 
 function themeValue(value: unknown): ChatTheme | undefined {
@@ -405,8 +412,12 @@ function envBaseUrl(env: Env): string | null {
  */
 export function applySettingsPatch(current: Settings, raw: unknown, env: Env = process.env): Settings {
   if (!isObject(raw)) throw new SettingsError(400, t("settings.error.settingsFormat"));
-  onlyKeys(raw, ["tools", "services", "addService", "defaultTargets", "language", "theme"], t("settings.where.settings"));
-  const next: Settings = { tools: { ...current.tools }, services: [...current.services], defaultTargets: [...current.defaultTargets], ...(current.language ? { language: current.language } : {}), ...(current.theme ? { theme: current.theme } : {}) };
+  onlyKeys(raw, ["tools", "services", "addService", "defaultTargets", "language", "theme", "updateCheck"], t("settings.where.settings"));
+  const next: Settings = { tools: { ...current.tools }, services: [...current.services], defaultTargets: [...current.defaultTargets], ...(current.language ? { language: current.language } : {}), ...(current.theme ? { theme: current.theme } : {}), ...(current.updateCheck === false ? { updateCheck: false as const } : {}) };
+  if (raw.updateCheck !== undefined) {
+    if (updateCheckValue(raw.updateCheck) === false) next.updateCheck = false;
+    else delete next.updateCheck;
+  }
   if (raw.theme !== undefined) {
     const theme = themeValue(raw.theme);
     if (theme) next.theme = theme;
@@ -518,8 +529,9 @@ export function parseSettingsFile(raw: unknown): Settings {
   const { version, ...rest } = raw;
   const legacy = version === 1 || (version === undefined && rest.services === undefined);
   if (legacy) return migrateV1(rest);
-  onlyKeys(rest, ["tools", "services", "defaultTargets", "language", "theme"], t("settings.where.settings"));
+  onlyKeys(rest, ["tools", "services", "defaultTargets", "language", "theme", "updateCheck"], t("settings.where.settings"));
   const next = emptySettings();
+  if (rest.updateCheck !== undefined && updateCheckValue(rest.updateCheck) === false) next.updateCheck = false;
   if (rest.theme !== undefined) {
     const theme = themeValue(rest.theme);
     if (theme) next.theme = theme;
@@ -580,7 +592,7 @@ export function writeSettings(settings: Settings): void {
   const file = settingsPath();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tools = Object.fromEntries(CHAT_TOOL_IDS.map((id) => [id, settings.tools[id]]));
-  const body = JSON.stringify({ version: 2, tools, services: settings.services, defaultTargets: settings.defaultTargets, ...(settings.language ? { language: settings.language } : {}), ...(settings.theme ? { theme: settings.theme } : {}) }, null, 2);
+  const body = JSON.stringify({ version: 2, tools, services: settings.services, defaultTargets: settings.defaultTargets, ...(settings.language ? { language: settings.language } : {}), ...(settings.theme ? { theme: settings.theme } : {}), ...(settings.updateCheck === false ? { updateCheck: false } : {}) }, null, 2);
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${body}\n`, { mode: 0o600 });
   fs.chmodSync(tmp, 0o600);

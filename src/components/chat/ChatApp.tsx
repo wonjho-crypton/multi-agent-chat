@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { setLanguageSource, t, type Lang } from "@/lib/chat/i18n";
-import { Bell, BellOff, Check, ChevronsLeft, List, Pencil, Plus, Settings, Users, X } from "lucide-react";
+import { Bell, BellOff, Check, ChevronsLeft, CircleArrowUp, List, Pencil, Plus, Settings, Users, X } from "lucide-react";
 import { useRunNotify } from "./useRunNotify";
 import {
   EMPTY_CHAT_STATE,
@@ -81,6 +81,7 @@ import { Mascot } from "./Mascot";
 import { SettingsPanel } from "./SettingsPanel";
 import { FilePreviewPanel, FilePreviewProvider, type PreviewTarget } from "./FilePreview";
 import { useAppStatus } from "./useAppStatus";
+import { useUpdateInfo } from "./useUpdateInfo";
 
 const API = "/api/chat";
 const STORAGE_KEY = "mmc:selection";
@@ -554,6 +555,7 @@ function ChatScreen({
   const meeting = state.conversation?.id === cid ? state.meeting : null;
   // 왼쪽 위 마스코트: 앱 전체에서 실행 중인 답. 이 대화에서 답이 돌거나 회의가 진행 중이면 자주 묻는다.
   const appStatus = useAppStatus(anyRunning || meeting?.state === "running");
+  const update = useUpdateInfo(settingsOpen);
   // 앱에서 돌던 답이 모두 끝나면 목록을 다시 읽는다 — 다른 대화를 보는 동안 끝난 회의의 진행 표시·결론 표시가 목록에 반영된다.
   // 끝난 직후와, 끝남 표시가 꺼질 때(잠시 뒤) 한 번씩 읽는다: 마지막 발언이 끝난 순간에는 회의 상태가 아직 "진행 중"으로 적혀 있을 수 있다.
   const allFinished = appStatus.justFinished;
@@ -1238,6 +1240,20 @@ function ChatScreen({
             >
               {notify.on ? <Bell size={16} aria-hidden="true" /> : <BellOff size={16} aria-hidden="true" />}
             </button>
+          )}
+          {update?.latest && update.url && (
+            <a
+              href={update.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={ICON_BUTTON}
+              style={{ color: "var(--chat-accent)" }}
+              aria-label={t("update.available", { latest: update.latest, current: update.current })}
+              title={t("update.available", { latest: update.latest, current: update.current })}
+              data-role="update"
+            >
+              <CircleArrowUp size={16} aria-hidden="true" />
+            </a>
           )}
           <button type="button" onClick={() => setSettingsOpen(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("settings.title")} title={t("settings.title")}>
             <Settings size={16} aria-hidden="true" />

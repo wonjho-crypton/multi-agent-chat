@@ -46,6 +46,18 @@ On Windows, run `npm run shortcut` once to add an icon to the desktop and the St
 
 On macOS, closing the window does not quit Chrome right away; press Cmd+Q in the app window to quit it and stop the server.
 
+## Updating
+
+When a new version is out, a blue arrow icon appears at the top of the chat screen; click it to see what changed. The app asks GitHub for the latest release number once a day. Turn off "Check for new versions" in settings to stop it.
+
+To update, stop the server and run these in the repository folder. Chats and settings are kept.
+
+```sh
+git pull
+npm install
+npm run build
+```
+
 ## Operating systems
 
 - macOS: tested.

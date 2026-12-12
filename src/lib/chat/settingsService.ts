@@ -18,6 +18,7 @@ import {
   type ChatToolSettingsView,
 } from "./types.ts";
 import { t } from "./i18n/index.ts";
+import { currentVersion } from "./updateCheck.ts";
 
 /**
  * 설정 화면이 읽고 쓰는 것. 응답에는 API 키 값을 싣지 않는다 — 저장 여부만.
@@ -118,7 +119,7 @@ export async function getSettingsView(): Promise<ChatSettingsView> {
     Promise.all(CHAT_TOOL_IDS.map((id) => toolView(id, settings))),
     Promise.all(resolveServices(settings).map(serviceView)),
   ]);
-  return { tools, services, defaultTargets: settings.defaultTargets, language: serverLanguage(), theme: settings.theme ?? "jhj" };
+  return { tools, services, defaultTargets: settings.defaultTargets, language: serverLanguage(), theme: settings.theme ?? "jhj", updateCheck: settings.updateCheck !== false, appVersion: currentVersion() };
 }
 
 /**

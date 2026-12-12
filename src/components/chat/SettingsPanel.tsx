@@ -1382,6 +1382,17 @@ export function SettingsPanel({
                 ))}
                 {adding && <AddService busy={busy} onSave={save} onDone={() => setAdding(false)} />}
               </section>
+
+              <section className="flex min-w-0 flex-col gap-2 pt-4" aria-label={t("settings.group.app")} data-role="app">
+                <h3 className="text-xs font-semibold" style={SECONDARY}>{t("settings.group.app")}</h3>
+                <div className="flex min-w-0 items-center gap-2 rounded-md border px-3 py-1" style={{ ...BORDER, background: "var(--chat-surface)" }}>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-semibold">{t("settings.updateCheck")}</div>
+                    <div className="text-[12px]" style={SECONDARY}>{t("settings.updateCheck.note", { current: view.appVersion })}</div>
+                  </div>
+                  <Switch on={view.updateCheck} label={t("settings.updateCheck")} disabled={busy} onChange={(next) => void save({ updateCheck: next })} />
+                </div>
+              </section>
             </>
           )}
         </div>

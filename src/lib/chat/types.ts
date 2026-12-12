@@ -297,6 +297,19 @@ export interface ChatSettingsView {
   language: "ko" | "en";
   /** 화면 색: jhj(기본 — JHJ 대시보드와 같은 밝은 화면) 또는 dark(어두운 화면). */
   theme: ChatTheme;
+  /** 새 버전 확인(하루 한 번 GitHub 의 최신 릴리스를 묻는다). 기본은 켬. */
+  updateCheck: boolean;
+  /** 이 앱의 버전(package.json). */
+  appVersion: string;
+}
+
+/** GET /api/chat/update 응답. latest 는 이 앱보다 높은 릴리스가 있을 때만 있다. */
+export interface ChatUpdateInfo {
+  enabled: boolean;
+  current: string;
+  latest?: string;
+  /** 그 릴리스의 GitHub 페이지. */
+  url?: string;
 }
 
 export type ChatTheme = "jhj" | "dark";
@@ -401,6 +414,8 @@ export interface ChatSettingsPatch {
   language?: "ko" | "en" | null;
   /** 화면 색. null 이면 기본(jhj). */
   theme?: ChatTheme | null;
+  /** 새 버전 확인을 켜고 끈다. */
+  updateCheck?: boolean;
 }
 
 /** POST /api/chat/settings/check 응답. 저장된 서비스 설정으로 모델 목록을 읽어 본 결과. */
