@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Columns3, ListOrdered, Plus, SlidersHorizontal, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Columns3, ListOrdered, Plus, SlidersHorizontal, UserMinus, X } from "lucide-react";
 import { MEETING_LIMITS, type ChatMeeting, type ChatTargetId, type ChatTargetInfo, type MeetingSeat, type MeetingSpeak } from "@/lib/chat/types";
 import { isPipelineMeeting, meetingSpeakToggle, movedSeatOrder, sanitizePreference, type TargetPreference } from "@/lib/chat/clientState";
 import { TargetRadios } from "./MeetingSetup";
@@ -60,6 +60,8 @@ export function MeetingSeatsButton({
   onReorder,
   onSeatModel,
   onAddSeat,
+  onRemoveSeat,
+  onAddStep,
   onToggleSeat,
   pendingSeats,
   onSpeak,
@@ -74,6 +76,8 @@ export function MeetingSeatsButton({
   onSeatModel: (seatId: string, choice: SeatModelChoice) => void;
   /** 참석자를 더한다. 주지 않으면(단계 진행) 더하기 단추가 없다. */
   onAddSeat?: (choice: SeatModelChoice) => void;
+  onRemoveSeat?: (seatId: string) => void;
+  onAddStep?: (choice: SeatModelChoice & { role: string; index: number }) => void;
   onToggleSeat?: (seatId: string, active: boolean) => void;
   pendingSeats?: ReadonlySet<string>;
   /** 좁은 화면에서 패널 맨 위 줄에 둘 발언 방식 토글. 없으면 그리지 않는다. */
@@ -87,7 +91,13 @@ export function MeetingSeatsButton({
   const [editing, setEditing] = useState<string | null>(null);
   // 더할 참석자를 고르는 중.
   const [adding, setAdding] = useState(false);
-  const canAdd = !!onAddSeat && !pipeline && meeting.seats.length < MEETING_LIMITS.maxSeats;
+  const [newTarget, setNewTarget] = useState<ChatTargetId | null>(null);
+  const [newPref, setNewPref] = useState<TargetPreference>({});
+  const [newRole, setNewRole] = useState("");
+  const [newIndex, setNewIndex] = useState<number | null>(null);
+  const activeIndex = meeting.next ? meeting.seats.findIndex((s) => s.id === meeting.next?.seatId) : -1;
+  const firstIndex = meeting.state === "ready" ? 0 : activeIndex < 0 ? meeting.seats.length : activeIndex + (meeting.state === "running" ? 1 : 0);
+  const canAdd = meeting.seats.length < MEETING_LIMITS.maxSeats && (pipeline ? !!onAddStep && meeting.state !== "done" : !!onAddSeat);
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -167,6 +177,7 @@ export function MeetingSeatsButton({
   const detailOf = (seat: MeetingSeat): PickDetail => pickDetail(infoOf(seat), { model: seat.model, effort: seat.effort });
 
   const editingSeat = editing ? (facilitatorSeat?.id === editing ? facilitatorSeat : meeting.seats.find((seat) => seat.id === editing)) ?? null : null;
+  const failedSeat = meeting.state === "error" && meeting.next ? (meeting.seats.find((seat) => seat.id === meeting.next?.seatId) ?? (facilitatorSeat?.id === meeting.next.seatId ? facilitatorSeat : null)) : null;
 
   const row = (seat: MeetingSeat, index: number, facilitator: boolean) => {
     const off = !facilitator && seat.off === true;
@@ -203,7 +214,7 @@ export function MeetingSeatsButton({
           className="inline-flex min-h-11 w-[36%] min-w-0 shrink-0 items-center gap-1 rounded-md px-2 text-left text-[11px] transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:w-40"
           style={{ color: "var(--chat-text-secondary)" }}
           aria-label={t("seat.modelChange", { name: seat.name, target: targetName, detail: detail.text })}
-          title={`${targetName} · ${detail.text}`}
+          title={`${t("seat.changeTarget")} · ${targetName} · ${detail.text}`}
         >
           <span className="min-w-0 flex-1 truncate">{detail.main}</span>
           {detail.context && <span className="shrink-0 tabular-nums" style={{ color: "var(--chat-text-muted)" }} data-role="seat-context">{detail.context}</span>}
@@ -228,6 +239,7 @@ export function MeetingSeatsButton({
             </span>
           </button>
         )}
+        {!pipeline && !facilitator && onRemoveSeat && <button type="button" onClick={() => onRemoveSeat(seat.id)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("seat.remove", { name: seat.name })} title={t("seat.remove", { name: seat.name })}><UserMinus size={14} aria-hidden="true" /></button>}
       </li>
     );
   };
@@ -261,6 +273,7 @@ export function MeetingSeatsButton({
   return (
     // display:contents — 단추는 자리 줄 끝에 그대로 놓이고, 바깥 누름 판정만 단추와 패널을 한데 묶는다.
     <div ref={wrapRef} className="contents">
+      {failedSeat && <button type="button" onClick={() => { setOpen(true); setEditing(failedSeat.id); onOpenModels?.(failedSeat.target); }} className="inline-flex min-h-11 min-w-0 max-w-32 items-center gap-1 rounded-md px-2 text-left text-[11px] font-semibold transition-colors hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)]" style={{ color: "var(--chat-accent)" }}><span className="truncate">{failedSeat.name}: {t("seat.changeTarget")}</span></button>}
       <button
         ref={buttonRef}
         type="button"
@@ -293,7 +306,7 @@ export function MeetingSeatsButton({
                     <ArrowLeft size={14} aria-hidden="true" />
                   </button>
                   <TargetLogo target={editingSeat.target} name={editingSeat.targetLabel} size={16} className="shrink-0" />
-                  <strong className="min-w-0 flex-1 truncate text-xs font-semibold">{editingSeat.id === facilitatorSeat?.id ? t("meeting.facilitator.seat", { name: editingSeat.name }) : editingSeat.name}</strong>
+                  <strong className="min-w-0 flex-1 truncate text-xs font-semibold">{t("seat.changeTarget")} · {editingSeat.id === facilitatorSeat?.id ? t("meeting.facilitator.seat", { name: editingSeat.name }) : editingSeat.name}</strong>
                 </>
               ) : (
                 <>
@@ -302,10 +315,10 @@ export function MeetingSeatsButton({
                       <ArrowLeft size={14} aria-hidden="true" />
                     </button>
                   )}
-                  <strong className="min-w-0 flex-1 truncate pl-1 text-xs font-semibold">{adding ? t("seat.addPick") : pipeline ? t("seats.steps") : t("seats.participants")}</strong>
+                  <strong className="min-w-0 flex-1 truncate pl-1 text-xs font-semibold">{adding ? t(pipeline ? "setup.addStep" : "seat.addPick") : pipeline ? t("seats.steps") : t("seats.participants")}</strong>
                   {!adding && onSpeak && <SpeakToggle meeting={meeting} onChange={onSpeak} className="sm:hidden" />}
                   {!adding && canAdd && (
-                    <button type="button" onClick={() => setAdding(true)} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label={t("seat.add")} title={t("seat.add")} data-role="seat-add">
+                    <button type="button" onClick={() => setAdding(true)} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label={t(pipeline ? "setup.addStep" : "seat.add")} title={t(pipeline ? "setup.addStep" : "seat.add")} data-role="seat-add">
                       <Plus size={14} aria-hidden="true" />
                     </button>
                   )}
@@ -315,7 +328,15 @@ export function MeetingSeatsButton({
                 <X size={14} aria-hidden="true" />
               </button>
             </div>
-            {editingSeat ? editor(editingSeat) : adding && onAddSeat ? (
+            {editingSeat ? editor(editingSeat) : adding && pipeline && onAddStep ? (
+              <div className="flex min-h-0 min-w-0 flex-col gap-2 overflow-y-auto p-2">
+                <TargetRadios targets={targets} value={newTarget ?? "" as ChatTargetId} name={targets.find((target) => target.id === newTarget)?.label ?? t("setup.target")} reason={null} onPick={(id) => { const target = targets.find((item) => item.id === id); if (target) { setNewTarget(id); setNewPref(sanitizePreference(target, prefs[id])); onOpenModels?.(id); } }} />
+                {newTarget && targets.find((target) => target.id === newTarget) && <ModelPopover key={newTarget} target={targets.find((target) => target.id === newTarget)!} pref={newPref} onChange={setNewPref} onClose={() => {}} left={0} placement="inline" />}
+                <label className="flex flex-col gap-1 text-xs">{t("setup.work")}<input value={newRole} onChange={(event) => setNewRole(event.target.value)} maxLength={MEETING_LIMITS.maxRoleChars} className="min-h-11 rounded-md border bg-transparent px-2 text-base" style={{ borderColor: "var(--chat-border)" }} /></label>
+                <label className="flex flex-col gap-1 text-xs">{t("step.position")}<select value={newIndex ?? firstIndex} onChange={(event) => setNewIndex(Number(event.target.value))} className="min-h-11 rounded-md border bg-transparent px-2 text-base" style={{ borderColor: "var(--chat-border)" }}>{Array.from({ length: meeting.seats.length - firstIndex + 1 }, (_, i) => firstIndex + i).map((index) => <option key={index} value={index}>{t("step.insertAt", { n: index + 1 })}</option>)}</select></label>
+                <button type="button" disabled={!newTarget || !newRole.trim()} onClick={() => { if (!newTarget) return; onAddStep({ target: newTarget, ...newPref, role: newRole.trim(), index: newIndex ?? firstIndex }); setAdding(false); setNewRole(""); setNewIndex(null); }} className="min-h-11 rounded-md px-2 text-xs font-semibold disabled:opacity-40" style={{ background: "var(--chat-accent-soft)", color: "var(--chat-accent)" }}>{t("setup.addStep")}</button>
+              </div>
+            ) : adding && onAddSeat ? (
               <ul className="flex min-h-0 min-w-0 flex-col overflow-y-auto" aria-label={t("seat.addPick")}>
                 {targets.filter((target) => target.available).map((target) => (
                   <li key={target.id}>

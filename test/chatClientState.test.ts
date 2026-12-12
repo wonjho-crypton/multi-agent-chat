@@ -767,7 +767,7 @@ test("회의 준비: 기억한 설정을 읽고 모르는 값은 버린다", () 
   assert.equal(parseStoredMeetingSetup(JSON.stringify({ seats: [{ target: "codex" }] })), null);
   assert.equal(parseStoredMeetingSetup("{not json"), null);
   assert.equal(parseStoredMeetingSetup(null), null);
-  const many = parseStoredMeetingSetup(JSON.stringify({ seats: Array.from({ length: 9 }, () => ({ target: "codex" })), rounds: 0, facilitator: { type: "user" } }));
+  const many = parseStoredMeetingSetup(JSON.stringify({ seats: Array.from({ length: 12 }, () => ({ target: "codex" })), rounds: 0, facilitator: { type: "user" } }));
   assert.equal(many?.seats.length, MEETING_LIMITS.maxSeats);
   assert.deepEqual(Object.keys(many ?? {}), ["seats"]);
 });
@@ -901,7 +901,7 @@ test("단계 진행 준비: 방식·회의 설정·단계 목록을 따로 기�
 
   // 모르는 방식은 회의, 모르는 대상의 단계는 버리고 남은 것이 최소보다 적으면 없는 것으로 본다. 넘치면 앞에서 자른다.
   assert.deepEqual(parseStoredSetup(JSON.stringify({ mode: "x", steps: [{ target: "codex", role: "가" }, { target: "nope" }, "y"] })), { mode: "meeting", meeting: null, steps: null });
-  assert.equal(parseStoredSetup(JSON.stringify({ mode: "pipeline", steps: Array.from({ length: 9 }, () => ({ target: "codex", role: "가" })) })).steps?.length, MEETING_LIMITS.maxSeats);
+  assert.equal(parseStoredSetup(JSON.stringify({ mode: "pipeline", steps: Array.from({ length: 12 }, () => ({ target: "codex", role: "가" })) })).steps?.length, MEETING_LIMITS.maxSeats);
   assert.equal(parseStoredSetup(JSON.stringify({ mode: "pipeline", steps: "x" })).steps, null);
 });
 
@@ -936,9 +936,9 @@ test("단계 진행 준비: 글을 단계 줄로 바꾼다", () => {
   assert.deepEqual(pipelineStepsFromText("", all, {}).steps, []);
 
   // 넘치면 앞에서부터 최대 단계 수만 넣고, 찾은 수는 그대로 알려 준다.
-  const many = pipelineStepsFromText(Array.from({ length: 8 }, (_, i) => `${i % 2 ? "코덱스" : "클로드"}는 ${i + 1}번 일`).join(", "), all, {});
+  const many = pipelineStepsFromText(Array.from({ length: 12 }, (_, i) => `${i % 2 ? "코덱스" : "클로드"}는 ${i + 1}번 일`).join(", "), all, {});
   assert.equal(many.steps.length, MEETING_LIMITS.maxSeats);
-  assert.equal(many.found, 8);
+  assert.equal(many.found, 12);
   assert.equal(many.steps[5].role, "6번 일");
 
   // 할 일이 없는 단계는 role 을 싣지 않는다(화면이 빈 칸으로 보이고 시작할 때 채우게 한다). 긴 할 일은 한도에서 자른다.

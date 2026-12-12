@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 import { APP_NAME } from "@/lib/chat/appInfo";
-import { MASCOT_STATE_LABEL, RUN_PHASE_LABEL, mascotState, type MascotState } from "@/lib/chat/appStatus";
+import { MASCOT_STATE_LABEL, RUN_PHASE_LABEL, conversationMascot, type MascotState } from "@/lib/chat/appStatus";
 import type { ChatAppStatusRun } from "@/lib/chat/types";
 import { TargetLogo } from "./agentVisual";
 import { t } from "@/lib/chat/i18n";
@@ -29,11 +29,11 @@ const POSE_OF: Record<MascotState, Pose> = {
 
 const MUTED = { color: "var(--chat-text-muted)" } as const;
 
-export function Mascot({ runs, justFinished, onOpenConversation }: { runs: ChatAppStatusRun[]; justFinished: boolean; onOpenConversation: (id: string) => void }) {
+export function Mascot({ runs, conversationId, justFinished, onOpenConversation }: { runs: ChatAppStatusRun[]; conversationId: string | null; justFinished: boolean; onOpenConversation: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const state = mascotState(runs.map((run) => run.phase));
+  const { state, otherCount } = conversationMascot(runs, conversationId);
   const pose: Pose = state === "rest" && justFinished ? "done" : POSE_OF[state];
   const label = `${APP_NAME} — ${MASCOT_STATE_LABEL[state]}`;
 
@@ -87,6 +87,7 @@ export function Mascot({ runs, justFinished, onOpenConversation }: { runs: ChatA
             </span>
           )}
         </span>
+        {otherCount > 0 && <span className="absolute right-0 top-0 rounded-full px-1 text-[10px] font-semibold leading-4 tabular-nums" style={{ background: "var(--chat-accent)", color: "var(--chat-surface)" }} aria-label={t("mascot.otherRuns", { n: otherCount })}>{otherCount}</span>}
       </button>
       {open && (
         <div

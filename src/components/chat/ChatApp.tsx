@@ -1031,6 +1031,10 @@ function ChatScreen({
   // 참석자를 더한다. 자리 이름·순서는 서버가 정하므로 미리 그리지 않고 응답을 기다린다.
   const addSeat = (choice: { target: ChatTargetId; model?: string; effort?: string }) =>
     editSeats((current) => current, { action: "addSeat", target: choice.target, ...(choice.model ? { model: choice.model } : {}), ...(choice.effort ? { effort: choice.effort } : {}) }, t("error.seatAddFailed"));
+  const removeSeat = (seatId: string) =>
+    editSeats((current) => current, { action: "removeSeat", seatId }, t("error.seatChangeUnknown"));
+  const addStep = (choice: { target: ChatTargetId; model?: string; effort?: string; role: string; index: number }) =>
+    editSeats((current) => current, { action: "addStep", ...choice }, t("error.seatAddFailed"));
   // 발언 방식(차례로 ↔ 동시에)을 바꾼다. 바꾼 값을 먼저 그리고 보낸다 — 다음에 시작하는 차례부터 적용된다.
   const setSpeak = (mode: MeetingSpeak) =>
     editSeats((current) => withMeetingSpeak(current, mode), { action: "speak", mode }, t("error.speakModeUnknown"));
@@ -1190,7 +1194,7 @@ function ChatScreen({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* relative: 회의 비용·자료 펼침이 이 줄 폭 안에 놓인다. group/head: 자료 단추가 있으면 좁은 화면에서 한도 표시가 자리를 내준다(MeetingView GAUGE_YIELDS). */}
         <header className="group/head relative flex min-h-12 min-w-0 items-center gap-2 border-b px-3 py-1 sm:min-h-14 sm:gap-3 sm:px-4" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
-          <Mascot runs={appStatus.runs} justFinished={appStatus.justFinished} onOpenConversation={(id) => goToConversation(id)} />
+          <Mascot runs={appStatus.runs} conversationId={cid} justFinished={!!cid && appStatus.finishedConversations.includes(cid)} onOpenConversation={(id) => goToConversation(id)} />
           {/* 회의실에서는 대상별 로고 줄을 쓰지 않는다 — 같은 대상이 여러 자리에 앉으므로 아래 자리 줄(MeetingSeatStrip)이 대신한다. */}
           {!setupOpen && !isMeeting && <AgentStrip ids={stripIds} latest={latest} now={now} />}
           {/* 미리보기를 열어 머리줄이 좁아져도 제목은 조금 남긴다(비용 칸이 먼저 줄어든다). */}
@@ -1281,7 +1285,7 @@ function ChatScreen({
               usageBySeat={usageBySeat}
               onToggleSeat={(seatId, active) => void toggleSeat(seatId, active)}
               pendingSeats={pendingSeats}
-              seatEdit={{ targets, prefs, onOpenModels, onReorder: reorderSeats, onSeatModel: changeSeatModel, onAddSeat: addSeat }}
+              seatEdit={{ targets, prefs, onOpenModels, onReorder: reorderSeats, onSeatModel: changeSeatModel, onAddSeat: addSeat, onRemoveSeat: removeSeat, onAddStep: addStep }}
               onSpeak={setSpeak}
             />
           )}

@@ -656,7 +656,7 @@ export interface ConversationFilesResponse {
 
 export const MEETING_LIMITS = {
   minSeats: 2,
-  maxSeats: 6,
+  maxSeats: 10,
   maxRounds: 10,
   maxNameChars: 20,
   maxRoleChars: 300,
@@ -743,6 +743,8 @@ export type MeetingActionRequest =
   | { action: "seat"; seatId: string; active: boolean }
   | { action: "reorder"; seatIds: string[] }
   | { action: "seatModel"; seatId: string; target?: ChatTargetId; model?: string; effort?: string }
+  | { action: "removeSeat"; seatId: string }
+  | { action: "addStep"; target: ChatTargetId; model?: string; effort?: string; role: string; index: number }
   | { action: "addSeat"; target: ChatTargetId; model?: string; effort?: string };
 
 export interface MeetingActionResponse {

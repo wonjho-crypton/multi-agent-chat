@@ -1,9 +1,9 @@
 import { messageMap } from "./i18n/index.ts";
-import type { ChatRunPhase } from "./types.ts";
+import type { ChatAppStatusRun, ChatRunPhase } from "./types.ts";
 
 /**
  * 왼쪽 위 마스코트가 보여 줄 상태를 정한다. 순수 함수만 둔다(화면·서버가 함께 쓴다).
- * 앱 전체에서 실행 중인 답을 본다 — 열어 둔 대화만 보지 않는다.
+ * 열린 대화의 실행 상태와 다른 대화의 실행 수를 구분한다.
  */
 
 export type MascotState = "rest" | "thinking" | "working" | "compacting" | "busy" | "tired";
@@ -47,6 +47,11 @@ export function mascotState(phases: readonly ChatRunPhase[], busyAt: number = BU
   if (phases.includes("compacting")) return "compacting";
   if (phases.includes("working")) return "working";
   return "thinking";
+}
+
+export function conversationMascot(runs: readonly ChatAppStatusRun[], conversationId: string | null): { state: MascotState; otherCount: number } {
+  const current = runs.filter((run) => run.conversationId === conversationId);
+  return { state: mascotState(current.map((run) => run.phase)), otherCount: runs.length - current.length };
 }
 
 /**

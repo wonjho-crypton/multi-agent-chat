@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { BUSY_RUN_COUNT, MASCOT_STATE_LABEL, TIRED_RUN_COUNT, STATUS_POLL_MS, mascotState, runPhase, statusPollMs } from "../src/lib/chat/appStatus.ts";
+import { BUSY_RUN_COUNT, MASCOT_STATE_LABEL, TIRED_RUN_COUNT, STATUS_POLL_MS, conversationMascot, mascotState, runPhase, statusPollMs } from "../src/lib/chat/appStatus.ts";
 import { parseCliLine, type StreamRecord } from "../src/lib/chat/cliStream.ts";
 import type { ChatRunPhase } from "../src/lib/chat/types.ts";
 
@@ -12,6 +12,15 @@ const phaseOf = (records: StreamRecord[]): ChatRunPhase | undefined => {
 };
 
 describe("앱 상태 — 마스코트", () => {
+  it("각 창은 열린 대화의 상태를 그리고 다른 대화는 개수만 표시한다", () => {
+    const runs = [
+      { runId: "1", conversationId: "a", phase: "working" as const, target: "codex" as const, title: "A", label: "A", startedAt: "" },
+      { runId: "2", conversationId: "b", phase: "thinking" as const, target: "codex" as const, title: "B", label: "B", startedAt: "" },
+    ];
+    assert.deepEqual(conversationMascot(runs, "a"), { state: "working", otherCount: 1 });
+    assert.deepEqual(conversationMascot(runs, "b"), { state: "thinking", otherCount: 1 });
+    assert.deepEqual(conversationMascot(runs, "c"), { state: "rest", otherCount: 2 });
+  });
   it("우선순위: 일이 너무 많음 > 일이 많음 > 대화 정리 중 > 작업 중 > 생각 중 > 쉼", () => {
     assert.equal(mascotState([]), "rest");
     assert.equal(mascotState(["thinking"]), "thinking");

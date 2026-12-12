@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { resolveAttachmentIds } from "./attachments.ts";
 import { appendEvent, getConversation, getMeetingPlan, getRun, getTurn, lastEventId, listRunningRuns, nowIso, readTx, rowToTurn, touchConversation, tx, type Row } from "./db.ts";
-import { FACILITATOR_SEAT_ID, WRITER_SEAT_ID, autoSeatName, isAutoSeatName, nameSeats, publicMeeting, reorderSeats, seatOf, seatTargetLabel, type StoredMeeting } from "./meetingPlan.ts";
+import { FACILITATOR_SEAT_ID, WRITER_SEAT_ID, autoSeatName, isAutoSeatName, nameSeats, passedSeatIds, publicMeeting, reorderSeats, seatOf, seatTargetLabel, type StoredMeeting } from "./meetingPlan.ts";
 import { ensureTicker, notifyConversation, stopRun } from "./runner.ts";
 import {
   ChatError,
@@ -409,14 +409,64 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     tx((db) => {
       const plan = getMeetingPlan(db, conversationId)!;
       if (plan.seats.length >= MEETING_LIMITS.maxSeats) throw new ChatError(400, t("error.seatCount", { min: MEETING_LIMITS.minSeats, max: MEETING_LIMITS.maxSeats }));
-      const ids = new Set(plan.seats.map((s) => s.id));
-      let n = plan.seats.length + 1;
-      while (ids.has(`s${n}`)) n += 1;
       const taken = [...plan.seats.map((s) => s.name), ...(plan.facilitator.type === "seat" ? [plan.facilitator.seat.name] : []), ...(plan.writer?.seat ? [plan.writer.seat.name] : [])];
       const { name: _name, ...rest } = resolved;
       void _name;
-      const seat: MeetingSeat = { ...rest, id: `s${n}`, name: autoSeatName(seatTargetLabel(rest), taken) };
+      const seat: MeetingSeat = { ...rest, id: `s-${randomUUID()}`, name: autoSeatName(seatTargetLabel(rest), taken) };
       writeMeeting(db, conversationId, { ...plan, seats: [...plan.seats, seat] });
+    });
+    notifyConversation(conversationId);
+    advanceMeeting(conversationId);
+    return respond();
+  }
+
+  if (action === "removeSeat") {
+    if (typeof raw.seatId !== "string") throw new ChatError(400, t("error.seatAgain"));
+    const seatId = raw.seatId;
+    tx((db) => {
+      const plan = getMeetingPlan(db, conversationId)!;
+      if (plan.mode === "pipeline") throw new ChatError(400, t("error.pipelineNoReorder"));
+      if (!plan.seats.some((s) => s.id === seatId)) throw new ChatError(400, t("error.seatAgain"));
+      if (plan.seats.length <= MEETING_LIMITS.minSeats) throw new ChatError(400, t("error.removeMinimum", { min: MEETING_LIMITS.minSeats }));
+      if (plan.writer?.seatId === seatId || plan.conclude === seatId) throw new ChatError(409, t("error.removeWriter"));
+      if (plan.pending?.step.seatId === seatId || plan.pendings?.some((p) => p.step.seatId === seatId)) throw new ChatError(409, t("error.removeSpeaking"));
+      const seats = plan.seats.filter((s) => s.id !== seatId);
+      if (seats.every((s) => s.off)) throw new ChatError(400, t("error.oneSeatOn"));
+      const passed = passedSeatIds(plan).filter((id) => id !== seatId);
+      const next: StoredMeeting = { ...plan, seats, cursor: { ...plan.cursor, index: passed.length }, passed };
+      if (next.roundPlan) next.roundPlan = { ...next.roundPlan, order: next.roundPlan.order.filter((id) => id !== seatId) };
+      if (next.failed) next.failed = next.failed.filter((failure) => failure.seatId !== seatId);
+      if (next.auto?.next?.speakers) {
+        const speakers = next.auto.next.speakers.filter((id) => id !== seatId);
+        next.auto = { ...next.auto, next: { ...next.auto.next, speakers } };
+      }
+      writeMeeting(db, conversationId, next);
+    });
+    notifyConversation(conversationId);
+    advanceMeeting(conversationId);
+    return respond();
+  }
+
+  if (action === "addStep") {
+    const resolved = await resolveSeat({ target: raw.target, model: raw.model, effort: raw.effort, role: raw.role }, new Map());
+    if (!resolved.role) throw new ChatError(400, t("setup.workMissing"));
+    if (typeof raw.index !== "number" || !Number.isInteger(raw.index)) throw new ChatError(400, t("error.stepPosition"));
+    const index = raw.index;
+    tx((db) => {
+      const plan = getMeetingPlan(db, conversationId)!;
+      if (plan.mode !== "pipeline") throw new ChatError(400, t("error.stepPosition"));
+      if (plan.seats.length >= MEETING_LIMITS.maxSeats) throw new ChatError(400, t("error.seatCount", { min: MEETING_LIMITS.minSeats, max: MEETING_LIMITS.maxSeats }));
+      const passed = passedSeatIds(plan);
+      const flying = [plan.pending, ...(plan.pendings ?? [])].filter((p) => p != null);
+      const minimum = Math.max(passed.length, ...flying.map((p) => plan.seats.findIndex((s) => s.id === p.step.seatId) + 1));
+      if (plan.state === "done" || index < minimum || index > plan.seats.length) throw new ChatError(409, t("error.stepPosition"));
+      const taken = plan.seats.map((s) => s.name);
+      const { name: _name, ...rest } = resolved;
+      void _name;
+      const seat: MeetingSeat = { ...rest, id: `s-${randomUUID()}`, name: autoSeatName(seatTargetLabel(rest), taken) };
+      const seats = [...plan.seats];
+      seats.splice(index, 0, seat);
+      writeMeeting(db, conversationId, { ...plan, seats, passed, cursor: { ...plan.cursor, index: passed.length } });
     });
     notifyConversation(conversationId);
     advanceMeeting(conversationId);
