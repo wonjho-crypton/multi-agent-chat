@@ -9,7 +9,9 @@
     "start": "next start -H 127.0.0.1 -p 3210",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node --import ./test/setup.ts --test \"test/*.test.ts\""
+    "test": "node --import ./test/setup.ts --test \"test/*.test.ts\"",
+    "app": "node scripts/app.mjs",
+    "shortcut": "node scripts/shortcut.mjs"
   },
   "engines": {
     "node": ">=22.6"

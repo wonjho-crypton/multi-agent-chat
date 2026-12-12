@@ -38,6 +38,14 @@ npm start
 
 Open http://127.0.0.1:3210. On the first run the settings screen opens, where you turn tools on or off, log in, and add model services.
 
+### Use it as an app window
+
+Run `npm run app` instead of `npm start` to open the app in its own window (Edge or Chrome, no address bar). Closing the window stops the server; if a tool is still answering, the server stops after that answer finishes. If a server is already running from `npm start`, the window opens on it and closing the window leaves that server running.
+
+On Windows, run `npm run shortcut` once to add an icon to the desktop and the Start menu. After that, click the icon. The icon is created on that PC, so Windows does not show an "unknown publisher" warning. If you move the repository folder, run `npm run shortcut` again.
+
+On macOS, closing the window does not quit Chrome right away; press Cmd+Q in the app window to quit it and stop the server.
+
 ## Operating systems
 
 - macOS: tested.
