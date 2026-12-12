@@ -1,11 +1,10 @@
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { CarrySummarizer } from "./carryOver.ts";
-import { buildCliCommand, parseCliLine, parseOpenclawOutput, type CliRunOptions, type CliTarget, type StreamRecord } from "./cliStream.ts";
+import { buildCliCommand, stdinPromptArgs, parseCliLine, parseOpenclawOutput, type CliRunOptions, type CliTarget, type StreamRecord } from "./cliStream.ts";
 import {
   appendEvent,
   closeChatDb,
@@ -35,6 +34,22 @@ import { LocalRequestError, scrub, streamChatCompletion, type LocalConfig, type 
 import { findService } from "./settings.ts";
 import { MESSAGES, t } from "./i18n/index.ts";
 import { filesOfRun, listWorkFiles } from "./workFiles.ts";
+import {
+  WINDOWS_COMMAND_LINE_LIMIT,
+  WINDOWS_RUN_WRAPPER,
+  UnsupportedLauncherError,
+  commandLineLength,
+  extraBinDirs,
+  findBin,
+  isRunnableFile,
+  isWindows,
+  killTree,
+  launchSpec,
+  readPath,
+  systemBinDirs,
+  writePath,
+  type Platform,
+} from "./platform.ts";
 
 /**
  * 실행기. 서버가 끊겨도 기록이 빠지거나 겹치지 않게 한다.
@@ -162,6 +177,9 @@ export function runFiles(runId: string) {
     err: path.join(dir, `${runId}.err`),
     exit: path.join(dir, `${runId}.exit`),
     last: path.join(dir, `${runId}.last.txt`),
+    // Windows 전용: 실행 명세(띄우는 프로그램이 읽고 지운다)와 표준 입력으로 넘기는 질문.
+    spec: path.join(dir, `${runId}.spec.json`),
+    stdin: path.join(dir, `${runId}.stdin.txt`),
   };
 }
 
@@ -175,13 +193,9 @@ const BIN_ENV: Record<CliTarget, string> = {
   openclaw: "MMC_OPENCLAW_BIN",
 };
 
-/** PATH 에 없을 때 더 찾아보는 곳(서버를 띄운 셸의 PATH 가 짧을 수 있다). */
-function extraBinDirs(): string[] {
-  return [path.join(os.homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"];
-}
-
+/** PATH 와, PATH 에 없을 때 더 찾아보는 흔한 설치 폴더(서버를 띄운 셸의 PATH 가 짧을 수 있다). */
 function searchDirs(): string[] {
-  const fromPath = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const fromPath = readPath(process.env).split(path.delimiter).filter(Boolean);
   return [...new Set([...fromPath, ...extraBinDirs()])];
 }
 
@@ -191,12 +205,8 @@ function searchDirs(): string[] {
  */
 export function cliBinPath(target: CliTarget): string | null {
   const fixed = process.env[BIN_ENV[target]];
-  if (fixed) return cliExecutableAt(fixed) ? fixed : null;
-  for (const dir of searchDirs()) {
-    const candidate = path.join(dir, target);
-    if (cliExecutableAt(candidate)) return candidate;
-  }
-  return null;
+  if (fixed) return isRunnableFile(fixed) ? fixed : null;
+  return findBin(target, searchDirs());
 }
 
 export function cliExecutable(target: CliTarget): boolean {
@@ -234,8 +244,7 @@ export function cliEnv(): NodeJS.ProcessEnv {
   for (const key of Object.keys(env)) {
     if (/^(CLAUDECODE|CLAUDE_CODE_|CLAUDE_AGENT_SDK|ANTHROPIC_|CODEX_|ORCA_|__NEXT|NEXT_|MMC_|NODE_OPTIONS$|PORT$)/.test(key)) delete env[key];
   }
-  env.PATH = [...new Set([...searchDirs(), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])].join(path.delimiter);
-  return env;
+  return writePath(env, [...new Set([...searchDirs(), ...systemBinDirs()])].join(path.delimiter));
 }
 
 /**
@@ -246,21 +255,27 @@ export function toolEnv(target: CliTarget, account = ""): NodeJS.ProcessEnv {
   return withAccountEnv(cliEnv(), target, account);
 }
 
-/** CLI 를 분리 실행하고 pid 를 돌려준다. stdin 은 반드시 닫는다(codex 가 입력을 기다리며 멈춘다 — 실측). account: 추가한 계정의 id. */
-export function spawnCli(input: { runId: string; target: CliTarget; prompt: string; cwd: string; resumeSessionId: string | null; options?: CliRunOptions; account?: string }): number {
+/**
+ * CLI 를 분리 실행하고 pid 를 돌려준다. stdin 은 반드시 닫는다(codex 가 입력을 기다리며 멈춘다 — 실측). account: 추가한 계정의 id.
+ * platform 은 시험에서만 바꾼다(macOS 에서 Windows 경로의 실행 프로그램을 돌려 보려고).
+ */
+export function spawnCli(input: { runId: string; target: CliTarget; prompt: string; cwd: string; resumeSessionId: string | null; options?: CliRunOptions; account?: string; platform?: Platform }): number {
   const bin = cliBinPath(input.target);
   if (!bin) throw new Error(t("run.error.noBinary", { target: input.target }));
   const f = runFiles(input.runId);
   fs.mkdirSync(chatLogDir(), { recursive: true, mode: 0o700 });
   const { cmd, args } = buildCliCommand(input.target, bin, input.prompt, input.cwd, input.resumeSessionId, f.last, input.options);
+  const launcher = isWindows(input.platform) ? windowsLauncher(input.target, cmd, args, input.prompt, f) : null;
   const out = fs.openSync(f.out, "w", 0o600);
   const err = fs.openSync(f.err, "w", 0o600);
   let pid: number | undefined;
   try {
-    const child = spawn("/bin/sh", ["-c", 'exit_file="$1"; shift; "$@"; echo $? > "$exit_file"', "mmc-run", f.exit, cmd, ...args], {
+    const [program, programArgs] = launcher ?? ["/bin/sh", ["-c", 'exit_file="$1"; shift; "$@"; echo $? > "$exit_file"', "mmc-run", f.exit, cmd, ...args]];
+    const child = spawn(program, programArgs, {
       cwd: spawnCwdFor(input.target, input.cwd),
       env: toolEnv(input.target, input.account ?? ""),
       detached: true,
+      windowsHide: true,
       stdio: ["ignore", out, err],
     });
     pid = child.pid;
@@ -284,13 +299,29 @@ export function spawnCli(input: { runId: string; target: CliTarget; prompt: stri
   return pid;
 }
 
-function cliExecutableAt(bin: string) {
+/**
+ * Windows 에서 띄울 프로그램과 인자. 셸(/bin/sh·cmd.exe)을 거치지 않고, 이 서버의 node 로 작은 실행 프로그램을 돌린다.
+ * 명령이 명령줄 한도를 넘으면 질문을 표준 입력으로 넘기고(Claude Code·Codex — 실측 확인), 그럴 수 없는 도구는 멈춘다.
+ */
+function windowsLauncher(target: CliTarget, cmd: string, args: string[], prompt: string, f: ReturnType<typeof runFiles>): [string, string[]] {
+  let launch: { command: string; args: string[] };
   try {
-    fs.accessSync(bin, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
+    launch = launchSpec(cmd, args, "win32");
+  } catch (error) {
+    if (error instanceof UnsupportedLauncherError) throw new Error(t("run.error.windowsLauncher", { target, bin: cmd }));
+    throw error;
   }
+  let stdinFile: string | undefined;
+  if (commandLineLength(launch.command, launch.args) > WINDOWS_COMMAND_LINE_LIMIT) {
+    const piped = stdinPromptArgs(target, args, prompt);
+    if (!piped) throw new Error(t("run.error.windowsTooLong", { target, chars: prompt.length }));
+    launch = launchSpec(cmd, piped, "win32");
+    if (commandLineLength(launch.command, launch.args) > WINDOWS_COMMAND_LINE_LIMIT) throw new Error(t("run.error.windowsTooLong", { target, chars: prompt.length }));
+    fs.writeFileSync(f.stdin, prompt, { mode: 0o600 });
+    stdinFile = f.stdin;
+  }
+  fs.writeFileSync(f.spec, JSON.stringify({ command: launch.command, args: launch.args, exitFile: f.exit, stdinFile }), { mode: 0o600 });
+  return [process.execPath, ["-e", WINDOWS_RUN_WRAPPER, f.spec]];
 }
 
 export function pidAlive(pid: number): boolean {
@@ -861,11 +892,7 @@ async function waitGroupGone(pid: number, ms: number): Promise<void> {
     if (!pidAlive(pid)) return;
     await new Promise((r) => setTimeout(r, 50));
   }
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    /* 이미 끝났다 */
-  }
+  killTree(pid, "SIGKILL");
   const after = Date.now();
   while (Date.now() - after < 1000 && pidAlive(pid)) await new Promise((r) => setTimeout(r, 50));
 }
@@ -886,11 +913,7 @@ export async function stopRun(runId: string, options: { waitExit?: boolean } = {
   const local = isServiceId(run.target) ? rt().local.get(runId) : undefined;
   local?.abort.abort();
   if (run.pid) {
-    try {
-      process.kill(-run.pid, "SIGTERM");
-    } catch {
-      /* 이미 끝났을 수 있다 */
-    }
+    killTree(run.pid, "SIGTERM");
     if (options.waitExit) await waitGroupGone(run.pid, 5000);
   }
   const done = tx((db) => {

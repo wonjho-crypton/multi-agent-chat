@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ChatTargetModel } from "./types.ts";
 import { t } from "./i18n/index.ts";
+import { toolLaunch } from "./platform.ts";
 
 /**
  * CLI 대상(Claude Code·Codex·Agy)의 모델·추론 강도 목록 (2차, 2026-12-09 실측).
@@ -184,7 +185,9 @@ let agyRunnerOverride: AgyModelsRunner | undefined;
 
 export function runAgyModelsCommand(bin: string, cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile(bin, ["models"], { cwd, env, timeout: 20_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    let launch: [string, string[]];
+    try { launch = toolLaunch(bin, ["models"]); } catch { reject(new Error(t("run.error.windowsLauncher", { target: "agy", bin }))); return; }
+    const child = execFile(...launch, { cwd, env, timeout: 20_000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
       if (error) {
         const tail = String(stderr || "").trim().split(/\r?\n/).slice(-1)[0] ?? "";
         reject(new Error(`${error.message.split("\n")[0]}${tail ? ` (${tail.slice(0, 200)})` : ""}`));
@@ -293,7 +296,9 @@ export function hermesModels(bin: string, cwd: string, env: NodeJS.ProcessEnv): 
   if (cached?.inflight) return cached.inflight;
   if (cached && now - cached.at < (cached.ok ? AGY_CACHE_MS : AGY_FAIL_CACHE_MS)) return Promise.resolve(cached.list);
   const inflight = new Promise<string>((resolve) => {
-    const child = execFile(bin, ["status"], { cwd, env, timeout: 20_000, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve(error ? "" : String(stdout)));
+    let launch: [string, string[]];
+    try { launch = toolLaunch(bin, ["status"]); } catch { resolve(""); return; }
+    const child = execFile(...launch, { cwd, env, timeout: 20_000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout) => resolve(error ? "" : String(stdout)));
     child.stdin?.end();
   }).then((text) => {
     const list = parseHermesStatus(text);
@@ -337,7 +342,9 @@ export function openclawModels(bin: string, cwd: string, env: NodeJS.ProcessEnv)
   if (cached?.inflight) return cached.inflight;
   if (cached && now - cached.at < (cached.ok ? AGY_CACHE_MS : AGY_FAIL_CACHE_MS)) return Promise.resolve(cached.list);
   const inflight = new Promise<string>((resolve) => {
-    const child = execFile(bin, ["models", "list", "--json"], { cwd, env, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => resolve(error ? "" : String(stdout)));
+    let launch: [string, string[]];
+    try { launch = toolLaunch(bin, ["models", "list", "--json"]); } catch { resolve(""); return; }
+    const child = execFile(...launch, { cwd, env, timeout: 30_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout) => resolve(error ? "" : String(stdout)));
     child.stdin?.end();
   }).then((text) => {
     const list = parseOpenclawModels(text);
@@ -380,7 +387,7 @@ export function runCopilotAcp(bin: string, cwd: string, env: NodeJS.ProcessEnv, 
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(bin, ["--acp", "--no-auto-update"], { cwd, env, stdio: ["pipe", "pipe", "ignore"] });
+      child = spawn(...toolLaunch(bin, ["--acp", "--no-auto-update"]), { cwd, env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     } catch {
       resolve(null);
       return;

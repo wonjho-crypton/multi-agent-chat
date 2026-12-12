@@ -584,6 +584,8 @@ export const ko = {
   "run.error.noAnswer": "{label} 가 답변을 내지 않았습니다.",
   "run.error.noAnswerOf": "{label}: 답변을 내지 않았습니다.",
   "run.error.noBinary": "{target} 실행 파일을 찾지 못했습니다(설치 안 됨).",
+  "run.error.windowsLauncher": "{target} 을 Windows 에서 띄울 수 없습니다: {bin} 은 npm 이 만든 실행 파일 형식이 아닙니다. MMC_<도구>_BIN 환경변수에 .exe 나 .js 경로를 적으세요.",
+  "run.error.windowsTooLong": "질문이 길어({chars}자) Windows 명령줄 한도를 넘습니다. {target} 은 표준 입력으로 받는 방법을 확인하지 않아 보내지 않았습니다. 대화를 새로 시작하거나 Claude Code·Codex 를 쓰세요.",
   "run.error.noExitRecord": "프로세스가 종료 기록 없이 끝났습니다.",
   "run.error.requestFailed": "{label}: 요청에 실패했습니다: {reason}",
   "run.error.restartBeforeRun": "준비 중에 서버가 다시 시작되어 실행하지 못했습니다.",

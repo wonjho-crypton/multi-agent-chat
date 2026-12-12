@@ -7,6 +7,7 @@ import { deleteAccountData, deleteToolQuota, listRunningRuns, readTx, tx } from 
 import { cliBinPath, cliEnv, toolEnv } from "./runner.ts";
 import { SettingsError } from "./settings.ts";
 import { copilotProbe } from "./models.ts";
+import { killTree, toolLaunch } from "./platform.ts";
 import { quotaOf, readAgyQuota, readLiveQuota, resetQuotaCache, runAgyUsageCommand } from "./toolQuota.ts";
 import { CHAT_TOOL_IDS, CHAT_TOOL_LABEL, isToolId, type ChatAccountLoginView, type ChatLoginState, type ChatLoginView, type ChatToolLoginView } from "./types.ts";
 
@@ -187,11 +188,7 @@ function store(): Store {
 /** 프로세스 묶음에 신호를 보낸다(로그인 명령이 띄운 것까지). 이미 끝났으면 아무 일도 없다. */
 function signal(child: ChildProcess, name: NodeJS.Signals): void {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-  try {
-    process.kill(-child.pid, name);
-  } catch {
-    try { child.kill(name); } catch { /* 이미 끝났다 */ }
-  }
+  killTree(child.pid, name);
 }
 
 function stop(child: ChildProcess, graceMs: number): void {
@@ -209,7 +206,7 @@ function runCommand(bin: string, args: string[], env: NodeJS.ProcessEnv, timeout
     let child: ChildProcess;
     try {
       // stdin 은 닫는다 — 입력을 기다리며 멈추는 도구가 있다.
-      child = spawn(bin, args, { cwd: os.homedir(), env, detached: true, stdio: ["ignore", "pipe", withStderr ? "pipe" : "ignore"] });
+      child = spawn(...toolLaunch(bin, args), { cwd: os.homedir(), env, detached: true, windowsHide: true, stdio: ["ignore", "pipe", withStderr ? "pipe" : "ignore"] });
     } catch {
       resolve({ code: null, stdout: "" });
       return;
@@ -356,7 +353,7 @@ export async function startLogin(tool: CliTarget, options: { timeoutMs?: number;
   let child: ChildProcess;
   try {
     // 추가한 계정이면 그 계정의 설정 폴더로 도구의 로그인 명령을 그대로 실행한다.
-    child = spawn(bin, loginArgs, { cwd: os.homedir(), env: toolEnv(tool, account), detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    child = spawn(...toolLaunch(bin, loginArgs), { cwd: os.homedir(), env: toolEnv(tool, account), detached: true, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     s.failures.set(key, { kind: "start", detail: scrubOutput(error instanceof Error ? error.message : String(error)).slice(0, 300) });
     return false;

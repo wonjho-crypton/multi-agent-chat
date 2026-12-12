@@ -2,13 +2,14 @@
   "name": "multi-model-chat",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "dev": "next dev -H 127.0.0.1 -p 3210",
     "build": "next build",
     "start": "next start -H 127.0.0.1 -p 3210",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node --import ./test/setup.ts --test 'test/*.test.ts'"
+    "test": "node --import ./test/setup.ts --test \"test/*.test.ts\""
   },
   "engines": {
     "node": ">=22.6"

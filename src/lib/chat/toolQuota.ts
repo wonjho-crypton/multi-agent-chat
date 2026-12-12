@@ -3,6 +3,7 @@ import os from "node:os";
 import { listToolQuota, readTx, saveToolQuota, tx } from "./db.ts";
 import type { ChatQuota, ChatQuotaWindow, ChatUsageLimit } from "./types.ts";
 import { parseAgyUsage, quotaStillValid, type AgyQuotaGroup } from "./usageLimits.ts";
+import { toolLaunch } from "./platform.ts";
 
 /**
  * 도구(계정)마다 마지막으로 알게 된 남은 구독 한도.
@@ -27,7 +28,9 @@ export type AgyUsageRunner = () => Promise<string>;
 /** `agy usage --json` 을 실행해 출력을 돌려준다. stdin 은 닫고 stderr 는 읽지 않는다. */
 export function runAgyUsageCommand(bin: string, env: NodeJS.ProcessEnv, timeoutMs: number = QUOTA_LIMITS.agyMs): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile(bin, ["usage", "--json"], { cwd: os.homedir(), env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 256 * 1024 }, (error, stdout) => {
+    let launch: [string, string[]];
+    try { launch = toolLaunch(bin, ["usage", "--json"]); } catch { reject(new Error("agy usage")); return; }
+    const child = execFile(...launch, { cwd: os.homedir(), env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 256 * 1024, windowsHide: true }, (error, stdout) => {
       if (error) reject(new Error("agy usage"));
       else resolve(String(stdout));
     });
@@ -181,7 +184,9 @@ export function parseClaudeUsage(text: string, now = Date.now()): ChatUsageLimit
 
 export function runClaudeUsageCommand(bin: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile(bin, ["-p", "/usage", "--output-format", "json", "--no-session-persistence"], { cwd: os.homedir(), env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 512 * 1024 }, (error, stdout) => {
+    let launch: [string, string[]];
+    try { launch = toolLaunch(bin, ["-p", "/usage", "--output-format", "json", "--no-session-persistence"]); } catch { reject(new Error("claude usage")); return; }
+    const child = execFile(...launch, { cwd: os.homedir(), env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 512 * 1024, windowsHide: true }, (error, stdout) => {
       if (error) { reject(new Error("claude usage")); return; }
       try {
         const data = JSON.parse(String(stdout)) as { result?: unknown; is_error?: unknown };
@@ -226,7 +231,9 @@ export function parseCodexRateLimits(raw: string): ChatUsageLimit[] {
 /** `codex app-server` 를 띄워 초기화 → 한도 읽기 한 번만 하고 닫는다. 답(result)의 JSON 글을 돌려준다. */
 export function runCodexRateLimitsCommand(bin: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, ["app-server"], { cwd: os.homedir(), env, stdio: ["pipe", "pipe", "ignore"] });
+    let launch: [string, string[]];
+    try { launch = toolLaunch(bin, ["app-server"]); } catch { reject(new Error("codex rate limits")); return; }
+    const child = spawn(...launch, { cwd: os.homedir(), env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     let buffer = "";
     let done = false;
     const finish = (error: Error | null, value?: string) => {

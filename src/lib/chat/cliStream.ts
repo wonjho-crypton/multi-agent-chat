@@ -524,6 +524,24 @@ export interface CliRunOptions {
  * 실측으로 확인한 실행 인자(2026-12-09). 프롬프트는 인자 하나로 그대로 넘긴다(셸 해석 없음).
  * codex 는 --image 가 여러 값을 받으므로(`-i <FILE>...`) `--image=<path>` 로 주고, 위치 인자 앞에 `--` 를 둔다.
  */
+/**
+ * 질문을 명령줄 대신 표준 입력으로 넘기는 인자(Windows 명령줄 한도를 넘을 때). 2026-12-12 실측으로 확인한 도구만:
+ * Claude Code 는 -p 뒤 글을 빼면 표준 입력을 읽고, Codex 는 글 자리에 "-" 를 두면 읽는다(이어가기도 같다).
+ * 다른 도구는 확인하지 않아 null.
+ */
+export function stdinPromptArgs(target: CliTarget, args: readonly string[], prompt: string): string[] | null {
+  if (target === "claude") {
+    const at = args.indexOf("-p");
+    if (at < 0 || args[at + 1] !== prompt) return null;
+    return [...args.slice(0, at + 1), ...args.slice(at + 2)];
+  }
+  if (target === "codex") {
+    if (args[args.length - 1] !== prompt) return null;
+    return [...args.slice(0, -1), "-"];
+  }
+  return null;
+}
+
 export function buildCliCommand(
   target: CliTarget,
   bin: string,

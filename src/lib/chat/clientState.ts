@@ -892,7 +892,7 @@ export function pipelineStatusText(meeting: ChatMeeting): string {
 
 /** 작업 폴더의 짧은 표시: 마지막 두 토막만("…/work/1a2b3c4d"). 토막이 둘 이하면 그대로. */
 export function shortWorkDir(dir: string): string {
-  const parts = dir.split("/").filter(Boolean);
+  const parts = dir.split(/[\\/]/).filter(Boolean);
   if (parts.length <= 2) return dir;
   return `…/${parts.slice(-2).join("/")}`;
 }

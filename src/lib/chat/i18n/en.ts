@@ -586,6 +586,8 @@ export const en: Record<MessageKey, string> = {
   "run.error.noAnswer": "{label} gave no answer.",
   "run.error.noAnswerOf": "{label}: gave no answer.",
   "run.error.noBinary": "{target}: executable not found (not installed).",
+  "run.error.windowsLauncher": "Can't start {target} on Windows: {bin} is not an npm-generated launcher. Set its MMC_<TOOL>_BIN environment variable to an .exe or .js file.",
+  "run.error.windowsTooLong": "The question is too long ({chars} characters) for the Windows command-line limit. Sending it to {target} over standard input has not been verified, so it was not sent. Start a new conversation, or use Claude Code or Codex.",
   "run.error.noExitRecord": "The process ended without an exit record.",
   "run.error.requestFailed": "{label}: the request failed: {reason}",
   "run.error.restartBeforeRun": "The server restarted during preparation, so the run did not start.",

@@ -162,6 +162,24 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it("Windows 실행 경로(이 맥에서 node 실행 프로그램으로 돌림): 긴 질문은 Claude Code 에 표준 입력으로, 종료 코드를 남긴다", async () => {
+    setMode("normal", "0");
+    const prompt = "가".repeat(31_000);
+    const runId = `winpath-${caseNo}`;
+    runner.spawnCli({ runId, target: "claude", prompt, cwd: root, resumeSessionId: null, platform: "win32" });
+    const f = runner.runFiles(runId);
+    const start = Date.now();
+    while (!fs.existsSync(f.exit) && Date.now() - start < 10_000) await sleep(20);
+    assert.equal(fs.readFileSync(f.exit, "utf8"), "0");
+    const [rec] = argsLog();
+    assert.equal(rec[0], "claude");
+    assert.ok(!rec.includes(prompt), "질문은 명령줄에 없다");
+    assert.deepEqual(rec.slice(1, 3), ["-p", "--output-format"]);
+    assert.ok(fs.readFileSync(f.out, "utf8").length > 0, "출력은 그대로 파일로");
+    assert.equal(fs.existsSync(f.spec), false);
+    assert.equal(fs.existsSync(f.stdin), false);
+  });
+
   it("OpenClaw: 여러 줄로 찍힌 봉투에서도 답·답한 모델·사용량을 남긴다(2026-12-12 실측 모양)", async () => {
     const savedBin = process.env.MMC_OPENCLAW_BIN;
     fs.writeFileSync(path.join(binDir, "openclaw"), FAKE_CLI, { mode: 0o755 });

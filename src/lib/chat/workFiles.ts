@@ -141,6 +141,8 @@ export function openWorkFile(dir: string, relative: string): { fd: number; size:
   if (!relative || relative.includes("\0") || path.isAbsolute(relative)) return null;
   const parts = relative.split("/");
   if (parts.some((part) => !part || part === "." || part === ".." || isHiddenName(part))) return null;
+  // Windows 는 \ 와 : 도 경로를 나눈다(목록의 경로는 늘 / 로 잇는다).
+  if (process.platform === "win32" && parts.some((part) => /[\\:]/.test(part))) return null;
   let fd: number | null = null;
   try {
     const root = fs.realpathSync(dir);
