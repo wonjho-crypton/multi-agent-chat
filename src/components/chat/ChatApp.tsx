@@ -1191,7 +1191,8 @@ function ChatScreen({
           <Mascot runs={appStatus.runs} justFinished={appStatus.justFinished} onOpenConversation={(id) => goToConversation(id)} />
           {/* 회의실에서는 대상별 로고 줄을 쓰지 않는다 — 같은 대상이 여러 자리에 앉으므로 아래 자리 줄(MeetingSeatStrip)이 대신한다. */}
           {!setupOpen && !isMeeting && <AgentStrip ids={stripIds} latest={latest} now={now} />}
-          <div className="flex min-w-0 flex-1 flex-col">
+          {/* 미리보기를 열어 머리줄이 좁아져도 제목은 조금 남긴다(비용 칸이 먼저 줄어든다). */}
+          <div className="flex min-w-0 flex-1 flex-col sm:min-w-24">
             {titleDraft === null ? (
               <div className="group/title flex min-w-0 items-center gap-0.5">
                 <h1 className="min-w-0 truncate text-xs font-semibold tracking-[-0.01em] sm:text-sm" title={activeTitle}>{activeTitle}</h1>

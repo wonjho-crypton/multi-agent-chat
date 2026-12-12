@@ -315,7 +315,7 @@ export function MeetingCostButton({ cost, pipeline = false, now }: { cost: Meeti
         aria-haspopup="dialog"
         aria-label={t("cost.titleWith", { summary })}
         title={t("cost.title")}
-        className="inline-flex min-h-11 min-w-11 max-w-[70%] shrink-0 items-center justify-center rounded-md border px-2 text-[10px] font-medium tabular-nums transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:text-[11px]"
+        className="inline-flex min-h-11 min-w-11 max-w-[70%] shrink items-center justify-start overflow-hidden rounded-md border px-2 text-[10px] font-medium tabular-nums transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:text-[11px]"
         style={{ borderColor: open ? SOFT_ACCENT_BORDER : "var(--chat-border)", color: "var(--chat-text-secondary)" }}
       >
         {/* 접근성 이름은 aria-label 이 맡는다(화면 폭과 무관한 전체 글). 안의 글은 눈으로 보는 요약이다. */}
