@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { removeTemp } from "./fakeCli.ts";
-import { binNames, commandLineLength, launchSpec, parseCmdShim, readPath, UnsupportedLauncherError, WINDOWS_RUN_WRAPPER, writePath } from "../src/lib/chat/platform.ts";
+import { binNames, commandLineLength, launchSpec, parseCmdShim, readPath, resetStoreBinCache, storeAppBin, UnsupportedLauncherError, WINDOWS_RUN_WRAPPER, writePath } from "../src/lib/chat/platform.ts";
 import { stdinPromptArgs } from "../src/lib/chat/cliStream.ts";
 
 /**
@@ -134,6 +134,48 @@ describe("Windows 실행 프로그램(이 맥의 node 로 돌려 봄)", () => {
       assert.equal(fs.readFileSync(exitFile, "utf8"), "127");
     } finally {
       removeTemp(tmp);
+    }
+  });
+});
+
+describe("Windows: 스토어 앱 안의 도구(Codex 데스크톱 앱)", () => {
+  it("앱 설치 폴더의 app\\resources\\codex.exe 를 찾고, 기억했다가 앱이 업데이트돼 파일이 사라지면 다시 묻는다", () => {
+    resetStoreBinCache();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "mmc-store-"));
+    try {
+      const v1 = path.join(root, "OpenAI.Codex_1");
+      const v2 = path.join(root, "OpenAI.Codex_2");
+      for (const dir of [v1, v2]) {
+        fs.mkdirSync(path.join(dir, "app", "resources"), { recursive: true });
+        fs.writeFileSync(path.join(dir, "app", "resources", "codex.exe"), "");
+      }
+      // 시험은 macOS 에서도 돌므로 win32 경로 이음(\\)으로 만든 이름을 이 컴퓨터의 경로로 바꿔 읽게 한다.
+      const local = (dir: string) => dir.split(path.sep).join(path.win32.sep);
+      let installed = v1;
+      let asked = 0;
+      const query = (pkg: string) => { asked += 1; assert.equal(pkg, "OpenAI.Codex"); return installed ? local(installed) : null; };
+      const found = (now = 0) => storeAppBin("codex", "win32", query, now);
+      if (process.platform === "win32") {
+        assert.equal(found(), path.join(v1, "app", "resources", "codex.exe"));
+        assert.equal(found(), path.join(v1, "app", "resources", "codex.exe"));
+        assert.equal(asked, 1, "찾은 경로는 기억한다");
+        fs.rmSync(v1, { recursive: true });
+        installed = v2;
+        assert.equal(found(), path.join(v2, "app", "resources", "codex.exe"), "업데이트로 폴더가 바뀌면 다시 묻는다");
+        assert.equal(asked, 2);
+      }
+      resetStoreBinCache();
+      installed = "";
+      asked = 0;
+      assert.equal(found(0), null);
+      assert.equal(found(60_000), null);
+      assert.equal(asked, 1, "없으면 한동안 다시 묻지 않는다");
+      assert.equal(storeAppBin("claude", "win32", query), null, "목록에 없는 도구는 묻지 않는다");
+      assert.equal(storeAppBin("codex", "darwin", query), null, "Windows 가 아니면 묻지 않는다");
+      assert.equal(asked, 1);
+    } finally {
+      resetStoreBinCache();
+      removeTemp(root);
     }
   });
 });

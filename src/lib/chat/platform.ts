@@ -91,6 +91,48 @@ export function findBin(name: string, dirs: readonly string[], platform: Platfor
   return null;
 }
 
+/**
+ * Windows 스토어(Microsoft Store)로 설치한 앱 안에 들어 있는 명령줄 도구. 이 경로는 PATH 에 없다.
+ * Codex 데스크톱 앱은 app\resources\codex.exe 에 명령줄 도구를 함께 넣는다(Windows 실기기에서 확인: codex-cli 0.171).
+ * 앱이 업데이트되면 폴더 이름(버전)이 바뀌므로 경로를 저장하지 않고 그때그때 묻는다.
+ */
+const STORE_BINS: Record<string, { pkg: string; rel: string }> = {
+  codex: { pkg: "OpenAI.Codex", rel: "app\\resources\\codex.exe" },
+};
+const STORE_MISS_MS = 10 * 60_000;
+const storeCache = new Map<string, { at: number; file: string | null }>();
+
+/** 스토어 패키지의 설치 폴더. 없거나 못 읽으면 null. */
+function storePackageDir(pkg: string): string | null {
+  try {
+    const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `(Get-AppxPackage -Name '${pkg}' | Select-Object -First 1).InstallLocation`], { encoding: "utf8", windowsHide: true, timeout: 10_000 });
+    const dir = (r.stdout ?? "").trim();
+    return r.status === 0 && dir ? dir : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 스토어 앱 안의 도구. 찾은 경로는 기억하고, 그 파일이 사라지면(앱 업데이트) 다시 묻는다. 없으면 10분 동안 다시 묻지 않는다. */
+export function storeAppBin(name: string, platform: Platform = process.platform, query: (pkg: string) => string | null = storePackageDir, now: number = Date.now()): string | null {
+  if (!isWindows(platform)) return null;
+  const spec = STORE_BINS[name];
+  if (!spec) return null;
+  const cached = storeCache.get(name);
+  if (cached?.file && isRunnableFile(cached.file, platform)) return cached.file;
+  if (cached && !cached.file && now - cached.at < STORE_MISS_MS) return null;
+  const dir = query(spec.pkg);
+  const file = dir ? path.win32.join(dir, spec.rel) : null;
+  const found = file && isRunnableFile(file, platform) ? file : null;
+  storeCache.set(name, { at: now, file: found });
+  return found;
+}
+
+/** 시험에서만. */
+export function resetStoreBinCache(): void {
+  storeCache.clear();
+}
+
 const SCRIPT_EXT = new Set([".js", ".mjs", ".cjs"]);
 
 /**

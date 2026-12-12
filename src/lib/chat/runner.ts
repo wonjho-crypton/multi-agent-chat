@@ -34,22 +34,7 @@ import { LocalRequestError, scrub, streamChatCompletion, type LocalConfig, type 
 import { findService } from "./settings.ts";
 import { MESSAGES, t } from "./i18n/index.ts";
 import { filesOfRun, listWorkFiles } from "./workFiles.ts";
-import {
-  WINDOWS_COMMAND_LINE_LIMIT,
-  WINDOWS_RUN_WRAPPER,
-  UnsupportedLauncherError,
-  commandLineLength,
-  extraBinDirs,
-  findBin,
-  isRunnableFile,
-  isWindows,
-  killTree,
-  launchSpec,
-  readPath,
-  systemBinDirs,
-  writePath,
-  type Platform,
-} from "./platform.ts";
+import { UnsupportedLauncherError, WINDOWS_COMMAND_LINE_LIMIT, WINDOWS_RUN_WRAPPER, commandLineLength, extraBinDirs, findBin, isRunnableFile, isWindows, killTree, launchSpec, readPath, storeAppBin, systemBinDirs, type Platform, writePath } from "./platform.ts";
 
 /**
  * 실행기. 서버가 끊겨도 기록이 빠지거나 겹치지 않게 한다.
@@ -206,7 +191,7 @@ function searchDirs(): string[] {
 export function cliBinPath(target: CliTarget): string | null {
   const fixed = process.env[BIN_ENV[target]];
   if (fixed) return isRunnableFile(fixed) ? fixed : null;
-  return findBin(target, searchDirs());
+  return findBin(target, searchDirs()) ?? storeAppBin(target);
 }
 
 export function cliExecutable(target: CliTarget): boolean {
