@@ -8,7 +8,7 @@ import { t } from "./i18n/index.ts";
  * 모르는 줄·JSON 이 아닌 줄은 빈 배열을 돌려준다(죽지 않는다).
  */
 
-export type CliTarget = "claude" | "codex" | "agy" | "grok" | "copilot" | "hermes";
+export type CliTarget = "claude" | "codex" | "agy" | "grok" | "copilot" | "hermes" | "openclaw";
 
 export type StreamRecord =
   /** 이어가기에 쓸 세션 ID. 보이는 즉시 저장한다. */
@@ -80,6 +80,7 @@ export function parseCliLine(target: CliTarget, line: string): StreamRecord[] {
     if (target === "grok") return parseGrok(obj);
     if (target === "copilot") return parseCopilot(obj);
     if (target === "hermes") return parseHermes(obj);
+    if (target === "openclaw") return parseOpenclaw(obj);
     return parseAgy(obj);
   } catch {
     return [];
@@ -417,6 +418,55 @@ function parseHermes(obj: Obj): StreamRecord[] {
 }
 
 /**
+ * OpenClaw `openclaw agent exec … --json`: 끝에 봉투(envelope) 하나를 찍는다. 중간 조각(스트리밍)은 없다.
+ * 형식 근거: openclaw 2026.11.13 의 docs/cli/agent.md("stable envelope") — 실제 출력은 확인하지 못했다(이 컴퓨터에 설치돼 있지 않음).
+ * { ok, status: "ok"|"error"|"timeout", final, payloads[{text}], usage{input,output,total}, costUsd, model, provider, sessionId, error{message,kind} }
+ */
+function parseOpenclaw(obj: Obj): StreamRecord[] {
+  if (obj.ok === undefined && obj.status === undefined && obj.final === undefined && obj.payloads === undefined) return [];
+  const out: StreamRecord[] = [];
+  const model = str(obj.model);
+  const provider = str(obj.provider);
+  if (model) out.push({ kind: "model", model: provider && !model.includes("/") ? `${provider}/${model}` : model });
+  const usage = asObj(obj.usage);
+  const cost = num(obj.costUsd);
+  const clean = cleanUsage({ inputTokens: usage ? num(usage.input) : undefined, outputTokens: usage ? num(usage.output) : undefined, costUsd: cost });
+  if (clean) out.push({ kind: "usage", usage: clean });
+  const payloads = Array.isArray(obj.payloads) ? obj.payloads.map((p) => str(asObj(p)?.text)).filter(Boolean) : [];
+  const text = str(obj.final) || payloads.join("\n\n");
+  const status = str(obj.status);
+  const isError = obj.ok === false || (status !== "" && status !== "ok");
+  const error = asObj(obj.error);
+  const errorText = isError
+    ? str(error?.message) || (status === "timeout" ? t("cli.error.timeout", { name: "OpenClaw" }) : t("cli.error.generic", { name: "OpenClaw" }))
+    : null;
+  out.push({ kind: "final", text: isError ? null : text || null, isError, errorText });
+  return out;
+}
+
+/** OpenClaw 의 출력 전체에서 봉투를 찾는다. 봉투가 여러 줄로 찍혀도(들여쓰기) 읽는다. 없으면 빈 배열. */
+export function parseOpenclawOutput(raw: string): StreamRecord[] {
+  const text = raw.trim();
+  const tryParse = (chunk: string): StreamRecord[] => {
+    try {
+      const obj = asObj(JSON.parse(chunk));
+      return obj ? parseOpenclaw(obj) : [];
+    } catch {
+      return [];
+    }
+  };
+  const whole = tryParse(text);
+  if (whole.length) return whole;
+  // 앞에 다른 줄이 섞였으면 마지막으로 줄 머리에서 시작하는 { 부터 끝까지를 읽는다.
+  const starts = [...text.matchAll(/(^|\n)\{/g)].map((m) => m.index + m[1].length);
+  for (let i = starts.length - 1; i >= 0; i--) {
+    const found = tryParse(text.slice(starts[i]));
+    if (found.length) return found;
+  }
+  return [];
+}
+
+/**
  * GitHub Copilot CLI `--output-format json`(JSONL). 형식 근거: test/fixtures/chat/copilot-turn1.jsonl
  * (2026-12-12 실제 copilot 1.0.125 출력). 한 줄 = { type, data }. 답은 assistant.message 중 phase "final_answer" 의 content.
  * 도구 전에 쓴 글도 delta 로 오므로 화면에는 이어 붙이고, 끝난 뒤에는 마지막 final_answer 로 바꾼다.
@@ -516,6 +566,15 @@ export function buildCliCommand(
     if (options.model) args.push("--model", options.model);
     if (options.effort) args.push("--reasoning-effort", options.effort);
     if (resumeSessionId) args.push("--resume", resumeSessionId);
+    return { cmd: bin, args };
+  }
+  if (target === "openclaw") {
+    // 머리 없는 한 번 실행(agent exec). 세션을 이어가는 인자가 문서에 없다 — 앞 대화는 이 앱이 요청문 앞에 붙인다(carryOver STATELESS_TARGETS).
+    // 글은 -- 뒤에 둔다(글이 - 로 시작해도 옵션으로 읽히지 않게).
+    const args = ["agent", "exec", "--cwd", cwd, "--json"];
+    if (options.model) args.push("--model", options.model);
+    if (options.effort) args.push("--thinking", options.effort);
+    args.push("--", prompt);
     return { cmd: bin, args };
   }
   if (target === "hermes") {

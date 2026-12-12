@@ -35,6 +35,7 @@ const TOOL_ALIASES: [RegExp, ChatTargetId][] = [
   [/그록|grok/i, "grok"],
   [/코파일럿|copilot/i, "copilot"],
   [/헤르메스|hermes/i, "hermes"],
+  [/오픈\s?클로|openclaw/i, "openclaw"],
 ];
 
 /** 서비스를 가리키는 일반 이름. */

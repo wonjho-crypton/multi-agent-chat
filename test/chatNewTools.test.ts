@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { buildCliCommand, parseCliLine } from "../src/lib/chat/cliStream.ts";
+import { buildCliCommand, parseCliLine, parseOpenclawOutput } from "../src/lib/chat/cliStream.ts";
 import { parseCopilotSession, parseGrokModels, parseHermesStatus } from "../src/lib/chat/models.ts";
 import { parseLoginStatus } from "../src/lib/chat/toolLogin.ts";
 import { isFreeModelItem } from "../src/lib/chat/openaiCompat.ts";
@@ -169,5 +169,38 @@ describe("대화 즐겨찾기", () => {
     assert.deepEqual(ids.slice(0, 2), [a.id, b.id]);
     assert.throws(() => service.updateConversation(a.id, { pinned: "yes" }), (e: unknown) => service.toHttpError(e).status === 400);
     assert.equal(service.updateConversation(a.id, { pinned: false }).pinned, undefined);
+  });
+});
+
+// OpenClaw 는 이 컴퓨터에 설치돼 있지 않다 — 봉투 모양은 openclaw 2026.11.13 docs/cli/agent.md 에 적힌 예시 그대로다(실제 출력 아님).
+describe("OpenClaw agent exec --json", () => {
+  const envelope = {
+    ok: true, status: "ok", final: "안녕하세요", payloads: [{ text: "안녕하세요" }],
+    usage: { input: 120, output: 8, total: 128 }, costUsd: 0.0021, codeModeEngaged: false, assistantTurns: 2,
+    model: "gpt-6-astra", provider: "openai", sessionId: "019abc",
+  };
+  it("한 줄 봉투: 답·모델·사용량", () => {
+    const records = parseCliLine("openclaw", JSON.stringify(envelope));
+    assert.deepEqual(records, [
+      { kind: "model", model: "openai/gpt-6-astra" },
+      { kind: "usage", usage: { inputTokens: 120, outputTokens: 8, costUsd: 0.0021 } },
+      { kind: "final", text: "안녕하세요", isError: false, errorText: null },
+    ]);
+  });
+  it("여러 줄로 찍힌 봉투와 앞에 섞인 줄도 읽는다", () => {
+    const raw = `warming up\n${JSON.stringify(envelope, null, 2)}\n`;
+    assert.equal(parseOpenclawOutput(raw).find((r) => r.kind === "final")?.text, "안녕하세요");
+    assert.deepEqual(parseOpenclawOutput("no json here"), []);
+  });
+  it("실패 봉투는 오류로", () => {
+    const final = parseCliLine("openclaw", JSON.stringify({ ok: false, status: "error", model: null, provider: null, error: { message: "No API key", kind: "auth" } })).find((r) => r.kind === "final");
+    assert.deepEqual(final, { kind: "final", text: null, isError: true, errorText: "No API key" });
+    const timeout = parseCliLine("openclaw", JSON.stringify({ ok: false, status: "timeout" })).find((r) => r.kind === "final");
+    assert.equal(timeout?.kind === "final" && timeout.isError, true);
+  });
+  it("명령: agent exec, 작업 폴더, 모델, 생각 수준, 글은 -- 뒤", () => {
+    const { args } = buildCliCommand("openclaw", "/bin/openclaw", "-질문", "/work", "ignored", "/tmp/x", { model: "anthropic/claude-x", effort: "high" });
+    assert.deepEqual(args, ["agent", "exec", "--cwd", "/work", "--json", "--model", "anthropic/claude-x", "--thinking", "high", "--", "-질문"]);
+    assert.equal(parseLoginStatus("openclaw", { code: 0, stdout: "2026.12.9" }), "unknown");
   });
 });

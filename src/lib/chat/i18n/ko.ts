@@ -956,6 +956,8 @@ export const ko = {
   "hint.relay": "이 회의 내용을 바탕으로 단계별 작업(초안 → 검토 → 정리 등)을 만들어 이어 갑니다.",
   "hint.writer": "참석자 한 명에게 회의 결과를 문서·파일로 정리하게 맡깁니다.",
   "cost.estimatedUsd": "추정 {usd}",
+  "cli.error.timeout": "{name} 실행 시간이 초과되었습니다",
+  "models.openclawNoList": "OpenClaw 설정의 기본 모델로 보냅니다. 다른 모델은 \"provider/model\" 형식의 ID 로 넣으세요",
 } as const;
 
 export type MessageKey = keyof typeof ko;

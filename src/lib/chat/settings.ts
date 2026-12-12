@@ -449,13 +449,14 @@ export function applySettingsPatch(current: Settings, raw: unknown, env: Env = p
   }
   if (raw.addService !== undefined) {
     if (!isObject(raw.addService)) throw new SettingsError(400, t("settings.error.serviceFormat"));
-    onlyKeys(raw.addService, ["name", "baseUrl", "apiKey"], t("settings.where.addService"));
+    onlyKeys(raw.addService, ["name", "baseUrl", "apiKey", "addedModels"], t("settings.where.addService"));
     if (next.services.length >= SERVICE_LIMITS.maxServices) throw new SettingsError(400, t("settings.error.serviceMax", { max: SERVICE_LIMITS.maxServices }));
     const name = serviceNameValue(raw.addService.name);
     assertNameFree(next.services, name, null);
     const service = emptyService(newServiceId(next.services, !!envUrl), name);
     service.baseUrl = baseUrlValue(raw.addService.baseUrl);
     if (raw.addService.apiKey !== undefined && raw.addService.apiKey !== "") service.apiKey = apiKeyValue(raw.addService.apiKey);
+    if (raw.addService.addedModels !== undefined) service.addedModels = modelList(raw.addService.addedModels, SETTINGS_LIMITS.addedModels, t("settings.where.addService"));
     // 모델이 몇 개인지는 목록을 처음 읽을 때 안다 — 그때 보이는 방식을 정한다.
     service.modelMode = "auto";
     next.services.push(service);

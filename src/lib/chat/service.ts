@@ -197,6 +197,8 @@ export async function detectTarget(id: ChatToolId, opts: { quick?: boolean } = {
   // Copilot CLI 는 모델 목록을 명령으로 주지 않는다 — ACP 세션을 열어 받은 목록을 쓴다(로그인돼 있을 때만 온다). 설정에서 모델 ID 를 더 넣을 수 있다.
   else if (id === "copilot") list = (await copilotProbe(bin, os.tmpdir(), cliEnv())).list;
   else if (id === "hermes") list = await hermesModels(bin, spawnCwdFor("hermes", defaultChatCwd()), cliEnv());
+  // OpenClaw: 모델 목록 명령의 출력 형식을 확인하지 못했다 — OpenClaw 설정의 기본 모델로 보내고, 설정에서 "provider/model" ID 를 넣을 수 있다.
+  else if (id === "openclaw") list = { models: [], modelsNote: t("models.openclawNoList") };
   else {
     const pending = agyModels(() => runAgyModelsCommand(bin, spawnCwdFor("agy", defaultChatCwd()), cliEnv()));
     if (opts.quick) {
@@ -249,7 +251,7 @@ export async function targetInfo(id: ChatTargetId, opts: { quick?: boolean } = {
 }
 
 /** 고르는 곳에 보일 대상: 켜 둔 도구, 그 뒤에 켜 둔 서비스(설정의 순서). */
-const OPTIONAL_TOOLS: ReadonlySet<ChatToolId> = new Set<ChatToolId>(["grok", "copilot", "hermes"]);
+const OPTIONAL_TOOLS: ReadonlySet<ChatToolId> = new Set<ChatToolId>(["grok", "copilot", "hermes", "openclaw"]);
 
 export async function listTargets(): Promise<ChatTargetInfo[]> {
   const settings = readSettings();

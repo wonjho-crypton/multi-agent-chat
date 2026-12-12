@@ -15,7 +15,7 @@ if (!process.env.MMC_HOME) {
 /**
  * 시험은 이 컴퓨터에 깔린 실제 Grok·Copilot 을 부르지 않는다. 시험이 따로 정하지 않으면 없는 경로를 가리키게 해 "설치 안 됨"으로 본다.
  */
-for (const name of ["GROK", "COPILOT", "HERMES"]) {
+for (const name of ["GROK", "COPILOT", "HERMES", "OPENCLAW"]) {
   const key = `MMC_${name}_BIN`;
   if (!process.env[key]) process.env[key] = path.join(os.tmpdir(), `mmc-test-no-${name.toLowerCase()}`, "missing");
 }

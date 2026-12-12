@@ -32,6 +32,7 @@ API 키는 `Authorization: Bearer` 머리로만 보냅니다.
 | Groq | `https://api.groq.com/openai/v1` | https://console.groq.com/docs/openai | OpenAI 클라이언트 라이브러리와 대부분 호환되게 만들었다고 적혀 있음 |
 | Together AI | `https://api.together.ai/v1` | https://docs.together.ai/docs/openai-api-compatibility | OpenAI REST API·SDK 와 호환된다고 적혀 있음 |
 | Fireworks AI | `https://api.fireworks.ai/inference/v1` | https://docs.fireworks.ai/tools-sdks/openai-compatibility | OpenAI Python 클라이언트를 쓸 수 있다고 적혀 있음 |
+| Perplexity | `https://api.perplexity.ai` | https://docs.perplexity.ai/docs/sonar/openai-compatibility | `POST https://api.perplexity.ai/chat/completions` 를 받는다고 적혀 있음(2026-12-12 확인). 모델 목록(`/models`) 주소는 문서에 없어 `sonar`, `sonar-pro`, `sonar-reasoning-pro`, `sonar-deep-research` 를 처음부터 넣어 둔다. 같은 문서에 "Sonar Chat Completions 지원은 2026-09-27 에 끝났고 동기·스트리밍 요청은 Agent API 로 바꿔 처리된다"고 적혀 있다 |
 
 모델 목록이 확인되지 않은 서비스(Anthropic, xAI)는 "연결 확인"에서 목록을 주지 않는다고 나올 수 있습니다. 그때는 모델 ID 를 직접 넣어 씁니다.
 

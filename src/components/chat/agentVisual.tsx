@@ -36,6 +36,7 @@ export const TOOL_LOGO: Record<ChatToolId, ToolLogo> = {
   grok: { src: "/brands/grok.svg", scale: 1, plate: false },
   copilot: { src: "/brands/copilot.svg", scale: 1, plate: false },
   hermes: { src: "/brands/hermes.svg", scale: 1, plate: false },
+  openclaw: { src: "/brands/openclaw.svg", scale: 1, plate: false },
 };
 
 /** 서비스 배지의 글자와 색(이름에서 정해진다). 색은 globals.css 의 .chat-svc-badge 가 --svc-hue 로 만든다. */
@@ -51,6 +52,7 @@ const TOOL_SHORT_LABEL: Record<ChatToolId, string> = {
   grok: "Grok",
   copilot: "Copilot",
   hermes: "Hermes",
+  openclaw: "OpenClaw",
 };
 
 /**

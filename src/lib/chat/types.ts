@@ -5,9 +5,9 @@
 import { t } from "./i18n/index.ts";
 
 /** 명령줄 도구. 이 셋은 고정이다. */
-export type ChatToolId = "claude" | "codex" | "agy" | "grok" | "copilot" | "hermes";
+export type ChatToolId = "claude" | "codex" | "agy" | "grok" | "copilot" | "hermes" | "openclaw";
 
-export const CHAT_TOOL_IDS: readonly ChatToolId[] = ["claude", "codex", "agy", "grok", "copilot", "hermes"];
+export const CHAT_TOOL_IDS: readonly ChatToolId[] = ["claude", "codex", "agy", "grok", "copilot", "hermes", "openclaw"];
 
 export const CHAT_TOOL_LABEL: Record<ChatToolId, string> = {
   claude: "Claude Code",
@@ -16,6 +16,7 @@ export const CHAT_TOOL_LABEL: Record<ChatToolId, string> = {
   grok: "Grok",
   copilot: "Copilot",
   hermes: "Hermes Agent",
+  openclaw: "OpenClaw",
 };
 
 /**
@@ -124,7 +125,8 @@ export const SERVICE_PRESET_GROUPS: readonly { key: ServicePresetGroup; readonly
  * 서비스를 추가할 때 고르는 출발점. 주소만 미리 채운다(이름은 고칠 수 있다). 단가는 채우지 않는다.
  * 주소는 각 서비스의 공식 문서에서 확인한 것만 둔다 — 근거 문서와 확인한 날은 docs/SERVICES.md.
  */
-export const SERVICE_PRESETS: readonly { key: string; group: ServicePresetGroup; name: string; baseUrl: string }[] = [
+/** models: 모델 목록(/models)을 주지 않는 서비스에 처음부터 넣어 둘 모델 ID(공식 문서 근거, docs/SERVICES.md). */
+export const SERVICE_PRESETS: readonly { key: string; group: ServicePresetGroup; name: string; baseUrl: string; models?: readonly string[] }[] = [
   { key: "omlx", group: "local", name: "oMLX", baseUrl: "http://localhost:8000/v1" },
   { key: "ollama", group: "local", name: "Ollama", baseUrl: "http://localhost:11434/v1" },
   { key: "lmstudio", group: "local", name: "LM Studio", baseUrl: "http://localhost:1234/v1" },
@@ -139,6 +141,7 @@ export const SERVICE_PRESETS: readonly { key: string; group: ServicePresetGroup;
   { key: "groq", group: "cloud", name: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
   { key: "together", group: "cloud", name: "Together AI", baseUrl: "https://api.together.ai/v1" },
   { key: "fireworks", group: "cloud", name: "Fireworks AI", baseUrl: "https://api.fireworks.ai/inference/v1" },
+  { key: "perplexity", group: "cloud", name: "Perplexity", baseUrl: "https://api.perplexity.ai", models: ["sonar", "sonar-pro", "sonar-reasoning-pro", "sonar-deep-research"] },
   { key: "custom", group: "custom", name: "", baseUrl: "" },
 ];
 
@@ -392,7 +395,7 @@ export interface ChatSettingsPatch {
   /** 서비스 id → 바꿀 항목. null 이면 그 서비스를 지운다. */
   services?: Record<string, ChatServiceSettingsPatch | null>;
   /** 새 서비스. id 는 서버가 붙이고 응답의 createdServiceId 로 알려 준다. */
-  addService?: { name: string; baseUrl: string; apiKey?: string };
+  addService?: { name: string; baseUrl: string; apiKey?: string; addedModels?: string[] };
   defaultTargets?: ChatTargetId[] | null;
   /** 화면 언어. null 이면 정한 것을 지운다(브라우저의 언어를 따른다). */
   language?: "ko" | "en" | null;

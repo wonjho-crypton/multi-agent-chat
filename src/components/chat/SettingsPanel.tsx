@@ -1093,7 +1093,10 @@ function AddService({ busy, onSave, onDone }: { busy: boolean; onSave: SaveSetti
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const stored = await onSave({ addService: { name: name.trim(), baseUrl: url.trim(), ...(key ? { apiKey: key } : {}) } });
+    // 모델 목록을 주지 않는 서비스는 출발점에 적힌 모델을 넣어 둔다(주소를 바꾸지 않았을 때만).
+    const from = SERVICE_PRESETS.find((item) => item.key === preset);
+    const models = from?.models && url.trim() === from.baseUrl ? [...from.models] : [];
+    const stored = await onSave({ addService: { name: name.trim(), baseUrl: url.trim(), ...(key ? { apiKey: key } : {}), ...(models.length ? { addedModels: models } : {}) } });
     if (stored) onDone();
   };
 

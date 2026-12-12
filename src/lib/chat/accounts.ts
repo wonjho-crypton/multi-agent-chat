@@ -18,7 +18,7 @@ import { ACCOUNT_LIMITS, accountNameValue, readSettings, validAccountId, writeSe
  */
 
 /** 도구가 설정 폴더를 받는 환경변수. 없으면 계정을 추가할 수 없다. */
-export const ACCOUNT_ENV: Record<CliTarget, string | null> = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", agy: null, grok: null, copilot: null, hermes: null };
+export const ACCOUNT_ENV: Record<CliTarget, string | null> = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", agy: null, grok: null, copilot: null, hermes: null, openclaw: null };
 
 export class AccountError extends Error {
   status: number;

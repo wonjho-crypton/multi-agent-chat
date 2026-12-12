@@ -56,6 +56,12 @@ export function synthesisRequest(seq: number, lang: Lang = currentLanguage()): s
 }
 const TRUNCATE_ANSWER_CHARS = 800;
 
+/**
+ * 세션을 이어가지 않는 도구(한 번 실행마다 새로 시작). 자기 앞 답도 본 적이 없는 것으로 치고 요청문 앞에 붙인다.
+ * OpenClaw `agent exec` 는 세션을 잇는 인자가 문서에 없다.
+ */
+const STATELESS_TARGETS: ReadonlySet<string> = new Set(["openclaw"]);
+
 export function computeUnseen(input: {
   turns: CarryTurn[];
   runs: CarryRun[];
@@ -77,7 +83,8 @@ export function computeUnseen(input: {
   if (!current) return [];
   const runs = input.runs.filter((r) => r.id !== input.excludeRunId);
   const account = input.account ?? "";
-  const mine = (r: CarryRun) => r.target === input.target && (r.account ?? "") === account && (input.model === undefined || (r.model ?? "") === input.model);
+  const stateless = STATELESS_TARGETS.has(input.target);
+  const mine = (r: CarryRun) => !stateless && r.target === input.target && (r.account ?? "") === account && (input.model === undefined || (r.model ?? "") === input.model);
   const own = runs.filter(mine);
   const seenTurns = new Set<string>();
   const seenRuns = new Set<string>();

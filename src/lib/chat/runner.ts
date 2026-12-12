@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { CarrySummarizer } from "./carryOver.ts";
-import { buildCliCommand, parseCliLine, type CliRunOptions, type CliTarget, type StreamRecord } from "./cliStream.ts";
+import { buildCliCommand, parseCliLine, parseOpenclawOutput, type CliRunOptions, type CliTarget, type StreamRecord } from "./cliStream.ts";
 import {
   appendEvent,
   closeChatDb,
@@ -172,6 +172,7 @@ const BIN_ENV: Record<CliTarget, string> = {
   grok: "MMC_GROK_BIN",
   copilot: "MMC_COPILOT_BIN",
   hermes: "MMC_HERMES_BIN",
+  openclaw: "MMC_OPENCLAW_BIN",
 };
 
 /** PATH 에 없을 때 더 찾아보는 곳(서버를 띄운 셸의 PATH 가 짧을 수 있다). */
@@ -535,6 +536,26 @@ function cliOutcome(run: RunRow, code: number, files: ReturnType<typeof runFiles
     }
     answer = last.trim() ? last : text.trim() ? text : null;
     if (errors.length) errorText = errors[errors.length - 1];
+  } else if (target === "openclaw") {
+    // 봉투가 여러 줄로 찍혀 줄 단위로 읽지 못했으면 출력 파일 전체에서 다시 찾는다.
+    let env = final;
+    if (!env) {
+      let raw = "";
+      try {
+        raw = fs.readFileSync(files.out, "utf8");
+      } catch {
+        /* 없을 수 있다 */
+      }
+      const records = parseOpenclawOutput(raw);
+      for (const rec of records) {
+        if (rec.kind === "final") env = { text: rec.text, isError: rec.isError, errorText: rec.errorText };
+        else if (rec.kind === "model" && patch.servedModel === undefined && !run.servedModel) patch = { ...patch, servedModel: rec.model };
+        else if (rec.kind === "usage" && patch.usage === undefined && !run.usage) patch = { ...patch, usage: rec.usage };
+      }
+    }
+    answer = env && !env.isError && env.text ? env.text : null;
+    if (env?.isError) errorText = env.errorText;
+    else if (!env && errors.length) errorText = errors[errors.length - 1];
   } else if (target === "hermes") {
     // 글 조각(text)을 이어 받은 것이 답이다. result.text 는 같은 글의 완성본 — 조각이 없을 때만 쓴다.
     answer = final && !final.isError ? (text.trim() ? text : final.text) : null;

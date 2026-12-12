@@ -32,6 +32,8 @@ export const STATUS_ARGS: Record<CliTarget, string[]> = {
   copilot: ["version"],
   // Hermes: 상태 화면에 지금 쓰는 모델이 있으면 쓸 준비가 된 것이다.
   hermes: ["status"],
+  // OpenClaw: 로그인 여부만 묻는 명령을 확인하지 못했다 — 설치 여부만 본다(상태는 "확인 못 함").
+  openclaw: ["--version"],
 };
 
 /** 로그인을 시작하는 명령(도구의 기본 방식 그대로). */
@@ -43,6 +45,8 @@ export const LOGIN_ARGS: Record<CliTarget, string[] | null> = {
   copilot: ["login"],
   // Hermes 의 설정(`hermes setup`)은 터미널에서 묻고 답하는 화면이라 이 앱에서 띄우지 않는다.
   hermes: null,
+  // OpenClaw 의 설정(`openclaw onboard`)은 터미널에서 묻고 답하는 화면이다.
+  openclaw: null,
 };
 
 /** 로그아웃하는 명령. Copilot CLI 에는 로그아웃 명령이 없다(null). */
@@ -53,6 +57,7 @@ export const LOGOUT_ARGS: Record<CliTarget, string[] | null> = {
   grok: ["logout"],
   copilot: null,
   hermes: null,
+  openclaw: null,
 };
 
 export const LOGIN_LIMITS = {
@@ -93,7 +98,7 @@ export function parseLoginStatus(tool: CliTarget, result: StatusResult): ChatLog
     } catch { /* JSON 이 아니다 */ }
     return "unknown";
   }
-  if (tool === "copilot") return "unknown";
+  if (tool === "copilot" || tool === "openclaw") return "unknown";
   if (tool === "hermes") {
     if (/^\s*Model:\s+\S/im.test(result.stdout.replace(ANSI, ""))) return "in";
     return result.code === 0 ? "unknown" : "out";

@@ -958,4 +958,6 @@ export const en: Record<MessageKey, string> = {
   "hint.relay": "Turns this meeting into step-by-step work (draft → review → finalize, etc.).",
   "hint.writer": "Asks one participant to write up the meeting as a document or file.",
   "cost.estimatedUsd": "est. {usd}",
+  "cli.error.timeout": "{name} timed out",
+  "models.openclawNoList": "Sends with OpenClaw's configured default model. Add other models as \"provider/model\" IDs",
 };
