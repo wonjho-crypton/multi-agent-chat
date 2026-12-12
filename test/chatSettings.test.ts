@@ -644,11 +644,11 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
   });
 
   it("도구 끄기: 고르는 곳에서 빠지고 보낼 수 없다. 설정 화면에는 상태가 남는다", async () => {
-    // 등록한 서비스가 없으면 고르는 곳에는 도구 셋만 나온다.
-    assert.deepEqual((await service.listTargets()).map((t) => `${t.id}:${t.available}`), ["claude:false", "codex:true", "agy:false"]);
+    // 등록한 서비스가 없으면 고르는 곳에는 설치된 도구만 나온다(이 시험에서 설치된 것은 Codex 뿐이다).
+    assert.deepEqual((await service.listTargets()).map((t) => `${t.id}:${t.available}`), ["codex:true"]);
     assert.deepEqual(await service.targetInfo("local"), { id: "local", label: "Local", available: false, reason: "설정 안 됨" });
     const { settings: view } = await settingsService.updateSettings({ tools: { codex: { enabled: false }, claude: { enabled: false } }, defaultTargets: ["codex", "agy"] });
-    assert.deepEqual((await service.listTargets()).map((t) => t.id), ["agy"]);
+    assert.deepEqual((await service.listTargets()).map((t) => t.id), []);
     assert.deepEqual(service.defaultTargets(), ["agy"], "끈 도구는 처음 고를 도구에서도 빠진다");
     assert.deepEqual(view.tools.map((t) => t.id), ["claude", "codex", "agy", "grok", "copilot", "hermes", "openclaw"]);
     assert.deepEqual(view.services, []);
@@ -665,7 +665,7 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
       return err.status === 400 && /Local: 설정 안 됨/.test(String(err.body.error));
     });
     await settingsService.updateSettings({ tools: { codex: { enabled: true } } });
-    assert.deepEqual((await service.listTargets()).map((t) => t.id), ["codex", "agy"]);
+    assert.deepEqual((await service.listTargets()).map((t) => t.id), ["codex"]);
   });
 
   it("이전 형식의 settings.json 을 그대로 읽어 쓴다: Local 이 첫 서비스가 되고, 다음 저장부터 새 형식", async () => {
@@ -674,9 +674,9 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     fs.writeFileSync(file, JSON.stringify({ version: 1, tools: { agy: { enabled: false }, local: { enabled: true, defaultModel: "fake-large", addedModels: ["mine:1"], hiddenModels: [] } }, local: { baseUrl: base, apiKey: KEY }, defaultTargets: ["local"] }), { mode: 0o600 });
     settings.resetSettingsCache();
     const targets = await service.listTargets();
-    assert.deepEqual(targets.map((t) => `${t.id}:${t.label}:${t.available}`), ["claude:Claude Code:false", "codex:Codex:true", "local:Local:true"]);
-    assert.deepEqual(targets[2].models?.map((m) => m.id), ["fake-small", "fake-large", "mine:1"]);
-    assert.equal(targets[2].defaultModel, "fake-large");
+    assert.deepEqual(targets.map((t) => `${t.id}:${t.label}:${t.available}`), ["codex:Codex:true", "local:Local:true"]);
+    assert.deepEqual(targets[1].models?.map((m) => m.id), ["fake-small", "fake-large", "mine:1"]);
+    assert.equal(targets[1].defaultModel, "fake-large");
     assert.deepEqual(service.defaultTargets(), ["local"]);
     const view = await settingsService.getSettingsView();
     assert.deepEqual(view.services.map((s) => [s.id, s.name, s.baseUrl, s.source, s.apiKeySaved]), [["local", "Local", base, "settings", true]]);
@@ -705,7 +705,7 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     await settingsService.updateSettings({ services: { local: { name: "집 서버" } } });
     assert.equal((await service.targetInfo("local")).label, "집 서버");
     await settingsService.updateSettings({ services: { local: null } });
-    assert.deepEqual((await service.listTargets()).map((t) => t.id), ["claude", "codex", added]);
+    assert.deepEqual((await service.listTargets()).map((t) => t.id), ["codex", added]);
     assert.equal((await service.getSnapshot(conv.id)).runs[0].targetLabel, "Local");
   });
 
@@ -739,7 +739,7 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     requests = [];
     localTool.resetLocalModelsCache();
     const targets = await service.listTargets();
-    assert.deepEqual(targets.map((t) => `${t.id}:${t.label}`), ["claude:Claude Code", "codex:Codex", "agy:Agy", `${a}:가 서버`, `${b}:나 서버`]);
+    assert.deepEqual(targets.map((t) => `${t.id}:${t.label}`), ["codex:Codex", `${a}:가 서버`, `${b}:나 서버`]);
     const byId = Object.fromEntries(targets.map((t) => [t.id, t]));
     assert.deepEqual([byId[a].available, byId[a].requiresModel, byId[a].defaultModel, byId[a].models?.map((m) => m.id)], [true, true, "fake-small", ["fake-small", "fake-large"]]);
     assert.deepEqual([byId[b].available, byId[b].defaultModel, byId[b].models?.map((m) => m.id)], [true, "b-one", ["b-one"]]);
@@ -1009,7 +1009,7 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
 
     // 끄기: 고르는 곳과 처음 고를 도구에서 빠지고, 보내면 이유와 함께 거절한다. 설정 화면에는 남는다.
     await settingsService.updateSettings({ services: { [a]: { enabled: false } } });
-    assert.deepEqual((await service.listTargets()).map((t) => t.id).slice(3), [b]);
+    assert.deepEqual((await service.listTargets()).map((t) => t.id).slice(1), [b]);
     assert.deepEqual(service.defaultTargets(), [b]);
     assert.deepEqual(await service.targetInfo(a), { id: a, label: "가 서버", available: false, reason: "설정에서 꺼 둔 서비스입니다" });
     await assert.rejects(service.sendTurn(conv.id, { text: "q", targets: [{ id: a }], clientRequestId: rid() }), (e: unknown) => {
@@ -1022,7 +1022,7 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     const { settings: view } = await settingsService.updateSettings({ services: { [a]: null } });
     assert.deepEqual(view.services.map((s) => s.id), [b]);
     assert.deepEqual(view.defaultTargets, [b]);
-    assert.deepEqual((await service.listTargets()).map((t) => t.id).slice(3), [b]);
+    assert.deepEqual((await service.listTargets()).map((t) => t.id).slice(1), [b]);
     assert.deepEqual(await service.targetInfo(a), { id: a, label: "서비스", available: false, reason: "설정에서 지운 서비스입니다" });
     const snap = await service.getSnapshot(conv.id);
     assert.deepEqual(snap.runs.map((r) => [r.target, r.targetLabel, r.status, r.text]), [[a, "가 서버", "done", "첫 조각 끝"], [b, "나 서버", "done", "B 첫 조각 끝"]]);

@@ -119,7 +119,7 @@ export function Composer({
                 if (canSend && !sending) onSend();
               }
             }}
-            placeholder={interrupting ? t("composer.interruptPlaceholder") : t("composer.placeholder")}
+            placeholder={t("composer.placeholder")}
             className="min-h-11 min-w-0 flex-1 resize-none bg-transparent px-1 py-2.5 text-[16px] leading-6 outline-none placeholder:text-[var(--chat-text-muted)] sm:min-h-9 sm:py-2 md:text-sm md:leading-5"
             style={{ color: "var(--chat-text)", caretColor: "var(--chat-accent)" }}
           />
@@ -141,11 +141,6 @@ export function Composer({
             <span className="sr-only">{sendLabel}</span>
           </button>
         </div>
-        {interrupting && (
-          <p className="break-words px-1 text-[10px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-accent)" }}>
-            {t("composer.interruptNote", { names: interruptNames })}
-          </p>
-        )}
       </div>
     </div>
   );

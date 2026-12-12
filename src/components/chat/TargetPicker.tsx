@@ -242,7 +242,6 @@ export function TargetPicker({
   }, [openId]);
 
   const naming = useTargetNames();
-  const unavailable = targets.filter((target) => !target.available);
   const openTarget = targets.find((target) => target.id === openId && target.available);
 
   return (
@@ -321,11 +320,6 @@ export function TargetPicker({
           );
         })}
       </div>
-      {unavailable.length > 0 && (
-        <p className="mt-1 break-words text-[10px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-muted)" }}>
-          {unavailable.map((target) => `${target.label}: ${target.reason ?? t("target.unavailable")}`).join(" · ")}
-        </p>
-      )}
       {openTarget && (
         <ModelPopover
           key={openTarget.id}

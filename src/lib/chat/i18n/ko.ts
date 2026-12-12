@@ -87,8 +87,6 @@ export const ko = {
   "common.expand": "펼치기",
   "common.save": "저장",
 
-  "composer.interruptNote": "개입: 보내면 {names}의 진행 중인 답을 멈추고(받은 부분은 남김) 이 지시를 보냅니다.",
-  "composer.interruptPlaceholder": "멈추고 보낼 지시 입력",
   "composer.label": "메시지",
   "composer.placeholder": "메시지 입력",
   "composer.stopAll": "진행 중인 답을 모두 중단",

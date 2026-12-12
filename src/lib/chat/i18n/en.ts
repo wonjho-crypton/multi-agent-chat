@@ -89,8 +89,6 @@ export const en: Record<MessageKey, string> = {
   "common.expand": "Expand",
   "common.save": "Save",
 
-  "composer.interruptNote": "Interrupt: sending stops the running {names} answer (the part already received is kept) and sends this instruction.",
-  "composer.interruptPlaceholder": "Enter an instruction to send after stopping",
   "composer.label": "Message",
   "composer.placeholder": "Enter a message",
   "composer.stopAll": "Stop all running answers",

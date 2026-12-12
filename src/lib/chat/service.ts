@@ -250,13 +250,12 @@ export async function targetInfo(id: ChatTargetId, opts: { quick?: boolean } = {
   return serviceTargetInfo(service, opts);
 }
 
-/** 고르는 곳에 보일 대상: 켜 둔 도구, 그 뒤에 켜 둔 서비스(설정의 순서). */
-const OPTIONAL_TOOLS: ReadonlySet<ChatToolId> = new Set<ChatToolId>(["grok", "copilot", "hermes", "openclaw"]);
-
+/** 고르는 곳에 보일 대상: 켜 둔 도구 가운데 이 컴퓨터에 설치된 것, 그 뒤에 켜 둔 서비스(설정의 순서). */
 export async function listTargets(): Promise<ChatTargetInfo[]> {
   const settings = readSettings();
-  // Grok·Copilot 은 깔린 사람만 쓰는 도구다 — 깔려 있지 않으면 고르는 곳에 "설치 안 됨" 칩을 늘어놓지 않는다(설정 화면에는 남는다).
-  const tools = CHAT_TOOL_IDS.filter((id) => settings.tools[id].enabled && (!OPTIONAL_TOOLS.has(id) || cliBinPath(id) !== null)).map((id) => targetInfo(id, { quick: true }));
+  // 설치되지 않은 도구는 고르는 곳에 "설치 안 됨" 칩으로 늘어놓지 않는다 — 설정 화면에만 남는다.
+  // 설치돼 있지만 지금 쓸 수 없는 도구(로그인 풀림 등)는 흐린 칩으로 남아 이유를 칩에 보인다.
+  const tools = CHAT_TOOL_IDS.filter((id) => settings.tools[id].enabled && cliBinPath(id) !== null).map((id) => targetInfo(id, { quick: true }));
   const services = resolveServices(settings).filter((service) => service.enabled).map((service) => serviceTargetInfo(service, { quick: true }));
   return Promise.all([...tools, ...services]);
 }
