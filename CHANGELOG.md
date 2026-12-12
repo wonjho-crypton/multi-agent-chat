@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.2.1 — 2026-12-13
+
+- Hermes Agent badges now show the original portrait from Hermes Desktop. OpenClaw badges show the red lobster from its web app. Both icons are bundled for offline use. Chats and settings are unchanged. No migration is required.
+
+### 한국어
+
+- 헤르메스 에이전트에는 공식 데스크톱 앱의 여성 초상을, 오픈클로에는 공식 웹앱의 빨간 바닷가재를 표시합니다. 두 로고 모두 앱에 포함해 오프라인에서도 보입니다. 기존 대화와 설정은 그대로 유지되며 별도 작업이 필요 없습니다.
+
 ## 0.2.0 — 2026-12-13
 
 - Meetings now support up to ten participants. Add, switch or remove a participant during a meeting. Past remarks keep the speaker's original name.
