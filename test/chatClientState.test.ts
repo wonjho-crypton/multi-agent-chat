@@ -797,7 +797,7 @@ test("회의 준비: 기본 참석자와 전송용 자리", () => {
 function pipelineOf(patch: Partial<ChatMeeting> = {}): ChatMeeting {
   return {
     mode: "pipeline",
-    workDir: "/home/x/.multi-model-chat/work/1a2b3c4d",
+    workDir: "/home/x/.multi-agent-chat/work/1a2b3c4d",
     topic: "과제",
     seats: [
       { id: "s1", target: "claude", name: "조사 담당", role: "자료 조사" },
@@ -949,8 +949,8 @@ test("단계 진행 준비: 글을 단계 줄로 바꾼다", () => {
 });
 
 test("단계 진행: 작업 폴더는 끝 두 토막만 보인다", () => {
-  assert.equal(shortWorkDir("/home/x/.multi-model-chat/work/1a2b3c4d"), "…/work/1a2b3c4d");
-  assert.equal(shortWorkDir("/home/x/.multi-model-chat/work/1a2b3c4d/"), "…/work/1a2b3c4d");
+  assert.equal(shortWorkDir("/home/x/.multi-agent-chat/work/1a2b3c4d"), "…/work/1a2b3c4d");
+  assert.equal(shortWorkDir("/home/x/.multi-agent-chat/work/1a2b3c4d/"), "…/work/1a2b3c4d");
   assert.equal(shortWorkDir("/tmp/work"), "/tmp/work");
   assert.equal(shortWorkDir("work"), "work");
 });

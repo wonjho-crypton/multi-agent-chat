@@ -24,7 +24,7 @@ describe("새 버전 알림", () => {
   before(async () => {
     server = http.createServer((req, res) => {
       hits += 1;
-      assert.equal(req.headers["user-agent"], "multi-model-chat", "보내는 것은 앱 이름뿐이다");
+      assert.equal(req.headers["user-agent"], "multi-agent-chat", "보내는 것은 앱 이름뿐이다");
       res.writeHead(reply.status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(reply.body));
     });
@@ -47,7 +47,7 @@ describe("새 버전 알림", () => {
     removeTemp(root);
   });
 
-  const release = (tag: string, extra: Record<string, unknown> = {}) => ({ status: 200, body: { tag_name: tag, html_url: `https://github.com/wonjho-crypton/multi-model-chat/releases/tag/${tag}`, ...extra } });
+  const release = (tag: string, extra: Record<string, unknown> = {}) => ({ status: 200, body: { tag_name: tag, html_url: `https://github.com/wonjho-crypton/multi-agent-chat/releases/tag/${tag}`, ...extra } });
 
   it("버전 비교: 숫자 세 개를 앞에서부터 비교한다", () => {
     assert.equal(update.isNewer("v0.2.0", "0.1.0"), true);
@@ -64,7 +64,7 @@ describe("새 버전 알림", () => {
     reply = release(higher);
     const now = Date.now();
     const first = await update.getUpdateInfo(now);
-    assert.deepEqual(first, { enabled: true, current, latest: higher.slice(1), url: `https://github.com/wonjho-crypton/multi-model-chat/releases/tag/${higher}` });
+    assert.deepEqual(first, { enabled: true, current, latest: higher.slice(1), url: `https://github.com/wonjho-crypton/multi-agent-chat/releases/tag/${higher}` });
     await update.getUpdateInfo(now + 60_000);
     await update.getUpdateInfo(now + DAY - 1);
     assert.equal(hits, 1, "하루에 한 번만 묻는다");

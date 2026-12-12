@@ -66,7 +66,7 @@ The picture next to a tool name is a logo that points to that tool (Claude Code,
 - Meetings can create files. A seat held by a command-line tool runs in that meeting's work folder, so when you ask in a message it makes and edits files such as Excel, PowerPoint and Word itself. A seat held by a model service has no tools: it cannot create files and gives only opinions and text (it writes what should go into a file in its answer).
 - In "Assign writing", choose one seat of the meeting (seats that are off and the facilitator included) or one model that is not in the meeting as the writer, choose what to make from minutes, Word, Excel and PowerPoint, and add an extra instruction if needed. The writer receives every remark made so far. Word, Excel and PowerPoint can be given only to a command-line tool; a model service can be given only the minutes (text). While an auto meeting is running, the same button sets who will write the conclusion.
 - Files that appear or change in the work folder during a remark are listed under that answer, and the files button in the header shows the full list for download. Hidden and temporary files left by tools are not shown. Markdown, text, PDF and image files open in a preview panel on the right when you press their name (Esc or X closes it); other files are downloaded. In an "all at once" turn, files that cannot be tied to one answer appear separately as "Files from this turn".
-- There is one work folder per meeting, at `~/.multi-model-chat/work/<first 8 characters of the chat ID>` (change the root with `MMC_WORK_DIR`). You can also open a file directly by the absolute path written in the answer.
+- There is one work folder per meeting, at `~/.multi-agent-chat/work/<first 8 characters of the chat ID>` (change the root with `MMC_WORK_DIR`). You can also open a file directly by the absolute path written in the answer.
 - Example: discussing a travel plan with several models.
 
 ### Steps
@@ -137,14 +137,14 @@ Install the app on each computer. Clone the repository, run it on that computer,
 
 ```sh
 git clone <this repository's URL>
-cd multi-model-chat
+cd multi-agent-chat
 npm install
 npm run build
 npm start
 ```
 
 - Install the tools (`claude`, `codex`, `copilot`, …) on that computer and log in there. Logins do not move between computers.
-- Settings (`settings.json`, including API keys) and chat history (SQLite) are kept per computer in `~/.multi-model-chat/`. They are not in the repository. To move them, copy that folder yourself with the server stopped (it contains API keys, so copy it safely).
+- Settings (`settings.json`, including API keys) and chat history (SQLite) are kept per computer in `~/.multi-agent-chat/`. They are not in the repository. To move them, copy that folder yourself with the server stopped (it contains API keys, so copy it safely).
 - Operating systems: checked on macOS. Linux should work the same way but has not been tested. On Windows, tools installed with npm (`.cmd` files) are started by reading the file npm made and running the program inside it directly, without a shell, so special characters and line breaks in a question are passed as they are. Windows limits a command line to about 32,000 characters; a longer question goes to Claude Code and Codex on standard input, and for other tools the run stops with an error instead of being cut. Windows has not been tried on a real PC yet. In PowerShell, set environment variables like this: `$env:MMC_OPENAI_BASE_URL="http://localhost:11434/v1"; npm start`.
 - Opening a server running on one computer from another computer's browser is not recommended (see "Safety"). The server listens only on `127.0.0.1`, so if you must, use a private network only you can reach, as in "Open it only inside Tailscale" below.
 
@@ -165,7 +165,7 @@ Use this to open the app only from your own Tailscale devices (phone, laptop). T
 
 ## Where data is stored
 
-The default location is `~/.multi-model-chat/`.
+The default location is `~/.multi-agent-chat/` (if the old-name folder `~/.multi-model-chat/` exists, that folder is used as is).
 
 - `chat.sqlite3`: chats, questions, answers, meeting records
 - `uploads/`: attached images and files
@@ -187,9 +187,9 @@ To delete everything, stop the server and delete this folder.
   - Antigravity: `agy -p <text> --output-format stream-json --mode auto --add-dir <work folder>`
   - Grok Build: `grok -p <text> --output-format stream-json --permission-mode auto --cwd <work folder>`
   - GitHub Copilot: `copilot -p <text> --output-format json --allow-all-tools --assisted-approval --no-ask-user --no-auto-update --add-dir <work folder>`
-  - Hermes Agent: `hermes chat -q <text> --format stream-json --in <work folder> --source multi-model-chat`
+  - Hermes Agent: `hermes chat -q <text> --format stream-json --in <work folder> --source multi-agent-chat`
   - OpenClaw: `openclaw agent exec --cwd <work folder> --json [--model <model>] [--thinking <level>] -- <text>`
-- The work folder for chat is `~/.multi-model-chat/work/chat` by default. If you give another folder with `MMC_CWD`, the tools can change files in that folder.
+- The work folder for chat is `~/.multi-agent-chat/work/chat` by default. If you give another folder with `MMC_CWD`, the tools can change files in that folder.
 - In meetings and steps runs, a tool runs with that chat's work folder (`work/<first 8 characters of the chat ID>`) as its current folder, and Codex also gets `-c sandbox_workspace_write.network_access=true`, so it can use the network.
 - The app does not confine the tools beyond these arguments. Whether a tool can change files outside the work folder or run commands depends on its own permission mode (`workspace-write` for Codex, auto for Claude Code and Antigravity). Use it on the assumption that a tool can change other files on this computer too.
 - Meeting requests say that sending things out (such as mail) and deleting are done only when the user asked for it directly. That is an instruction to the model, not a barrier.
@@ -201,7 +201,7 @@ To delete everything, stop the server and delete this folder.
 
 All optional. For values such as whether a tool is on, default models and server addresses, what is saved on the settings screen takes priority over environment variables.
 
-- `MMC_HOME`: data folder. Default `~/.multi-model-chat`
+- `MMC_HOME`: data folder. Default `~/.multi-agent-chat` (if the old-name folder `~/.multi-model-chat/` exists, that folder is used as is)
 - `MMC_DB`: SQLite file path. Default `<MMC_HOME>/chat.sqlite3`
 - `MMC_UPLOAD_DIR`: attachment folder. Default `<MMC_HOME>/uploads`
 - `MMC_WORK_DIR`: root of the work folders. Default `<MMC_HOME>/work`

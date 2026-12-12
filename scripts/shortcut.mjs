@@ -1,4 +1,4 @@
-// 바탕화면과 시작 메뉴에 "Multi Model Chat" 아이콘을 만든다(Windows). 아이콘을 누르면 scripts/app.mjs 가 앱 창을 연다.
+// 바탕화면과 시작 메뉴에 "Multi Agent Chat" 아이콘을 만든다(Windows). 아이콘을 누르면 scripts/app.mjs 가 앱 창을 연다.
 //
 //   npm run shortcut
 //
@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const NAME = "Multi Model Chat";
+const NAME = "Multi Agent Chat";
 
 if (process.platform !== "win32") {
   console.log("아이콘 만들기는 Windows 용입니다. macOS·Linux 에서는 npm run app 으로 앱 창을 엽니다.");

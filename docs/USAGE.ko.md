@@ -66,7 +66,7 @@ MMC_OPENAI_BASE_URL=http://localhost:11434/v1 MMC_OPENAI_MODEL=<모델 이름> n
 - 회의에서 파일을 만들 수 있습니다. 명령줄 도구가 앉은 자리는 그 회의의 작업 폴더에서 실행되어, 글로 시키면 엑셀·PPT·워드 같은 파일을 직접 만들고 고칩니다. 모델 서비스가 앉은 자리는 도구가 없어 파일을 만들지 못하고 의견과 글만 냅니다. 파일에 들어갈 내용은 답 글에 씁니다.
 - "작성 맡기기"에서는 회의의 자리(꺼 둔 자리와 간사 포함) 하나나 회의에 없는 모델 하나를 작성자로 고르고, 회의록·워드·엑셀·PPT 가운데 만들 것을 고른 뒤 필요하면 추가 지시를 적습니다. 작성자는 그때까지의 발언을 모두 받습니다. 워드·엑셀·PPT 는 명령줄 도구에만 맡길 수 있고, 모델 서비스에는 회의록(글)만 맡길 수 있습니다. 자동 회의가 도는 동안에는 같은 버튼으로 결론을 쓸 작성자를 정해 둡니다.
 - 발언하는 동안 작업 폴더에 생기거나 바뀐 파일은 그 답 아래에 나오고, 머리줄의 자료 버튼에서 전체 목록을 보고 내려받을 수 있습니다. 도구가 남긴 숨김 파일과 임시 파일은 보이지 않습니다. 마크다운·텍스트·PDF·이미지 파일은 이름을 누르면 오른쪽 미리보기 창에서 열리고(Esc 나 X 로 닫음), 그 밖의 파일은 내려받습니다. "동시에" 차례에서 어느 답이 만들었는지 가릴 수 없는 파일은 "이 차례에서 나온 파일"로 따로 표시됩니다.
-- 작업 폴더는 회의마다 하나이고 위치는 `~/.multi-model-chat/work/<대화 ID 앞 8자>` 입니다(뿌리는 `MMC_WORK_DIR` 로 바꿉니다). 답에 적힌 절대 경로로 직접 열 수도 있습니다.
+- 작업 폴더는 회의마다 하나이고 위치는 `~/.multi-agent-chat/work/<대화 ID 앞 8자>` 입니다(뿌리는 `MMC_WORK_DIR` 로 바꿉니다). 답에 적힌 절대 경로로 직접 열 수도 있습니다.
 - 예: 여러 모델과 여행 계획을 의논하기.
 
 ### 단계 진행
@@ -137,14 +137,14 @@ MMC_OPENAI_BASE_URL=http://localhost:11434/v1 MMC_OPENAI_MODEL=<모델 이름> n
 
 ```sh
 git clone <이 저장소 주소>
-cd multi-model-chat
+cd multi-agent-chat
 npm install
 npm run build
 npm start
 ```
 
 - 도구(`claude`, `codex`, `copilot` 등)는 그 컴퓨터에 설치하고 그 컴퓨터에서 로그인합니다. 로그인은 컴퓨터 사이에 옮겨지지 않습니다.
-- 설정(`settings.json`, API 키 포함)과 대화 기록(SQLite)은 각 컴퓨터의 `~/.multi-model-chat/` 에 따로 쌓입니다. 저장소에는 들어가지 않습니다. 옮기려면 서버를 끈 상태에서 이 폴더를 직접 복사합니다(API 키가 들어 있으니 안전한 방법으로).
+- 설정(`settings.json`, API 키 포함)과 대화 기록(SQLite)은 각 컴퓨터의 `~/.multi-agent-chat/` 에 따로 쌓입니다. 저장소에는 들어가지 않습니다. 옮기려면 서버를 끈 상태에서 이 폴더를 직접 복사합니다(API 키가 들어 있으니 안전한 방법으로).
 - 운영체제: macOS 에서 확인했습니다. Linux 는 같은 방식으로 돌 것으로 보지만 확인하지 않았습니다. Windows 에서는 npm 으로 설치한 도구(`.cmd` 파일)를 셸 없이 띄웁니다. npm 이 만든 파일을 읽어 그 안의 프로그램을 바로 실행하므로, 질문 글의 특수문자와 줄바꿈이 그대로 넘어갑니다. Windows 명령줄은 3만 2천 자 남짓으로 길이가 정해져 있어서, 그보다 긴 질문은 Claude Code 와 Codex 에는 표준 입력으로 넘기고 다른 도구에는 보내지 않고 오류로 알립니다. 실제 Windows PC 에서는 아직 확인하지 않았습니다. PowerShell 에서 환경변수는 `$env:MMC_OPENAI_BASE_URL="http://localhost:11434/v1"; npm start` 처럼 줍니다.
 - 한 컴퓨터에서 돌린 서버를 다른 컴퓨터의 브라우저로 여는 것은 권하지 않습니다(아래 "안전"). 서버는 `127.0.0.1` 에만 열리므로, 꼭 필요하면 아래 "Tailscale 안에서만 열기"처럼 나만 들어올 수 있는 사설망을 씁니다.
 
@@ -165,7 +165,7 @@ npm start
 
 ## 데이터가 저장되는 곳
 
-기본 위치는 `~/.multi-model-chat/` 입니다.
+기본 위치는 `~/.multi-agent-chat/` 입니다(예전 이름의 `~/.multi-model-chat/` 폴더가 있으면 그 폴더를 그대로 씁니다).
 
 - `chat.sqlite3`: 대화, 질문, 답, 회의 기록
 - `uploads/`: 붙인 사진과 파일
@@ -187,9 +187,9 @@ npm start
   - Antigravity: `agy -p <글> --output-format stream-json --mode auto --add-dir <작업 폴더>`
   - Grok Build: `grok -p <글> --output-format stream-json --permission-mode auto --cwd <작업 폴더>`
   - GitHub Copilot: `copilot -p <글> --output-format json --allow-all-tools --assisted-approval --no-ask-user --no-auto-update --add-dir <작업 폴더>`
-  - Hermes Agent: `hermes chat -q <글> --format stream-json --in <작업 폴더> --source multi-model-chat`
+  - Hermes Agent: `hermes chat -q <글> --format stream-json --in <작업 폴더> --source multi-agent-chat`
   - OpenClaw: `openclaw agent exec --cwd <작업 폴더> --json [--model <모델>] [--thinking <강도>] -- <글>`
-- 일반 채팅의 작업 폴더는 기본이 `~/.multi-model-chat/work/chat` 입니다. `MMC_CWD` 로 다른 폴더를 주면 도구가 그 폴더의 파일을 고칠 수 있습니다.
+- 일반 채팅의 작업 폴더는 기본이 `~/.multi-agent-chat/work/chat` 입니다. `MMC_CWD` 로 다른 폴더를 주면 도구가 그 폴더의 파일을 고칠 수 있습니다.
 - 회의와 단계 진행에서는 도구가 그 대화의 작업 폴더(`work/<대화 ID 앞 8자>`)를 현재 폴더로 해서 실행되고, Codex 에는 `-c sandbox_workspace_write.network_access=true` 가 더 붙어 네트워크를 쓸 수 있습니다.
 - 이 앱은 위 인자 말고 도구를 따로 가두지 않습니다. 작업 폴더 밖의 파일을 고치거나 명령을 실행할 수 있는지는 각 도구의 권한 방식(Codex 의 `workspace-write`, Claude Code 와 Antigravity 의 auto)에 달려 있습니다. 도구가 이 컴퓨터의 다른 파일도 고칠 수 있다고 보고 쓰십시오.
 - 회의 요청문에는 "메일 같은 외부 발송과 삭제는 사용자가 직접 시킨 것만 한다"고 적어 보냅니다. 이것은 모델에게 하는 지시이지 막는 장치가 아닙니다.
@@ -201,7 +201,7 @@ npm start
 
 모두 선택입니다. 도구 사용 여부, 기본 모델, 서버 주소 같은 값은 설정 화면에서 저장한 것이 환경변수보다 우선합니다.
 
-- `MMC_HOME`: 데이터 폴더. 기본 `~/.multi-model-chat`
+- `MMC_HOME`: 데이터 폴더. 기본 `~/.multi-agent-chat`(예전 이름의 `~/.multi-model-chat/` 폴더가 있으면 그 폴더를 그대로 씁니다)
 - `MMC_DB`: SQLite 파일 경로. 기본 `<MMC_HOME>/chat.sqlite3`
 - `MMC_UPLOAD_DIR`: 첨부 폴더. 기본 `<MMC_HOME>/uploads`
 - `MMC_WORK_DIR`: 작업 폴더의 뿌리. 기본 `<MMC_HOME>/work`

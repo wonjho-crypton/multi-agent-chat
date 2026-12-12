@@ -71,7 +71,7 @@ describe("Hermes Agent 출력(2026-12-12 실측 형식)", () => {
   });
   it("실행 명령: 비대화형 stream-json, 작업 폴더, 모델·강도·이어가기", () => {
     const { args } = buildCliCommand("hermes", "/bin/hermes", "질문", "/work", "sess-9", "/tmp/x", { model: "m1", effort: "high" });
-    assert.deepEqual(args.slice(0, 9), ["chat", "-q", "질문", "--format", "stream-json", "--in", "/work", "--source", "multi-model-chat"]);
+    assert.deepEqual(args.slice(0, 9), ["chat", "-q", "질문", "--format", "stream-json", "--in", "/work", "--source", "multi-agent-chat"]);
     assert.deepEqual(args.slice(-6), ["-m", "m1", "--reasoning", "high", "--resume", "sess-9"]);
   });
   it("상태: 모델 줄이 있으면 준비됨, 그 모델이 기본 모델", () => {

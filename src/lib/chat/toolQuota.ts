@@ -267,7 +267,7 @@ export function runCodexRateLimitsCommand(bin: string, env: NodeJS.ProcessEnv, t
         }
       }
     });
-    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "multi-model-chat", version: "0.1" } } })}\n`);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "multi-agent-chat", version: "0.1" } } })}\n`);
   });
 }
 

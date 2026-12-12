@@ -18,8 +18,8 @@ export const UPDATE_LIMITS = {
   timeoutMs: 5_000,
 } as const;
 
-export const RELEASES_PAGE = "https://github.com/wonjho-crypton/multi-model-chat/releases";
-const LATEST_URL = "https://api.github.com/repos/wonjho-crypton/multi-model-chat/releases/latest";
+export const RELEASES_PAGE = "https://github.com/wonjho-crypton/multi-agent-chat/releases";
+const LATEST_URL = "https://api.github.com/repos/wonjho-crypton/multi-agent-chat/releases/latest";
 
 interface Stored {
   checkedAt: string;
@@ -86,7 +86,7 @@ export function isNewer(a: string, b: string): boolean {
 async function fetchLatest(): Promise<{ latest: string; url: string } | null> {
   try {
     const res = await fetch(process.env.MMC_UPDATE_URL || LATEST_URL, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "multi-model-chat" },
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "multi-agent-chat" },
       signal: AbortSignal.timeout(UPDATE_LIMITS.timeoutMs),
     });
     if (!res.ok) return null;

@@ -5,7 +5,7 @@
 //
 // - 서버가 이미 떠 있으면(npm start 등) 그 서버에 창만 열고, 창을 닫아도 그 서버는 끄지 않는다.
 // - 창을 닫을 때 답하는 중인 도구가 있으면 그 답이 끝날 때까지 서버를 둔 뒤 끈다.
-// - 데이터 폴더(~/.multi-model-chat)는 브라우저로 쓸 때와 같다. 앱 창은 그 안의 app-window 폴더를 브라우저 프로필로 쓴다.
+// - 데이터 폴더(~/.multi-agent-chat, 옛 이름의 ~/.multi-model-chat 만 있으면 그 폴더)는 브라우저로 쓸 때와 같다. 앱 창은 그 안의 app-window 폴더를 브라우저 프로필로 쓴다.
 // - 이 파일은 빌드 없이 node 로 바로 돈다(TypeScript 를 쓰지 않는다).
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -15,7 +15,10 @@ import path from "node:path";
 const ROOT = path.resolve(import.meta.dirname, "..");
 const PORT = Number(process.env.MMC_PORT ?? 3210);
 const ADDRESS = `http://127.0.0.1:${PORT}`;
-const HOME = process.env.MMC_HOME ?? path.join(os.homedir(), ".multi-model-chat");
+// src/lib/chat/paths.ts 의 defaultHome 과 같은 규칙.
+const NEW_HOME = path.join(os.homedir(), ".multi-agent-chat");
+const OLD_HOME = path.join(os.homedir(), ".multi-model-chat");
+const HOME = process.env.MMC_HOME || (!fs.existsSync(NEW_HOME) && fs.existsSync(OLD_HOME) ? OLD_HOME : NEW_HOME);
 const LOG = path.join(HOME, "app-window.log");
 const LOCK = path.join(HOME, "app-window.lock");
 const PROFILE = path.join(HOME, "app-window");
@@ -37,7 +40,7 @@ function tell(message) {
   if (isWin && process.argv.includes(HIDDEN_FLAG)) {
     const text = message.replace(/'/g, "''");
     try {
-      execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show('${text}', 'Multi Model Chat') | Out-Null`], { windowsHide: true });
+      execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show('${text}', 'Multi Agent Chat') | Out-Null`], { windowsHide: true });
     } catch { /* 알림 창을 못 띄우면 기록만 남는다 */ }
   } else {
     console.error(message);

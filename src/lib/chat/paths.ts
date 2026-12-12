@@ -1,12 +1,20 @@
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 /**
- * 데이터 위치. 모두 MMC_HOME(기본 ~/.multi-model-chat) 아래에 둔다.
+ * 데이터 위치. 모두 MMC_HOME(기본 ~/.multi-agent-chat) 아래에 둔다.
  * 항목별 환경변수(MMC_DB, MMC_UPLOAD_DIR, MMC_WORK_DIR, MMC_RUN_DIR)가 있으면 그 값을 쓴다.
+ * 앱 이름이 multi-model-chat 이던 때의 폴더(~/.multi-model-chat)만 있으면 그 폴더를 그대로 쓴다 — 옮기거나 지우지 않는다.
  */
+export function defaultHome(home: string = os.homedir(), exists: (dir: string) => boolean = fs.existsSync): string {
+  const current = path.join(home, ".multi-agent-chat");
+  const legacy = path.join(home, ".multi-model-chat");
+  return !exists(current) && exists(legacy) ? legacy : current;
+}
+
 export function mmcHome(): string {
-  return process.env.MMC_HOME || path.join(os.homedir(), ".multi-model-chat");
+  return process.env.MMC_HOME || defaultHome();
 }
 
 export function chatDbPath(): string {

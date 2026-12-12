@@ -179,3 +179,14 @@ describe("Windows: 스토어 앱 안의 도구(Codex 데스크톱 앱)", () => {
     }
   });
 });
+
+describe("데이터 폴더: 새 이름과 옛 이름", () => {
+  it("새 폴더가 기본이고, 옛 이름(~/.multi-model-chat) 폴더만 있으면 그 폴더를 그대로 쓴다", async () => {
+    const { defaultHome } = await import("../src/lib/chat/paths.ts");
+    const home = path.join(path.sep, "h");
+    const has = (...dirs: string[]) => (dir: string) => dirs.map((d) => path.join(home, d)).includes(dir);
+    assert.equal(defaultHome(home, has()), path.join(home, ".multi-agent-chat"));
+    assert.equal(defaultHome(home, has(".multi-model-chat")), path.join(home, ".multi-model-chat"));
+    assert.equal(defaultHome(home, has(".multi-model-chat", ".multi-agent-chat")), path.join(home, ".multi-agent-chat"));
+  });
+});

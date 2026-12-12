@@ -1,8 +1,8 @@
-# Multi Model Chat
+# Multi Agent Chat
 
 English · [한국어](README.ko.md)
 
-Ask Claude Code, Codex, Gemini and other AI tools the same question at once and compare their answers side by side. You can also have them hold a meeting on one topic and write up the result.
+Talk with local and frontier AI models in one window. Send one question to several of them and read the answers side by side, or open a meeting on a topic and let them exchange views. Use it to think a problem through together, brainstorm and collect ideas, and get the result as a document.
 
 It calls the AI tools you have already installed and logged in to on your computer, using those logins. You open it in your browser, and it runs only on your own computer.
 
@@ -24,13 +24,22 @@ Supported: Claude Code, Codex, Antigravity, Grok Build, GitHub Copilot, Hermes A
 - **Steps**: give each step of a task (draft → review → tidy up) to a different tool.
 - **Cost**: subscription limits and an estimated amount in dollars. OpenRouter's real charge is shown when it reports one. How amounts are estimated is in the [usage guide](docs/USAGE.md#cost-assumptions).
 
+## Let an AI agent install it
+
+If you use an agent such as Claude Code or Codex, paste this and let it do the install:
+
+```text
+Install https://github.com/wonjho-crypton/multi-agent-chat on this computer.
+Follow the README's "Quick start", build it, then open it in an app window.
+```
+
 ## Quick start
 
 You need Node.js 22.6 or later and at least one of the tools above installed and logged in.
 
 ```sh
 git clone <this repository's URL>   # from the green "Code" button on GitHub
-cd multi-model-chat
+cd multi-agent-chat
 npm install
 npm run build
 npm start
@@ -61,12 +70,12 @@ npm run build
 ## Operating systems
 
 - macOS: tested.
-- Windows: support is in the code but has not been tried on a real Windows PC yet. Tools installed with npm (`.cmd` files) are started without going through a shell, and a question too long for the Windows command line is passed to Claude Code and Codex on standard input.
+- Windows: the full test suite and a real Codex answer were checked on a Windows 11 PC. Codex installed as the Microsoft Store app is found too. Tools installed with npm (`.cmd` files) are started without going through a shell, and a question too long for the Windows command line is passed to Claude Code and Codex on standard input.
 - Linux: should work, not tested.
 
 ## Safety in one paragraph
 
-The server listens only on `127.0.0.1` and has no login of its own, so do not expose it to other devices. The tools run on your computer under your account and can create and edit files in their work folder. Chats and settings (including any API keys you enter) stay in `~/.multi-model-chat/`. Details are in the [usage guide](docs/USAGE.md#safety).
+The server listens only on `127.0.0.1` and has no login of its own, so do not expose it to other devices. The tools run on your computer under your account and can create and edit files in their work folder. Chats and settings (including any API keys you enter) stay in `~/.multi-agent-chat/` (if a folder from the old name, `~/.multi-model-chat/`, exists, that folder is used as is). Details are in the [usage guide](docs/USAGE.md#safety).
 
 ## More
 
