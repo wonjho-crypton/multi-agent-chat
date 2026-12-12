@@ -960,4 +960,10 @@ export const en: Record<MessageKey, string> = {
   "cost.estimatedUsd": "est. {usd}",
   "cli.error.timeout": "{name} timed out",
   "models.openclawNoList": "Sends with OpenClaw's configured default model. Add other models as \"provider/model\" IDs",
+  "preview.title": "Preview of {name}",
+  "preview.loading": "Loading…",
+  "preview.failed": "Couldn't read the file. Download it to open.",
+  "preview.cut": "The file is long, so only the beginning is shown. Download it for the rest.",
+  "preview.download": "Download {name}",
+  "files.preview": "Preview {name} ({kind}, {size})",
 };

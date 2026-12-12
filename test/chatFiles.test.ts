@@ -326,11 +326,14 @@ describe("회의 자료 — 내려받기 주소의 보호", () => {
     assert.ok(get({ host: "localhost:3210", origin: "http://files.example.com" }));
   });
 
-  it("바로 열리지 않게 내려받기로만 보내고, 형식 추측과 저장을 막는다", () => {
+  it("PDF 미리 보기(inline=1)만 바로 열고, 나머지는 내려받기로만 보낸다. 형식 추측과 저장을 막는다", () => {
     assert.match(source, /"X-Content-Type-Options": "nosniff"/);
-    assert.match(source, /"Content-Security-Policy": "default-src 'none'; img-src 'self'; sandbox"/);
-    assert.match(source, /`attachment; filename/);
+    assert.match(source, /: "default-src 'none'; img-src 'self'; sandbox"/);
+    // inline 은 PDF 이고 inline=1 일 때만 — HTML·SVG 는 늘 attachment + sandbox.
+    assert.match(source, /const inlinePdf = request\.nextUrl\.searchParams\.get\("inline"\) === "1" && file\.mime === "application\/pdf";/);
+    assert.match(source, /`\$\{inlinePdf \? "inline" : "attachment"\}; filename/);
+    assert.equal(source.match(/inline/g)?.length, 6, "inline 을 쓰는 곳이 늘지 않는다");
     assert.match(source, /const NO_STORE = \{ "Cache-Control": "no-store" \}/);
-    assert.doesNotMatch(source, /inline|max-age/);
+    assert.doesNotMatch(source, /max-age/);
   });
 });

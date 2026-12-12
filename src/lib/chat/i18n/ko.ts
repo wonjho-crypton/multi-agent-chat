@@ -958,6 +958,12 @@ export const ko = {
   "cost.estimatedUsd": "추정 {usd}",
   "cli.error.timeout": "{name} 실행 시간이 초과되었습니다",
   "models.openclawNoList": "OpenClaw 설정의 기본 모델로 보냅니다. 다른 모델은 \"provider/model\" 형식의 ID 로 넣으세요",
+  "preview.title": "{name} 미리 보기",
+  "preview.loading": "불러오는 중…",
+  "preview.failed": "파일을 읽지 못했습니다. 내려받아 열어 보세요.",
+  "preview.cut": "파일이 길어 앞부분만 보입니다. 전체는 내려받아 보세요.",
+  "preview.download": "{name} 내려받기",
+  "files.preview": "{name} 미리 보기 ({kind}, {size})",
 } as const;
 
 export type MessageKey = keyof typeof ko;

@@ -22,14 +22,17 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const relative = request.nextUrl.searchParams.get("path");
     if (relative === null) return NextResponse.json(listConversationFiles(id), { headers: NO_STORE });
     const file = openConversationFile(id, relative);
+    // PDF 만 미리 보기 창(iframe)에서 열 수 있게 inline 으로 보낸다. PDF 보기는 sandbox 안에서 그려지지 않아 그 줄만 뺀다.
+    // 그 밖(HTML·SVG 포함)은 늘 attachment + sandbox 다 — 이 주소에서 스크립트가 돌지 않는다.
+    const inlinePdf = request.nextUrl.searchParams.get("inline") === "1" && file.mime === "application/pdf";
     return new NextResponse(file.body, {
       status: 200,
       headers: {
         "Content-Type": file.mime,
         "Content-Length": String(file.size),
         "X-Content-Type-Options": "nosniff",
-        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
-        "Content-Security-Policy": "default-src 'none'; img-src 'self'; sandbox",
+        "Content-Disposition": `${inlinePdf ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+        "Content-Security-Policy": inlinePdf ? "default-src 'none'; frame-ancestors 'self'" : "default-src 'none'; img-src 'self'; sandbox",
         ...NO_STORE,
       },
     });

@@ -6,6 +6,7 @@ import type { ChatWorkFile, ConversationFilesResponse } from "@/lib/chat/types";
 import type { MessageKey } from "@/lib/chat/i18n/ko";
 import { ICON_BUTTON, formatBytes } from "./agentVisual";
 import { t } from "@/lib/chat/i18n";
+import { previewKind, useFilePreview } from "./FilePreview";
 
 const ICONS: readonly [RegExp, LucideIcon, MessageKey][] = [
   [/\.(xlsx?|xlsm|csv|tsv|numbers)$/i, FileSpreadsheet, "files.kind.sheet"],
@@ -42,10 +43,29 @@ export function workFileCount(data: ConversationFilesResponse): string {
 const LINK_CLASS =
   "inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7";
 
-/** 파일 하나: 형식 아이콘 · 이름 · 크기. 누르면 내려받는다. 긴 이름은 끝을 자른다(전체는 title). */
+/** 파일 하나: 형식 아이콘 · 이름 · 크기. 미리 볼 수 있는 형식(md·글·PDF·사진)은 오른쪽 창에서 열고, 그 밖은 내려받는다. 긴 이름은 끝을 자른다(전체는 title). */
 function WorkFileLink({ conversationId, file, className = "" }: { conversationId: string; file: ChatWorkFile; className?: string }) {
   const { Icon, kind } = fileIcon(file.name);
   const size = formatBytes(file.size);
+  const openPreview = useFilePreview();
+  const url = workFileUrl(conversationId, file.path);
+  if (openPreview && previewKind(file.name)) {
+    return (
+      <button
+        type="button"
+        onClick={() => openPreview({ conversationId, file, url })}
+        className={`${LINK_CLASS} text-left ${className}`}
+        style={{ color: "var(--chat-text)" }}
+        title={`${file.path} · ${size}`}
+        aria-label={t("files.preview", { name: file.name, kind, size })}
+        data-role="file-preview-open"
+      >
+        <Icon size={14} aria-hidden="true" className="shrink-0" style={{ color: "var(--chat-accent)" }} />
+        <span className="min-w-0 truncate font-medium">{file.name}</span>
+        <span className="shrink-0 text-[10px] tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{size}</span>
+      </button>
+    );
+  }
   return (
     <a
       href={workFileUrl(conversationId, file.path)}
