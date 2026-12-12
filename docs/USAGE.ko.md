@@ -6,7 +6,7 @@
 
 - Node.js 22.6 이상
 - 쓰려는 도구를 각자 설치합니다: `claude`, `codex`, `agy`, 그리고 있으면 `grok`(Grok Build), `copilot`(GitHub Copilot CLI), `hermes`(Hermes Agent), `openclaw`(OpenClaw). 이 앱은 도구를 설치하지 않습니다.
-- GitHub Copilot 은 `copilot login`(GitHub 계정 로그인)으로 로그인합니다. 이 앱은 `gh` 의 토큰을 가져다 쓰지 않습니다. Hermes Agent 는 로그인 명령이 없고 `hermes status` 에 모델이 보이면 쓸 수 있습니다. OpenClaw 는 자체 명령으로 모델·제공자를 설정해 두고, 이 앱은 `openclaw agent exec` 만 실행합니다. OpenClaw 는 아직 실제 설치본으로 확인하지 않았습니다.
+- GitHub Copilot 은 `copilot login`(GitHub 계정 로그인)으로 로그인합니다. 이 앱은 `gh` 의 토큰을 가져다 쓰지 않습니다. Hermes Agent 는 로그인 명령이 없고 `hermes status` 에 모델이 보이면 쓸 수 있습니다. OpenClaw 는 자체 명령으로 모델·제공자를 설정해 두고, 이 앱은 `openclaw agent exec` 를 실행하고 모델 목록은 `openclaw models list --json` 에서 읽습니다. 지금 OpenClaw(2026.12.x)는 Node.js 24.16 이상이 필요합니다. Node 22 에서는 npm 이 `agent exec` 가 없는 옛 버전을 설치합니다. 다른 맥에서 OpenClaw 2026.12.9 와 로컬 oMLX 모델로 확인했습니다.
 - 도구의 로그인(구독)은 터미널에서 미리 해 두거나 설정 화면의 "로그인"으로 합니다. 이 버튼은 그 도구의 로그인 명령(`claude auth login`, `codex login`, `agy login`)을 그대로 실행할 뿐이고, 로그인은 각 회사의 화면에서 끝납니다. 이 앱은 토큰이나 인증 파일을 읽지도, 저장하지도, 전달하지도 않습니다.
 - PATH 에서 찾지 못한 도구는 화면에 "설치 안 됨"으로 나오고 고를 수 없습니다. 하나만 있어도 쓸 수 있습니다.
 - 모델 서비스는 선택입니다. Ollama, LM Studio, OpenRouter, OpenAI, Anthropic, Google Gemini 처럼 OpenAI 호환 주소(`/chat/completions`)를 가진 서버를 설정 화면에서 여러 개 추가할 수 있습니다. 추가한 서비스는 도구와 나란히 고를 수 있습니다.

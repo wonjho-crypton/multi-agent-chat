@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildCliCommand, parseCliLine, parseOpenclawOutput } from "../src/lib/chat/cliStream.ts";
-import { parseCopilotSession, parseGrokModels, parseHermesStatus } from "../src/lib/chat/models.ts";
+import { parseCopilotSession, parseGrokModels, parseHermesStatus, parseOpenclawModels } from "../src/lib/chat/models.ts";
 import { parseLoginStatus } from "../src/lib/chat/toolLogin.ts";
 import { isFreeModelItem } from "../src/lib/chat/openaiCompat.ts";
 import { prefModels, sanitizePreference, toSelections, toggleModel } from "../src/lib/chat/clientState.ts";
@@ -172,7 +172,7 @@ describe("대화 즐겨찾기", () => {
   });
 });
 
-// OpenClaw 는 이 컴퓨터에 설치돼 있지 않다 — 봉투 모양은 openclaw 2026.11.13 docs/cli/agent.md 에 적힌 예시 그대로다(실제 출력 아님).
+// 첫 봉투는 openclaw 2026.11.13 docs/cli/agent.md 의 예시 모양이다. 실측 출력은 아래 "실측" 시험에 있다.
 describe("OpenClaw agent exec --json", () => {
   const envelope = {
     ok: true, status: "ok", final: "안녕하세요", payloads: [{ text: "안녕하세요" }],
@@ -197,6 +197,31 @@ describe("OpenClaw agent exec --json", () => {
     assert.deepEqual(final, { kind: "final", text: null, isError: true, errorText: "No API key" });
     const timeout = parseCliLine("openclaw", JSON.stringify({ ok: false, status: "timeout" })).find((r) => r.kind === "final");
     assert.equal(timeout?.kind === "final" && timeout.isError, true);
+  });
+  // 아래 두 출력은 2026-12-12 다른 맥에 설치한 openclaw 2026.12.9 에서 실제로 받은 것이다(oMLX 의 Qwen3.8-Flash 연결, 세션 ID·글만 줄임).
+  it("실측 봉투(2026.12.9): provider/model, 사용량, 답", () => {
+    const real = `[agent/embedded] warning line\n${JSON.stringify({
+      ok: true, status: "ok", final: "안녕하세요, OpenClaw 어시스턴트입니다.", payloads: [{ text: "안녕하세요, OpenClaw 어시스턴트입니다.", mediaUrl: null }],
+      usage: { usageReport: { state: "available" }, input: 7138, output: 60, cacheRead: 0, cacheWrite: 0, reasoningTokens: 21, total: 7198 },
+      codeModeEngaged: false, assistantTurns: 1, bridgeCalls: { search: 0, describe: 0, call: 0 },
+      model: "Qwen3.8-Flash-Next-oQ4e-mtp", provider: "omlx", sessionId: "d3eb",
+    }, null, 2)}\n`;
+    assert.deepEqual(parseOpenclawOutput(real), [
+      { kind: "model", model: "omlx/Qwen3.8-Flash-Next-oQ4e-mtp" },
+      { kind: "usage", usage: { inputTokens: 7138, outputTokens: 60 } },
+      { kind: "final", text: "안녕하세요, OpenClaw 어시스턴트입니다.", isError: false, errorText: null },
+    ]);
+  });
+  it("실측 모델 목록(models list --json): key 가 ID, default 태그가 기본, 쓸 수 없는 모델은 뺀다", () => {
+    const list = parseOpenclawModels(JSON.stringify({ count: 3, models: [
+      { key: "omlx/Qwen3.8-Flash-Next-oQ4e-mtp", name: "Qwen3.8 Flash", input: "text", contextWindow: 262144, local: true, available: true, tags: ["default"] },
+      { key: "llama-cpp/gemma-4-e4b-it-q4_k_m", name: "Gemma 4 E4B (Q4_K_M)", input: "text", contextWindow: 65536, contextTokens: 32768, local: true, available: true, tags: [] },
+      { key: "openai/gpt-x", name: "GPT X", available: false, tags: [] },
+    ] }));
+    assert.equal(list.defaultModel, "omlx/Qwen3.8-Flash-Next-oQ4e-mtp");
+    assert.deepEqual(list.models.map((m) => [m.id, m.label, m.context?.tokens]), [["omlx/Qwen3.8-Flash-Next-oQ4e-mtp", "Qwen3.8 Flash", 262144], ["llama-cpp/gemma-4-e4b-it-q4_k_m", "Gemma 4 E4B (Q4_K_M)", 32768]]);
+    assert.equal(parseOpenclawModels("").models.length, 0);
+    assert.ok(parseOpenclawModels("not json").modelsNote);
   });
   it("명령: agent exec, 작업 폴더, 모델, 생각 수준, 글은 -- 뒤", () => {
     const { args } = buildCliCommand("openclaw", "/bin/openclaw", "-질문", "/work", "ignored", "/tmp/x", { model: "anthropic/claude-x", effort: "high" });

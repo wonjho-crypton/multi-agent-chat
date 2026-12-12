@@ -959,7 +959,7 @@ export const en: Record<MessageKey, string> = {
   "hint.writer": "Asks one participant to write up the meeting as a document or file.",
   "cost.estimatedUsd": "est. {usd}",
   "cli.error.timeout": "{name} timed out",
-  "models.openclawNoList": "Sends with OpenClaw's configured default model. Add other models as \"provider/model\" IDs",
+  "models.openclawNoList": "Could not read OpenClaw's model list (openclaw models list), so it sends with OpenClaw's configured default model. Add other models in settings as \"provider/model\" IDs",
   "preview.title": "Preview of {name}",
   "preview.loading": "Loading…",
   "preview.failed": "Couldn't read the file. Download it to open.",

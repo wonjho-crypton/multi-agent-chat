@@ -957,7 +957,7 @@ export const ko = {
   "hint.writer": "참석자 한 명에게 회의 결과를 문서·파일로 정리하게 맡깁니다.",
   "cost.estimatedUsd": "추정 {usd}",
   "cli.error.timeout": "{name} 실행 시간이 초과되었습니다",
-  "models.openclawNoList": "OpenClaw 설정의 기본 모델로 보냅니다. 다른 모델은 \"provider/model\" 형식의 ID 로 넣으세요",
+  "models.openclawNoList": "OpenClaw 모델 목록(openclaw models list)을 읽지 못해 OpenClaw 설정의 기본 모델로 보냅니다. 다른 모델은 설정에서 \"provider/model\" 형식의 ID 를 더하세요",
   "preview.title": "{name} 미리 보기",
   "preview.loading": "불러오는 중…",
   "preview.failed": "파일을 읽지 못했습니다. 내려받아 열어 보세요.",

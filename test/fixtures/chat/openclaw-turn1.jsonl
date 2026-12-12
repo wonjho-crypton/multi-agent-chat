@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "status": "ok",
+  "final": "주말에는 책을 읽어 보세요.",
+  "payloads": [
+    {
+      "text": "주말에는 책을 읽어 보세요.",
+      "mediaUrl": null
+    }
+  ],
+  "usage": {
+    "usageReport": {
+      "state": "available"
+    },
+    "input": 7138,
+    "output": 60,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "reasoningTokens": 21,
+    "total": 7198
+  },
+  "codeModeEngaged": false,
+  "assistantTurns": 1,
+  "bridgeCalls": {
+    "search": 0,
+    "describe": 0,
+    "call": 0
+  },
+  "model": "Qwen3.8-Flash-Next-oQ4e-mtp",
+  "provider": "omlx",
+  "sessionId": "d3eb7c9d"
+}

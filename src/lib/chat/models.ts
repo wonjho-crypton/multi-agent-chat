@@ -304,6 +304,50 @@ export function hermesModels(bin: string, cwd: string, env: NodeJS.ProcessEnv): 
   return inflight;
 }
 
+/* ---------- OpenClaw: `openclaw models list --json` ---------- */
+
+/**
+ * `openclaw models list --json` 의 출력(2026-12-12 실측, openclaw 2026.12.9): { count, models: [{ key: "provider/model", name, contextWindow, contextTokens?, available, tags: ["default"]? }] }.
+ * key 를 그대로 `--model` 로 보낸다. available 이 false 인 모델은 뺀다. tags 에 default 가 있으면 기본 모델이다.
+ */
+export function parseOpenclawModels(text: string): ModelList {
+  let raw: unknown;
+  try { raw = JSON.parse(text.slice(Math.max(0, text.indexOf("{")))); } catch { raw = null; }
+  const items = raw && typeof raw === "object" && Array.isArray((raw as { models?: unknown }).models) ? (raw as { models: unknown[] }).models : [];
+  const models: ChatTargetModel[] = [];
+  let defaultModel: string | undefined;
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as { key?: unknown; name?: unknown; contextWindow?: unknown; contextTokens?: unknown; available?: unknown; tags?: unknown };
+    if (typeof row.key !== "string" || !row.key || row.available === false || models.some((m) => m.id === row.key)) continue;
+    const tokens = [row.contextTokens, row.contextWindow].find((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
+    models.push({ id: row.key, label: typeof row.name === "string" && row.name ? row.name : row.key, ...(tokens ? { context: { tokens, source: "list" as const } } : {}) });
+    if (!defaultModel && Array.isArray(row.tags) && row.tags.includes("default")) defaultModel = row.key;
+  }
+  return models.length ? { models, ...(defaultModel ? { defaultModel } : {}) } : { models: [], modelsNote: t("models.openclawNoList") };
+}
+
+declare global {
+  var __mmcOpenclawModels: { at: number; ok: boolean; list: ModelList; inflight: Promise<ModelList> | null } | undefined;
+}
+
+export function openclawModels(bin: string, cwd: string, env: NodeJS.ProcessEnv): Promise<ModelList> {
+  const now = Date.now();
+  const cached = globalThis.__mmcOpenclawModels;
+  if (cached?.inflight) return cached.inflight;
+  if (cached && now - cached.at < (cached.ok ? AGY_CACHE_MS : AGY_FAIL_CACHE_MS)) return Promise.resolve(cached.list);
+  const inflight = new Promise<string>((resolve) => {
+    const child = execFile(bin, ["models", "list", "--json"], { cwd, env, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => resolve(error ? "" : String(stdout)));
+    child.stdin?.end();
+  }).then((text) => {
+    const list = parseOpenclawModels(text);
+    globalThis.__mmcOpenclawModels = { at: Date.now(), ok: list.models.length > 0, list, inflight: null };
+    return list;
+  });
+  globalThis.__mmcOpenclawModels = { at: now, ok: false, list: cached?.list ?? { models: [] }, inflight };
+  return inflight;
+}
+
 /* ---------- Copilot CLI: ACP(`copilot --acp`) 로 로그인 여부와 모델 목록 ---------- */
 
 /**

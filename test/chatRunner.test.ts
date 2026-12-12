@@ -162,6 +162,28 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it("OpenClaw: 여러 줄로 찍힌 봉투에서도 답·답한 모델·사용량을 남긴다(2026-12-12 실측 모양)", async () => {
+    const savedBin = process.env.MMC_OPENCLAW_BIN;
+    fs.writeFileSync(path.join(binDir, "openclaw"), FAKE_CLI, { mode: 0o755 });
+    process.env.MMC_OPENCLAW_BIN = path.join(binDir, "openclaw");
+    // OpenClaw 는 끝날 때 봉투를 한꺼번에 찍는다 — 마지막 따라잡기에서 모든 줄을 한 번에 읽는 경우(사용량이 빠졌던 경우)를 만든다.
+    setMode("normal", "0");
+    try {
+      const conv = service.createConversation();
+      await service.sendTurn(conv.id, { text: "추천해 줘", targets: [{ id: "openclaw" }], clientRequestId: rid() });
+      const snap = await waitRunsDone(conv.id);
+      const run = snap.runs[0];
+      assert.equal(run.status, "done");
+      assert.equal(run.text, "주말에는 책을 읽어 보세요.");
+      assert.equal(run.servedModel, "omlx/Qwen3.8-Flash-Next-oQ4e-mtp");
+      assert.equal(run.usage?.inputTokens, 7138);
+      assert.equal(run.usage?.outputTokens, 60);
+    } finally {
+      if (savedBin === undefined) delete process.env.MMC_OPENCLAW_BIN;
+      else process.env.MMC_OPENCLAW_BIN = savedBin;
+    }
+  });
+
   it("세 대상 한 번 실행: 기록 id 엄격 증가, delta 합 = 최종 답, 세션 저장, 이어가기 인자·앞 대화 붙이기", async () => {
     const conv = service.createConversation();
     assert.equal(conv.title, "새 대화");

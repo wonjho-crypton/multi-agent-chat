@@ -52,7 +52,7 @@ import {
   type TranscriptEntry,
 } from "./meetingPlan.ts";
 import { reportedContexts, withModelContext } from "./modelContext.ts";
-import { agyModels, claudeModels, codexModels, copilotProbe, grokModels, hermesModels, runAgyModelsCommand, type ModelList } from "./models.ts";
+import { agyModels, claudeModels, codexModels, copilotProbe, grokModels, hermesModels, openclawModels, runAgyModelsCommand, type ModelList } from "./models.ts";
 import { accountDir, accountName, selectedAccount } from "./accounts.ts";
 import {
   catchUp,
@@ -197,8 +197,8 @@ export async function detectTarget(id: ChatToolId, opts: { quick?: boolean } = {
   // Copilot CLI 는 모델 목록을 명령으로 주지 않는다 — ACP 세션을 열어 받은 목록을 쓴다(로그인돼 있을 때만 온다). 설정에서 모델 ID 를 더 넣을 수 있다.
   else if (id === "copilot") list = (await copilotProbe(bin, os.tmpdir(), cliEnv())).list;
   else if (id === "hermes") list = await hermesModels(bin, spawnCwdFor("hermes", defaultChatCwd()), cliEnv());
-  // OpenClaw: 모델 목록 명령의 출력 형식을 확인하지 못했다 — OpenClaw 설정의 기본 모델로 보내고, 설정에서 "provider/model" ID 를 넣을 수 있다.
-  else if (id === "openclaw") list = { models: [], modelsNote: t("models.openclawNoList") };
+  // OpenClaw: `openclaw models list --json` 에 나온 모델(OpenClaw 에 연결해 둔 것)을 고를 수 있다. 읽지 못하면 기본 모델로 보내고, 설정에서 "provider/model" ID 를 넣을 수 있다.
+  else if (id === "openclaw") list = await openclawModels(bin, spawnCwdFor("openclaw", defaultChatCwd()), cliEnv());
   else {
     const pending = agyModels(() => runAgyModelsCommand(bin, spawnCwdFor("agy", defaultChatCwd()), cliEnv()));
     if (opts.quick) {

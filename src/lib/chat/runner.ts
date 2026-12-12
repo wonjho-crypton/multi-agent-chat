@@ -550,7 +550,8 @@ function cliOutcome(run: RunRow, code: number, files: ReturnType<typeof runFiles
       for (const rec of records) {
         if (rec.kind === "final") env = { text: rec.text, isError: rec.isError, errorText: rec.errorText };
         else if (rec.kind === "model" && patch.servedModel === undefined && !run.servedModel) patch = { ...patch, servedModel: rec.model };
-        else if (rec.kind === "usage" && patch.usage === undefined && !run.usage) patch = { ...patch, usage: rec.usage };
+        // 줄 단위 읽기(applyRecords)가 사용량을 null 로 채워 두므로 "없음"으로 보고 봉투의 값을 얹는다(2026-12-12 실측 출력에서 사용량이 빠졌던 원인).
+        else if (rec.kind === "usage") patch = { ...patch, usage: { ...(patch.usage ?? run.usage ?? {}), ...rec.usage } };
       }
     }
     answer = env && !env.isError && env.text ? env.text : null;
