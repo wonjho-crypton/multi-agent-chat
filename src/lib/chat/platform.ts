@@ -4,6 +4,12 @@ import os from "node:os";
 import path from "node:path";
 
 /**
+ * node 로 띄울 것(npm 의 .cmd 가 "node" 를 부르는 경우, .js 스크립트)은 이 서버를 돌리는 node 로 띄운다.
+ * PATH 에서 node 를 찾지 않는다 — 압축만 풀어 쓰는 node 처럼 PATH 에 없을 수 있다(Windows 실기기에서 확인).
+ */
+const NODE = process.execPath;
+
+/**
  * 운영체제마다 다른 부분(도구 찾기·띄우기·끄기)을 한곳에 모은다.
  * Windows 에서 npm 으로 설치한 도구는 .cmd 파일이라 그대로 띄울 수 없고(셸을 거치면 질문 글의 특수문자·줄바꿈이 깨진다),
  * 프로세스 묶음을 음수 pid 로 끌 수도 없다. 여기서는 셸을 거치지 않는 길만 쓴다.
@@ -114,11 +120,11 @@ export function parseCmdShim(text: string, shimDir: string): { program: string; 
   if (viaNode) {
     if (!resolved.length) return null;
     const localNode = path.win32.join(shimDir, "node.exe");
-    return { program: fs.existsSync(localNode) ? localNode : "node", preArgs: resolved };
+    return { program: fs.existsSync(localNode) ? localNode : NODE, preArgs: resolved };
   }
   if (!resolved.length) return null;
   const [program, ...preArgs] = resolved;
-  if (SCRIPT_EXT.has(path.extname(program).toLowerCase())) return { program: "node", preArgs: [program, ...preArgs] };
+  if (SCRIPT_EXT.has(path.extname(program).toLowerCase())) return { program: NODE, preArgs: [program, ...preArgs] };
   return { program, preArgs };
 }
 
@@ -130,7 +136,7 @@ export class UnsupportedLauncherError extends Error {}
  */
 export function launchSpec(bin: string, args: readonly string[], platform: Platform = process.platform): { command: string; args: string[] } {
   const ext = path.extname(bin).toLowerCase();
-  if (SCRIPT_EXT.has(ext)) return { command: "node", args: [bin, ...args] };
+  if (SCRIPT_EXT.has(ext)) return { command: NODE, args: [bin, ...args] };
   if (!isWindows(platform)) return { command: bin, args: [...args] };
   if (ext === ".cmd" || ext === ".bat") {
     let text = "";

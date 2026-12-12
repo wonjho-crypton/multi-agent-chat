@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { removeTemp } from "./fakeCli.ts";
 import { buildCliCommand, parseCliLine, parseOpenclawOutput } from "../src/lib/chat/cliStream.ts";
 import { parseCopilotSession, parseGrokModels, parseHermesStatus, parseOpenclawModels } from "../src/lib/chat/models.ts";
 import { parseLoginStatus } from "../src/lib/chat/toolLogin.ts";
@@ -155,7 +156,7 @@ describe("대화 즐겨찾기", () => {
   });
   after(() => {
     process.env = saved;
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   });
   it("고정한 대화가 맨 위에 오고, 고정만 바꾸면 마지막으로 바뀐 때를 건드리지 않는다. true/false 가 아니면 거절", async () => {
     const service = await import("../src/lib/chat/service.ts");

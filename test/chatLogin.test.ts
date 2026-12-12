@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { writeFakeCli } from "./fakeCli.ts";
+import { fakeBinPath, removeTemp, writeFakeCli } from "./fakeCli.ts";
 import { setLanguageSource } from "../src/lib/chat/i18n/index.ts";
 import { isLocalRequest, requestGuard } from "../src/lib/chat/requestGuard.ts";
 import { failureDetail, loginUrlIn, parseLoginStatus, scrubOutput } from "../src/lib/chat/toolLogin.ts";
@@ -105,19 +105,21 @@ describe("도구 로그인 — 가짜 도구로 실행", () => {
     }
     process.env.MMC_HOME = path.join(root, "home");
     login = await import("../src/lib/chat/toolLogin.ts");
+    // 남은 한도 읽기가 늦어도(Windows 는 도구를 띄우는 데 오래 걸린다) 이 시험들은 그 값을 기다린다.
+    login.setQuotaWaitForTests(10_000);
   });
 
   beforeEach(async () => {
     await login.resetLoginState();
     for (const name of fs.readdirSync(bin)) if (name.includes("-")) fs.rmSync(path.join(bin, name));
-    for (const tool of TOOLS) process.env[`MMC_${tool.toUpperCase()}_BIN`] = path.join(bin, tool);
+    for (const tool of TOOLS) process.env[`MMC_${tool.toUpperCase()}_BIN`] = fakeBinPath(bin, tool);
   });
 
   after(async () => {
     await login.resetLoginState();
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   });
 
   it("상태: 세 도구의 로그인됨·로그인 필요·설치 안 됨·시간 초과", async () => {
@@ -234,7 +236,7 @@ describe("첫 실행 판단", () => {
   after(() => {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   });
 
   it("저장한 설정도 대화도 없을 때만 첫 실행이다", async () => {

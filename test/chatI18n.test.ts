@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { removeTemp } from "./fakeCli.ts";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { LANGS, MESSAGES, currentLanguage, languageFromHeader, noteBrowserLanguage, setLanguageSource, t, tIn, translator, withLanguage, type MessageKey } from "../src/lib/chat/i18n/index.ts";
@@ -212,7 +213,7 @@ describe("언어 — 설정", () => {
   after(() => {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   });
 
   it("언어 값: ko·en 만 받고, null 은 정한 것을 지운다. 정하지 않았으면 파일에 항목이 없다", () => {

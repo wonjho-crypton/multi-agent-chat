@@ -4,7 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { writeFakeCli } from "./fakeCli.ts";
+import { removeTemp, writeFakeCli } from "./fakeCli.ts";
 import type { AddressInfo } from "node:net";
 import type { ChatEvent, ChatRun, ChatSnapshot } from "../src/lib/chat/types.ts";
 import { buildLocalModelList, localConfigFromEnv, normalizeBaseUrl, reasonFromBody, usageFromOpenAi } from "../src/lib/chat/openaiCompat.ts";
@@ -138,7 +138,7 @@ describe("local — 설정·형식(순수 함수)", () => {
       assert.ok(pipe.indexOf(SERVICE_MATERIALS_HEADER) > 0 && pipe.indexOf(SERVICE_MATERIALS_HEADER) < pipe.indexOf("[당신의 단계]"));
       assert.ok(!buildMeetingPrompt({ plan, seat, step, transcript: [] }).prompt.includes(SERVICE_MATERIALS_HEADER));
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeTemp(dir);
     }
   });
 });
@@ -343,7 +343,7 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     await new Promise((resolve) => server.close(resolve));
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   });
 
   it("대상 정보: 주소가 없으면 '설정 안 됨', 있으면 서버 목록과 기본 모델", async () => {

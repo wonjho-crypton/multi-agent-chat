@@ -281,7 +281,7 @@ async function accountView(tool: CliTarget, account: string, name: string | unde
       : tool === "agy" ? readAgyQuota(() => runAgyUsageCommand(bin, cliEnv()), { fresh }).then(() => false)
       : tool === "claude" || tool === "codex" ? readLiveQuota(tool, account, bin, toolEnv(tool, account), { fresh }).then(() => false)
       : null;
-    if (reading) quotaPending = await Promise.race([reading, new Promise<boolean>((resolve) => setTimeout(() => resolve(true), LOGIN_LIMITS.quotaWaitMs).unref())]);
+    if (reading) quotaPending = await Promise.race([reading, new Promise<boolean>((resolve) => setTimeout(() => resolve(true), quotaWaitMs).unref())]);
   }
   const quota = state === "in" ? quotaOf(tool, account) : undefined;
   return {
@@ -525,6 +525,13 @@ export async function loginSettled(tool: CliTarget, account = ""): Promise<void>
 }
 
 /** 기억한 상태·실패 이유를 지운다(시험용). 돌고 있는 로그인은 끝낸다. */
+let quotaWaitMs: number = LOGIN_LIMITS.quotaWaitMs;
+
+/** 시험에서만: 남은 한도 읽기를 기다려 주는 시간. 도구를 띄우는 데 오래 걸리는 컴퓨터(Windows)에서 느림과 무관한 시험이 흔들리지 않게. */
+export function setQuotaWaitForTests(ms: number = LOGIN_LIMITS.quotaWaitMs): void {
+  quotaWaitMs = ms;
+}
+
 export async function resetLoginState(): Promise<void> {
   const s = store();
   await Promise.all([...s.sessions.values()].map(async (session) => {

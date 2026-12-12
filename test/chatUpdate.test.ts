@@ -4,6 +4,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { removeTemp } from "./fakeCli.ts";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 type UpdateModule = typeof import("../src/lib/chat/updateCheck.ts");
@@ -43,7 +44,7 @@ describe("새 버전 알림", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   });
 
   const release = (tag: string, extra: Record<string, unknown> = {}) => ({ status: 200, body: { tag_name: tag, html_url: `https://github.com/wonjho-crypton/multi-model-chat/releases/tag/${tag}`, ...extra } });

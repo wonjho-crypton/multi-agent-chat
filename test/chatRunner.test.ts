@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { POSIX_MODES, fakeBinPath, writeFakeCli } from "./fakeCli.ts";
+import { killTree } from "../src/lib/chat/platform.ts";
+import { POSIX_MODES, fakeBinPath, removeTemp, writeFakeCli } from "./fakeCli.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { ChatEvent, ChatRun, ChatSnapshot } from "../src/lib/chat/types.ts";
 
@@ -130,7 +131,7 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     runner.resetChatRuntimeForTests();
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   });
 
   it("Windows 실행 경로(이 맥에서 node 실행 프로그램으로 돌림): 긴 질문은 Claude Code 에 표준 입력으로, 종료 코드를 남긴다", async () => {
@@ -423,7 +424,7 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     const s3 = await service.sendTurn(conv.id, { text: "강제 종료", targets: [{ id: "claude" }], clientRequestId: rid() });
     const r3 = s3.runs[0].id;
     await waitRun(conv.id, r3, () => rawRun(r3).pid !== null);
-    process.kill(-rawRun(r3).pid!, "SIGKILL");
+    killTree(rawRun(r3).pid!, "SIGKILL");
     const dead = await waitRun(conv.id, r3, (r) => r.status !== "running");
     assert.equal(dead.status, "interrupted");
     assert.ok(!fs.existsSync(runner.runFiles(r3).exit));
@@ -903,6 +904,8 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     const claudeRun = first.runs.find((r) => r.target === "claude")!.id;
     const codexRun = first.runs.find((r) => r.target === "codex")!.id;
     await waitRun(conv.id, claudeRun, () => rawRun(claudeRun).pid !== null);
+    // 가짜 도구가 실제로 떠서 동작(silent)을 읽을 때까지 기다린다 — Windows 는 뜨는 데 오래 걸린다.
+    await waitRun(conv.id, claudeRun, () => argsLog().some((a) => a[0] === "claude"));
     fs.appendFileSync(runner.runFiles(claudeRun).out, [
       JSON.stringify({ type: "system", subtype: "init", session_id: "sess-int" }),
       JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "중간까지 쓴 답" } } }),

@@ -82,3 +82,15 @@ export const NO_SYMLINK: string | false = (() => {
     fs.rmSync(probe, { recursive: true, force: true });
   }
 })();
+
+/**
+ * 시험이 쓴 임시 폴더를 지운다. Windows 는 열려 있는 파일(끝나 가는 도구, DB)을 지우지 못하므로 잠시 다시 해 보고,
+ * 그래도 안 되면 남겨 둔다(임시 폴더라 Windows 가 나중에 치운다). macOS·Linux 는 실패하면 그대로 알린다.
+ */
+export function removeTemp(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch (error) {
+    if (process.platform !== "win32") throw error;
+  }
+}

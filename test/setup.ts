@@ -9,7 +9,10 @@ import path from "node:path";
 if (!process.env.MMC_HOME) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "mmc-test-home-"));
   process.env.MMC_HOME = home;
-  process.on("exit", () => fs.rmSync(home, { recursive: true, force: true }));
+  process.on("exit", () => {
+    // Windows 는 아직 열려 있는 파일을 지우지 못한다 — 임시 폴더라 남겨 둬도 된다.
+    try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* 남겨 둔다 */ }
+  });
 }
 
 /**

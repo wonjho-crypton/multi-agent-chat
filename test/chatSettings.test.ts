@@ -4,7 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { POSIX_MODES, writeFakeCli } from "./fakeCli.ts";
+import { POSIX_MODES, removeTemp, writeFakeCli } from "./fakeCli.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { AddressInfo } from "node:net";
 import { MODEL_SEARCH_OVER, SERVICE_LIMITS, SERVICE_PRESET_GROUPS, SERVICE_PRESETS, matchesModelQuery, serviceBadgeHue, serviceBadgeLetter, serviceColorSlot, SERVICE_BADGE_HUES, targetLabel, type ChatMeeting, type ChatSnapshot, type ChatTargetInfo, type MeetingState } from "../src/lib/chat/types.ts";
@@ -589,7 +589,7 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     await new Promise((resolve) => server.close(resolve));
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   });
 
   it("파일이 없으면 빈 설정, 저장하면 0600 파일(형식 2), 깨진 파일은 오류", async () => {

@@ -6,11 +6,12 @@ if (args[0] === "usage") {
   process.exit(64);
 }
 const C = process.env.FAKE_CLI_CASE;
+// 동작(mode)은 기록을 남기기 전에 읽는다 — 시험은 기록이 생긴 것을 보고 다음 동작으로 바꾼다.
+const mode = read(path.join(D, "mode")).trim();
 append(path.join(D, `conf-${C}.log`), `${tool}|${process.env.CLAUDE_CONFIG_DIR ?? ""}|${process.env.CODEX_HOME ?? ""}\n`);
 append(path.join(D, `args-${tool}-${C}.log`), tool + args.map((a) => "\x1f" + a).join("") + "\x1e");
 const resume = args.some((a) => a === "--resume" || a === "--conversation" || a === "resume");
 const last = lastArgAfter("-o");
-const mode = read(path.join(D, "mode")).trim();
 let delay = parseFloat(read(path.join(D, "sleep")));
 if (Number.isNaN(delay)) delay = 0.01;
 if (mode === "fail") { err("boom: 실패했습니다\n"); process.exit(3); }

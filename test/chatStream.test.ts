@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { removeTemp } from "./fakeCli.ts";
 import { buildCliCommand, parseCliLine, type CliTarget, type StreamRecord } from "../src/lib/chat/cliStream.ts";
 import { buildCarryPrompt, computeUnseen, renderItem, CARRY_HEADER, SYNTHESIS_HEADER, synthesisRequest, type CarryRun, type CarryTurn } from "../src/lib/chat/carryOver.ts";
 import { readCompleteLines, spawnCwdFor } from "../src/lib/chat/runner.ts";
@@ -158,7 +159,7 @@ describe("채팅 — CLI 진행 출력 파서 (실제 출력 fixtures)", () => {
     } finally {
       if (prev === undefined) delete process.env.MMC_RUN_DIR;
       else process.env.MMC_RUN_DIR = prev;
-      fs.rmSync(root, { recursive: true, force: true });
+      removeTemp(root);
     }
   });
 });
@@ -208,7 +209,7 @@ describe("채팅 — 구독 한도 사용률", () => {
       assert.equal(readCodexLimits("없는-세션-0000", "2026-12-09T14:28:50.000Z", dir), null);
       assert.equal(readCodexLimits("../../etc", "2026-12-09T14:28:50.000Z", dir), null);
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeTemp(dir);
     }
   });
 
@@ -242,7 +243,7 @@ describe("채팅 — 구독 한도 사용률", () => {
       fs.writeFileSync(path.join(day, "rollout-2026-12-10T14-00-00-ctx-0003.jsonl"), [only({ type: "task_started", model_context_window: "많음" }), only({ type: "token_count", info: { model_context_window: 0 } })].join("\n"));
       assert.equal(readCodexLimits("ctx-0003", "2026-12-10T05:00:00.000Z", dir), null);
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeTemp(dir);
     }
   });
 });
@@ -284,7 +285,7 @@ describe("채팅 — 토큰을 달러로 환산", () => {
       ].join("\n"));
       assert.deepEqual(readCodexLimits("abcd-1234", "2026-12-09T14:28:50.000Z", dir), { limits: [{ window: "7d", usedPct: 64 }], plan: "prolite", model: "gpt-6.2-astra" });
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeTemp(dir);
     }
   });
 });
@@ -307,7 +308,7 @@ describe("채팅 — 부분 줄 읽기", () => {
     fs.appendFileSync(file, '{"c":1}');
     assert.deepEqual(readCompleteLines(file, full.length, false).lines, []);
     assert.deepEqual(readCompleteLines(file, full.length, true).lines, ['{"c":1}']);
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTemp(dir);
   });
 });
 

@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { removeTemp } from "./fakeCli.ts";
 import { binNames, commandLineLength, launchSpec, parseCmdShim, readPath, UnsupportedLauncherError, WINDOWS_RUN_WRAPPER, writePath } from "../src/lib/chat/platform.ts";
 import { stdinPromptArgs } from "../src/lib/chat/cliStream.ts";
 
@@ -38,7 +39,7 @@ const EXE_SHIM = '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT 
 describe("Windows: npm .cmd 읽기", () => {
   const dir = "C:\\Users\\me\\AppData\\Roaming\\npm";
   it("node 스크립트를 가리키는 .cmd → node + 스크립트 경로", () => {
-    assert.deepEqual(parseCmdShim(NODE_SHIM, dir), { program: "node", preArgs: [`${dir}\\node_modules\\openclaw\\openclaw.mjs`] });
+    assert.deepEqual(parseCmdShim(NODE_SHIM, dir), { program: process.execPath, preArgs: [`${dir}\\node_modules\\openclaw\\openclaw.mjs`] });
   });
   it("exe 를 가리키는 .cmd → 그 exe", () => {
     assert.deepEqual(parseCmdShim(EXE_SHIM, dir), { program: `${dir}\\node_modules\\@openai\\codex\\bin\\codex.exe`, preArgs: [] });
@@ -53,16 +54,16 @@ describe("Windows: npm .cmd 읽기", () => {
       const good = path.join(tmp, "openclaw.cmd");
       fs.writeFileSync(good, NODE_SHIM);
       const spec = launchSpec(good, ["agent", "exec", "--", "줄1\n줄2 & echo x"], "win32");
-      assert.equal(spec.command, "node");
+      assert.equal(spec.command, process.execPath);
       assert.match(spec.args[0], /openclaw\.mjs$/);
       assert.deepEqual(spec.args.slice(1), ["agent", "exec", "--", "줄1\n줄2 & echo x"], "질문 글은 그대로 인자 하나");
       const bad = path.join(tmp, "weird.cmd");
       fs.writeFileSync(bad, "@echo off\r\n%WEIRD% %*\r\n");
       assert.throws(() => launchSpec(bad, [], "win32"), UnsupportedLauncherError);
-      assert.deepEqual(launchSpec("/x/tool.js", ["a"], "darwin"), { command: "node", args: ["/x/tool.js", "a"] });
+      assert.deepEqual(launchSpec("/x/tool.js", ["a"], "darwin"), { command: process.execPath, args: ["/x/tool.js", "a"] });
       assert.deepEqual(launchSpec("/x/claude", ["a"], "darwin"), { command: "/x/claude", args: ["a"] });
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      removeTemp(tmp);
     }
   });
 });
@@ -119,7 +120,7 @@ describe("Windows 실행 프로그램(이 맥의 node 로 돌려 봄)", () => {
       assert.equal(fs.existsSync(spec), false, "명세 파일은 읽은 뒤 지운다(질문이 남지 않게)");
       assert.equal(fs.existsSync(stdinFile), false);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      removeTemp(tmp);
     }
   });
   it("프로그램을 못 띄우면 종료 코드 127", () => {
@@ -132,7 +133,7 @@ describe("Windows 실행 프로그램(이 맥의 node 로 돌려 봄)", () => {
       assert.equal(r.status, 127);
       assert.equal(fs.readFileSync(exitFile, "utf8"), "127");
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      removeTemp(tmp);
     }
   });
 });

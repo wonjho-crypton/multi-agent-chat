@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fakeBinPath, writeFakeCli } from "./fakeCli.ts";
+import { fakeBinPath, removeTemp, writeFakeCli } from "./fakeCli.ts";
 import type { ChatMeeting, ChatSnapshot, MeetingState } from "../src/lib/chat/types.ts";
 import { mascotState } from "../src/lib/chat/appStatus.ts";
 import { parsePipelineText } from "../src/lib/chat/pipelineParse.ts";
@@ -641,7 +641,7 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     runner.resetChatRuntimeForTests();
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   });
 
   it("같은 모델 두 자리 + 간사 없음: 정한 바퀴를 순서대로 돌고, 발언마다 새 세션에 앞 발언을 넣어 보낸다", async () => {

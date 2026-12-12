@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { NO_SYMLINK, writeFakeCli } from "./fakeCli.ts";
+import { NO_SYMLINK, removeTemp, writeFakeCli } from "./fakeCli.ts";
 import type { ChatSnapshot, ChatWorkFile } from "../src/lib/chat/types.ts";
 import { filesOfRun, isHiddenName, listWorkFiles, mentionsFile, openWorkFile, workFileBaseline, workFileMime } from "../src/lib/chat/workFiles.ts";
 import { requestGuard } from "../src/lib/chat/requestGuard.ts";
@@ -12,7 +12,7 @@ import { requestGuard } from "../src/lib/chat/requestGuard.ts";
 /** 회의에서 만든 자료: 목록·가려내기, 내려받기 보호, 가짜 도구로 도는 기록. 실제 모델은 부르지 않는다. */
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "mmc-files-"));
-after(() => fs.rmSync(root, { recursive: true, force: true }));
+after(() => removeTemp(root));
 
 let dirNo = 0;
 function makeDir(files: Record<string, string> = {}): string {
@@ -109,7 +109,8 @@ describe("회의 자료 — 내려받기 경로 확인", () => {
     fs.symlinkSync(path.join(outside, "비밀.txt"), path.join(dir, "링크.txt"));
     fs.symlinkSync(path.join(dir, "표 1.xlsx"), path.join(dir, "안쪽링크.xlsx"));
     fs.symlinkSync(path.join(outside, "하위"), path.join(dir, "링크폴더"));
-    execFileSync("mkfifo", [path.join(dir, "관.txt")]);
+    // 이름 있는 관(fifo)은 macOS·Linux 에만 있다.
+    if (process.platform !== "win32") execFileSync("mkfifo", [path.join(dir, "관.txt")]);
     assert.equal(read(openWorkFile(dir, "표 1.xlsx")), "내용");
     assert.equal(read(openWorkFile(dir, "하위/글.md")), "글");
     const inside = path.relative(root, outside);
@@ -248,14 +249,17 @@ describe("회의 자료 — 발언 기록과 내려받기(가짜 도구)", () =>
     let got = 0;
     for await (const chunk of found.body as unknown as AsyncIterable<Uint8Array>) got += chunk.byteLength;
     assert.equal(got, size);
-    const openFds = () => fs.readdirSync("/dev/fd").length;
-    const before = openFds();
-    const reader = service.openConversationFile(id, "큰자료.pptx").body.getReader();
-    await reader.read();
-    assert.equal(openFds(), before + 1);
-    await reader.cancel();
-    for (let i = 0; i < 50 && openFds() > before; i += 1) await new Promise((r) => setTimeout(r, 20));
-    assert.equal(openFds(), before);
+    // 열린 파일 수 세기는 macOS·Linux 에서만 한다(Windows 에는 /dev/fd 가 없고, 열린 파일도 지울 수 있어 다른 방법으로도 확인할 수 없다).
+    if (process.platform !== "win32") {
+      const openFds = () => fs.readdirSync("/dev/fd").length;
+      const before = openFds();
+      const reader = service.openConversationFile(id, "큰자료.pptx").body.getReader();
+      await reader.read();
+      assert.equal(openFds(), before + 1);
+      await reader.cancel();
+      for (let i = 0; i < 50 && openFds() > before; i += 1) await new Promise((r) => setTimeout(r, 20));
+      assert.equal(openFds(), before);
+    }
     assert.equal(await (await body(id, "빈.txt")).text(), "");
   });
 

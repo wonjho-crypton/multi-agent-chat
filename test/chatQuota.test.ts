@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { writeFakeCli } from "./fakeCli.ts";
+import { removeTemp, writeFakeCli } from "./fakeCli.ts";
 import { meetingCost } from "../src/lib/chat/clientState.ts";
 import { setLanguageSource } from "../src/lib/chat/i18n/index.ts";
 import { formatTimeSpan, limitName, resetInText } from "../src/lib/chat/limitText.ts";
@@ -180,6 +180,8 @@ describe("남은 한도 — 저장과 설정 화면의 값(가짜 도구)", () =
     db = await import("../src/lib/chat/db.ts");
     quota = await import("../src/lib/chat/toolQuota.ts");
     login = await import("../src/lib/chat/toolLogin.ts");
+    // 남은 한도 읽기가 늦어도(Windows 는 도구를 띄우는 데 오래 걸린다) 이 시험들은 그 값을 기다린다. 느린 도구 시험만 짧게 바꾼다.
+    login.setQuotaWaitForTests(10_000);
   });
 
   beforeEach(async () => {
@@ -195,7 +197,7 @@ describe("남은 한도 — 저장과 설정 화면의 값(가짜 도구)", () =
     db.closeChatDb();
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   });
 
   it("창마다 마지막 값 하나와 그 시각을 남긴다. 초기화 시각이 지난 창은 돌려주지 않는다", () => {
@@ -260,9 +262,14 @@ describe("남은 한도 — 저장과 설정 화면의 값(가짜 도구)", () =
     fs.writeFileSync(path.join(bin, "usage.json"), usageNow(0.5));
     fs.writeFileSync(path.join(bin, "usage-delay"), "1");
     const agy = async (fresh = false) => (await login.loginView({ local: true, fresh })).tools.find((tool) => tool.id === "agy")!;
+    login.setQuotaWaitForTests();
     const started = Date.now();
-    assert.deepEqual(await agy(true), { id: "agy", state: "in", quotaPending: true, accounts: [{ id: "", selected: true, state: "in", quotaPending: true }], canAddAccount: false });
-    assert.ok(Date.now() - started < 900, "한도 읽기를 끝까지 기다리지 않는다");
+    try {
+      assert.deepEqual(await agy(true), { id: "agy", state: "in", quotaPending: true, accounts: [{ id: "", selected: true, state: "in", quotaPending: true }], canAddAccount: false });
+      assert.ok(Date.now() - started < 900, "한도 읽기를 끝까지 기다리지 않는다");
+    } finally {
+      login.setQuotaWaitForTests(10_000);
+    }
     for (let i = 0; i < 100 && (await agy()).quotaPending; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
     assert.deepEqual((await agy()).quota?.windows[0], { group: "Gemini", window: "5h", remainingPct: 50, resetsAt: far });
     assert.equal(calls(), 1, "기다리는 동안 다시 실행하지 않는다");

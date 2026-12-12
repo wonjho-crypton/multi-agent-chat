@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { NO_SYMLINK, POSIX_MODES, writeFakeCli } from "./fakeCli.ts";
+import { NO_SYMLINK, POSIX_MODES, removeTemp, writeFakeCli } from "./fakeCli.ts";
 import { computeUnseen, type CarryRun } from "../src/lib/chat/carryOver.ts";
 
 /**
@@ -53,6 +53,8 @@ describe("구독 계정 — 가짜 도구로", () => {
     process.env.MMC_HOME = path.join(root, "home-0");
     accounts = await import("../src/lib/chat/accounts.ts");
     login = await import("../src/lib/chat/toolLogin.ts");
+    // 남은 한도 읽기가 늦어도(Windows 는 도구를 띄우는 데 오래 걸린다) 이 시험들은 그 값을 기다린다.
+    login.setQuotaWaitForTests(10_000);
     settings = await import("../src/lib/chat/settings.ts");
     db = await import("../src/lib/chat/db.ts");
     runner = await import("../src/lib/chat/runner.ts");
@@ -76,7 +78,7 @@ describe("구독 계정 — 가짜 도구로", () => {
     db.closeChatDb();
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   });
 
   it("추가: 이름을 적으면 <앱 폴더>/accounts/<도구>/<id>(0700)가 생기고 설정에 남는다. Agy 는 추가할 수 없다", () => {
