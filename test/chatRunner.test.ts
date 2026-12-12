@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { POSIX_MODES, fakeBinPath, writeFakeCli } from "./fakeCli.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { ChatEvent, ChatRun, ChatSnapshot } from "../src/lib/chat/types.ts";
 
@@ -16,37 +17,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "chat-test-"));
 const fakeDir = path.join(root, "fake");
 const binDir = path.join(root, "bin");
 
-const FAKE_CLI = `#!/bin/sh
-name=$(basename "$0")
-D="$FAKE_CLI_DIR"
-# 남은 한도 묻기(agy usage --json): usage-agy.json 이 있으면 그 내용을, 없으면 실패를 돌려준다. 실행 기록에는 적지 않는다.
-if [ "$1" = usage ]; then
-  echo usage >> "$D/usage-calls"
-  [ -f "$D/usage-agy.json" ] && cat "$D/usage-agy.json" && exit 0
-  exit 64
-fi
-printf '%s|%s|%s\\n' "$name" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" >> "$D/conf-$FAKE_CLI_CASE.log"
-{ printf '%s' "$name"; for a in "$@"; do printf '\\037%s' "$a"; done; printf '\\036'; } >> "$D/args-$name-$FAKE_CLI_CASE.log"
-resume=0; last=""; prev=""
-for a in "$@"; do
-  case "$a" in --resume|--conversation|resume) resume=1;; esac
-  if [ "$prev" = "-o" ]; then last="$a"; fi
-  prev="$a"
-done
-mode=$(cat "$D/mode" 2>/dev/null)
-delay=$(cat "$D/sleep" 2>/dev/null); [ -n "$delay" ] || delay=0.01
-case "$mode" in
-  fail) echo "boom: 실패했습니다" >&2; exit 3;;
-  silent) sleep 30; exit 0;;
-esac
-if [ $resume = 1 ]; then f="$D/fixtures/$name-turn2-resume.jsonl"; else f="$D/fixtures/$name-turn1.jsonl"; fi
-[ -f "$D/override-$name.jsonl" ] && f="$D/override-$name.jsonl"
-while IFS= read -r line || [ -n "$line" ]; do printf '%s\\n' "$line"; sleep "$delay"; done < "$f"
-if [ -n "$last" ]; then
-  if [ $resume = 1 ]; then printf '6' > "$last"; else printf '5' > "$last"; fi
-fi
-exit 0
-`;
+const FAKE_CLI = fs.readFileSync(path.join(import.meta.dirname, "fixtures/fake/runner.cjs"), "utf8");
 
 type Service = typeof import("../src/lib/chat/service.ts");
 type Runner = typeof import("../src/lib/chat/runner.ts");
@@ -116,11 +87,11 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     fs.mkdirSync(path.join(fakeDir, "fixtures"), { recursive: true });
     fs.mkdirSync(binDir, { recursive: true });
     for (const f of fs.readdirSync(FIXTURES)) fs.copyFileSync(path.join(FIXTURES, f), path.join(fakeDir, "fixtures", f));
-    for (const name of ["claude", "codex", "agy"]) fs.writeFileSync(path.join(binDir, name), FAKE_CLI, { mode: 0o755 });
+    for (const name of ["claude", "codex", "agy"]) writeFakeCli(binDir, name, FAKE_CLI);
     process.env.FAKE_CLI_DIR = fakeDir;
-    process.env.MMC_CLAUDE_BIN = path.join(binDir, "claude");
-    process.env.MMC_CODEX_BIN = path.join(binDir, "codex");
-    process.env.MMC_AGY_BIN = path.join(binDir, "agy");
+    process.env.MMC_CLAUDE_BIN = fakeBinPath(binDir, "claude");
+    process.env.MMC_CODEX_BIN = fakeBinPath(binDir, "codex");
+    process.env.MMC_AGY_BIN = fakeBinPath(binDir, "agy");
     process.env.MMC_CWD = root;
     process.env.MMC_HOME = path.join(root, "mmc-home");
     // 모델 목록은 임시 홈의 설정 파일에서 읽는다(실제 ~/.codex·~/.claude 를 읽지 않는다).
@@ -182,8 +153,7 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
 
   it("OpenClaw: 여러 줄로 찍힌 봉투에서도 답·답한 모델·사용량을 남긴다(2026-12-12 실측 모양)", async () => {
     const savedBin = process.env.MMC_OPENCLAW_BIN;
-    fs.writeFileSync(path.join(binDir, "openclaw"), FAKE_CLI, { mode: 0o755 });
-    process.env.MMC_OPENCLAW_BIN = path.join(binDir, "openclaw");
+    process.env.MMC_OPENCLAW_BIN = writeFakeCli(binDir, "openclaw", FAKE_CLI);
     // OpenClaw 는 끝날 때 봉투를 한꺼번에 찍는다 — 마지막 따라잡기에서 모든 줄을 한 번에 읽는 경우(사용량이 빠졌던 경우)를 만든다.
     setMode("normal", "0");
     try {
@@ -885,8 +855,10 @@ describe("채팅 — 실행 흐름(가짜 CLI)", () => {
     const stored = service.readAttachment(img.id);
     assert.equal(path.dirname(stored.path), path.join(root, "uploads"));
     assert.equal(path.basename(stored.path), `${img.id}.png`);
-    assert.equal(fs.statSync(stored.path).mode & 0o777, 0o600);
-    assert.equal(fs.statSync(path.join(root, "uploads")).mode & 0o777, 0o700);
+    if (POSIX_MODES) {
+      assert.equal(fs.statSync(stored.path).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(path.join(root, "uploads")).mode & 0o777, 0o700);
+    }
     const doc = service.uploadAttachment({ name: "보고서.pdf", mime: "text/html", bytes: Buffer.from("%PDF-1.4 ...") }).attachment;
     assert.equal(doc.kind, "file");
     assert.equal(doc.mime, "application/pdf", "mime 은 확장자로 정한다");

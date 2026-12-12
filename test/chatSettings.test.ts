@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { POSIX_MODES, writeFakeCli } from "./fakeCli.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { AddressInfo } from "node:net";
 import { MODEL_SEARCH_OVER, SERVICE_LIMITS, SERVICE_PRESET_GROUPS, SERVICE_PRESETS, matchesModelQuery, serviceBadgeHue, serviceBadgeLetter, serviceColorSlot, SERVICE_BADGE_HUES, targetLabel, type ChatMeeting, type ChatSnapshot, type ChatTargetInfo, type MeetingState } from "../src/lib/chat/types.ts";
@@ -545,8 +546,7 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     baseB = `${origin}/b/v1`;
     const binDir = path.join(root, "bin");
     fs.mkdirSync(binDir, { recursive: true });
-    fs.writeFileSync(path.join(binDir, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    process.env.MMC_CODEX_BIN = path.join(binDir, "codex");
+    process.env.MMC_CODEX_BIN = writeFakeCli(binDir, "codex", "process.exit(0);");
     process.env.MMC_CLAUDE_BIN = path.join(binDir, "없는-claude");
     process.env.MMC_AGY_BIN = path.join(binDir, "없는-agy");
     process.env.PATH = "/usr/bin:/bin";
@@ -598,12 +598,12 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     await settingsService.updateSettings({ tools: { agy: { enabled: false } }, defaultTargets: ["codex"] });
     const file = settings.settingsPath();
     assert.equal(file, path.join(process.env.MMC_HOME!, "settings.json"));
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    if (POSIX_MODES) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((f) => f.includes("tmp")), [], "임시 파일을 남기지 않는다");
     // 넓게 열린 권한의 옛 파일을 덮어써도 0600 이 된다.
-    fs.chmodSync(file, 0o644);
+    if (POSIX_MODES) fs.chmodSync(file, 0o644);
     const id = await addService("A", base, KEY);
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    if (POSIX_MODES) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     const stored = JSON.parse(fs.readFileSync(file, "utf8"));
     assert.equal(stored.version, 2);
     assert.deepEqual(Object.keys(stored).sort(), ["defaultTargets", "services", "tools", "version"]);

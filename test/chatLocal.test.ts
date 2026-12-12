@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { writeFakeCli } from "./fakeCli.ts";
 import type { AddressInfo } from "node:net";
 import type { ChatEvent, ChatRun, ChatSnapshot } from "../src/lib/chat/types.ts";
 import { buildLocalModelList, localConfigFromEnv, normalizeBaseUrl, reasonFromBody, usageFromOpenAi } from "../src/lib/chat/openaiCompat.ts";
@@ -223,22 +224,7 @@ function startFakeServer(): Promise<http.Server> {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
 }
 
-const FAKE_CODEX = `#!/bin/sh
-{ for a in "$@"; do printf '%s\\037' "$a"; done; printf '\\036'; } >> "$FAKE_CODEX_ARGS"
-last=""; prev=""
-for a in "$@"; do if [ "$prev" = "-o" ]; then last="$a"; fi; prev="$a"; done
-printf '%s\\n' '{"type":"thread.started","thread_id":"22222222-2222-7222-8222-222222222222"}'
-printf '%s\\n' '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"코덱스의 답"}}'
-printf '%s\\n' '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
-[ -n "$last" ] && printf '코덱스의 답' > "$last"
-# FAKE_CODEX_WRITE: 그 이름의 파일을 작업 폴더(-C)에 만든다. 내용은 받은 요청문이다.
-if [ -n "$FAKE_CODEX_WRITE" ]; then
-  dir=""; prev=""; p=""
-  for a in "$@"; do if [ "$prev" = "-C" ]; then dir="$a"; fi; prev="$a"; p="$a"; done
-  [ -n "$dir" ] && printf '%s' "$p" > "$dir/$FAKE_CODEX_WRITE"
-fi
-exit 0
-`;
+const FAKE_CODEX = fs.readFileSync(path.join(import.meta.dirname, "fixtures/fake/local-codex.cjs"), "utf8");
 
 /** 아무도 듣지 않는 포트의 주소. 잠깐 열었다 닫은 포트를 쓴다. */
 async function closedBase(): Promise<string> {
@@ -319,8 +305,7 @@ describe("local — 실행 흐름(가짜 HTTP 서버)", () => {
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
     const binDir = path.join(root, "bin");
     fs.mkdirSync(binDir, { recursive: true });
-    fs.writeFileSync(path.join(binDir, "codex"), FAKE_CODEX, { mode: 0o755 });
-    process.env.MMC_CODEX_BIN = path.join(binDir, "codex");
+    process.env.MMC_CODEX_BIN = writeFakeCli(binDir, "codex", FAKE_CODEX);
     process.env.FAKE_CODEX_ARGS = path.join(root, "codex-args.log");
     process.env.MMC_CLAUDE_BIN = path.join(binDir, "없는-claude");
     process.env.MMC_AGY_BIN = path.join(binDir, "없는-agy");

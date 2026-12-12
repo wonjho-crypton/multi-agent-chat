@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { NO_SYMLINK, POSIX_MODES, writeFakeCli } from "./fakeCli.ts";
 import { computeUnseen, type CarryRun } from "../src/lib/chat/carryOver.ts";
 
 /**
@@ -10,32 +11,7 @@ import { computeUnseen, type CarryRun } from "../src/lib/chat/carryOver.ts";
  * 가짜 도구는 설정 폴더를 가리키는 환경변수(CLAUDE_CONFIG_DIR / CODEX_HOME)가 있으면 그 폴더에, 없으면 "이 컴퓨터의 로그인" 자리에
  * 로그인 상태를 둔다. 출력에는 지어낸 계정 정보가 들어 있다(응답에 새지 않는지 보려고).
  */
-const FAKE_TOOL = `#!/bin/sh
-dir=$(dirname "$0"); tool=$(basename "$0")
-case $tool in claude) conf="$CLAUDE_CONFIG_DIR";; codex) conf="$CODEX_HOME";; *) conf="";; esac
-if [ -n "$conf" ]; then statefile="$conf/fake-state"; else statefile="$dir/state-$tool"; fi
-state=$(cat "$statefile" 2>/dev/null || echo out)
-mode=$(cat "$dir/mode-$tool" 2>/dev/null || echo ok)
-echo "$tool|$*|$conf" >> "$dir/calls"
-case "$tool $*" in
-  "claude auth status"|"codex login status"|"agy login --status")
-    if [ "$state" = in ]; then
-      [ "$tool" = claude ] && echo '{"loggedIn":true,"email":"someone@example.invalid","orgName":"Example Org"}'
-      [ "$tool" = agy ] && echo "Signed in as someone@example.invalid"
-      exit 0
-    fi
-    [ "$tool" = claude ] && echo '{"loggedIn":false}'
-    exit 1;;
-  "claude auth login"|"codex login"|"agy login")
-    echo "Opening the browser. If it does not open, visit https://login.example.invalid/start?tool=$tool"
-    while [ ! -f "$dir/go-$tool" ]; do sleep 0.05; done
-    rm -f "$dir/go-$tool"; echo in > "$statefile"; echo "Logged in as someone@example.invalid"; exit 0;;
-  "claude auth logout"|"codex logout"|"agy logout")
-    [ "$mode" = logout-fail ] && { echo "Could not sign out someone@example.invalid" >&2; exit 4; }
-    echo out > "$statefile"; echo "Logged out someone@example.invalid"; exit 0;;
-esac
-exit 64
-`;
+const FAKE_TOOL = fs.readFileSync(path.join(import.meta.dirname, "fixtures/fake/accounts.cjs"), "utf8");
 
 const TOOLS = ["claude", "codex", "agy"] as const;
 type Tool = (typeof TOOLS)[number];
@@ -70,8 +46,7 @@ describe("구독 계정 — 가짜 도구로", () => {
   before(async () => {
     fs.mkdirSync(bin, { recursive: true });
     for (const tool of TOOLS) {
-      fs.writeFileSync(path.join(bin, tool), FAKE_TOOL, { mode: 0o755 });
-      process.env[`MMC_${tool.toUpperCase()}_BIN`] = path.join(bin, tool);
+      process.env[`MMC_${tool.toUpperCase()}_BIN`] = writeFakeCli(bin, tool, FAKE_TOOL);
     }
     delete process.env.CLAUDE_CONFIG_DIR;
     delete process.env.CODEX_HOME;
@@ -93,7 +68,7 @@ describe("구독 계정 — 가짜 도구로", () => {
     delete process.env.CLAUDE_CONFIG_DIR;
     delete process.env.CODEX_HOME;
     settings.resetSettingsCache();
-    for (const name of fs.readdirSync(bin)) if (!(TOOLS as readonly string[]).includes(name)) fs.rmSync(path.join(bin, name));
+    for (const name of fs.readdirSync(bin)) if (!(TOOLS as readonly string[]).includes(name.replace(/\.(cjs|cmd)$/, ""))) fs.rmSync(path.join(bin, name));
   });
 
   after(async () => {
@@ -110,7 +85,7 @@ describe("구독 계정 — 가짜 도구로", () => {
     assert.equal(personal.name, "개인");
     const dir = accounts.accountDir("claude", personal.id);
     assert.equal(dir, path.join(home, "accounts", "claude", personal.id));
-    assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+    if (POSIX_MODES) assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
     assert.deepEqual(fs.readdirSync(dir), [], "빈 폴더다 — 인증 파일은 도구가 만든다");
     const work = accounts.addAccount("codex", "회사");
     assert.deepEqual(accounts.listAccounts("claude"), [personal]);
@@ -307,7 +282,7 @@ describe("구독 계정 — 가짜 도구로", () => {
     assert.deepEqual(accounts.listAccounts("codex"), []);
   });
 
-  it("이 컴퓨터의 로그인 폴더는 어떤 경우에도 지우지 않는다", async () => {
+  it("이 컴퓨터의 로그인 폴더는 어떤 경우에도 지우지 않는다", { skip: NO_SYMLINK }, async () => {
     // "이 컴퓨터의 로그인"이 쓰는 폴더(서버에 주어진 설정 폴더)와 그 안의 파일.
     const system = path.join(root, `system-${caseNo}`);
     fs.mkdirSync(path.join(system, "projects"), { recursive: true });

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeFakeCli } from "./fakeCli.ts";
 import { meetingCost } from "../src/lib/chat/clientState.ts";
 import { setLanguageSource } from "../src/lib/chat/i18n/index.ts";
 import { formatTimeSpan, limitName, resetInText } from "../src/lib/chat/limitText.ts";
@@ -156,20 +157,7 @@ describe("남은 한도 — 글과 머리줄 합계", () => {
   });
 });
 
-const FAKE_TOOL = `#!/bin/sh
-dir=$(dirname "$0"); tool=$(basename "$0")
-case "$tool $*" in
-  "claude auth status") echo '{"loggedIn":true,"email":"someone@example.invalid"}'; exit 0;;
-  "codex login status") echo "Logged in using ChatGPT" >&2; exit 0;;
-  "agy login --status") [ "$(cat "$dir/state-agy" 2>/dev/null)" = out ] && exit 1; echo "Signed in as someone@example.invalid"; exit 0;;
-  "agy usage --json")
-    echo call >> "$dir/usage-calls"
-    sleep "$(cat "$dir/usage-delay" 2>/dev/null || echo 0)"
-    [ -f "$dir/usage.json" ] || { echo "no usage for someone@example.invalid" >&2; exit 2; }
-    cat "$dir/usage.json"; exit 0;;
-esac
-exit 64
-`;
+const FAKE_TOOL = fs.readFileSync(path.join(import.meta.dirname, "fixtures/fake/quota.cjs"), "utf8");
 
 describe("남은 한도 — 저장과 설정 화면의 값(가짜 도구)", () => {
   const saved = { ...process.env };
@@ -186,8 +174,7 @@ describe("남은 한도 — 저장과 설정 화면의 값(가짜 도구)", () =
   before(async () => {
     fs.mkdirSync(bin, { recursive: true });
     for (const tool of ["claude", "codex", "agy"]) {
-      fs.writeFileSync(path.join(bin, tool), FAKE_TOOL, { mode: 0o755 });
-      process.env[`MMC_${tool.toUpperCase()}_BIN`] = path.join(bin, tool);
+      process.env[`MMC_${tool.toUpperCase()}_BIN`] = writeFakeCli(bin, tool, FAKE_TOOL);
     }
     process.env.MMC_HOME = path.join(root, "home");
     db = await import("../src/lib/chat/db.ts");
@@ -200,7 +187,7 @@ describe("남은 한도 — 저장과 설정 화면의 값(가짜 도구)", () =
     db.closeChatDb();
     caseNo += 1;
     process.env.MMC_DB = path.join(root, `case-${caseNo}.sqlite3`);
-    for (const name of fs.readdirSync(bin)) if (!["claude", "codex", "agy"].includes(name)) fs.rmSync(path.join(bin, name));
+    for (const name of fs.readdirSync(bin)) if (!["claude", "codex", "agy"].includes(name.replace(/\.(cjs|cmd)$/, ""))) fs.rmSync(path.join(bin, name));
   });
 
   after(async () => {

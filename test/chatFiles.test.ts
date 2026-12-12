@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { NO_SYMLINK, writeFakeCli } from "./fakeCli.ts";
 import type { ChatSnapshot, ChatWorkFile } from "../src/lib/chat/types.ts";
 import { filesOfRun, isHiddenName, listWorkFiles, mentionsFile, openWorkFile, workFileBaseline, workFileMime } from "../src/lib/chat/workFiles.ts";
 import { requestGuard } from "../src/lib/chat/requestGuard.ts";
@@ -29,7 +30,7 @@ const read = (found: { fd: number; size: number } | null) => {
 };
 
 describe("회의 자료 — 목록과 가려내기", () => {
-  it("도구가 남긴 부스러기는 숨기고, 스크립트는 끝에 두고, 링크는 따라가지 않는다", () => {
+  it("도구가 남긴 부스러기는 숨기고, 스크립트는 끝에 두고, 링크는 따라가지 않는다", { skip: NO_SYMLINK }, () => {
     const dir = makeDir({
       "비교표.xlsx": "x", "하위/발표.pptx": "pp", "만들기.py": "print()", ".DS_Store": "", ".cache/a.txt": "", "~$비교표.xlsx": "",
       "비교표.xlsx.inspect.ndjson": "", "__pycache__/a.pyc": "", "node_modules/a/index.js": "",
@@ -102,7 +103,7 @@ describe("회의 자료 — 목록과 가려내기", () => {
 });
 
 describe("회의 자료 — 내려받기 경로 확인", () => {
-  it("작업 폴더 안의 보통 파일만 연다", () => {
+  it("작업 폴더 안의 보통 파일만 연다", { skip: NO_SYMLINK }, () => {
     const dir = makeDir({ "표 1.xlsx": "내용", "하위/글.md": "글", ".숨김": "x", "__pycache__/a.pyc": "x", "~$표.xlsx": "x" });
     const outside = makeDir({ "비밀.txt": "secret", "하위/글.md": "secret" });
     fs.symlinkSync(path.join(outside, "비밀.txt"), path.join(dir, "링크.txt"));
@@ -135,23 +136,7 @@ describe("회의 자료 — 내려받기 경로 확인", () => {
 // ── 진행 흐름: 자리 이름마다 정해 둔 일을 하는 가짜 도구 ────────────────
 
 const fakeDir = path.join(root, "fake");
-const FAKE = `#!/bin/sh
-D="$FAKE_FILES_DIR"
-prompt=""; last=""; prev=""
-for a in "$@"; do
-  case "$a" in *"작업 폴더: "*) prompt="$a";; esac
-  if [ "$prev" = "-o" ]; then last="$a"; fi
-  prev="$a"
-done
-dir=$(printf '%s\\n' "$prompt" | sed -n 's/^작업 폴더: //p' | head -1)
-who=$(printf '%s\\n' "$prompt" | sed -n 's/^당신은.* "\\([^"]*\\)"입니다.*/\\1/p' | head -1)
-text="의견입니다"
-code=0
-if [ -f "$D/$who.sh" ]; then cd "$dir" && . "$D/$who.sh"; fi
-printf '{"type":"thread.started","thread_id":"t"}\\n{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"%s"}}\\n{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}\\n' "$text"
-[ -n "$last" ] && printf '%s' "$text" > "$last"
-exit $code
-`;
+const FAKE = fs.readFileSync(path.join(import.meta.dirname, "fixtures/fake/files.cjs"), "utf8");
 
 describe("회의 자료 — 발언 기록과 내려받기(가짜 도구)", () => {
   type Service = typeof import("../src/lib/chat/service.ts");
@@ -163,12 +148,11 @@ describe("회의 자료 — 발언 기록과 내려받기(가짜 도구)", () =>
   const saved = { ...process.env };
   let no = 0;
   const rid = () => `files-${Date.now()}-${++no}`;
-  const script = (who: string, body: string) => fs.writeFileSync(path.join(fakeDir, `${who}.sh`), body);
+  const script = (who: string, body: string) => fs.writeFileSync(path.join(fakeDir, `${who}.js`), body);
 
   before(async () => {
     fs.mkdirSync(fakeDir, { recursive: true });
-    const bin = path.join(root, "codex");
-    fs.writeFileSync(bin, FAKE, { mode: 0o755 });
+    const bin = writeFakeCli(root, "codex", FAKE);
     const home = path.join(root, "home");
     fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
     fs.writeFileSync(path.join(home, ".codex", "config.toml"), 'model = "m"\n');
@@ -211,8 +195,8 @@ describe("회의 자료 — 발언 기록과 내려받기(가짜 도구)", () =>
     const opened = await meetings.createMeeting({ seats: [{ target: "codex", name: "가" }, { target: "codex", name: "나" }], clientRequestId: rid() });
     const id = opened.conversation.id;
     assert.deepEqual(service.listConversationFiles(id), { files: [], more: false, keptOnDelete: true });
-    script("가", 'printf 1 > 표.xlsx; printf x > "~\\$표.xlsx"; printf x > .DS_Store; text="표를 만들었습니다"');
-    script("나", 'printf 22 > 표.xlsx; mkdir -p 하위; printf 333 > 하위/발표.pptx; printf p > make.py');
+    script("가", 'w("표.xlsx", "1"); w("~$표.xlsx", "x"); w(".DS_Store", "x"); state.text = "표를 만들었습니다";');
+    script("나", 'w("표.xlsx", "22"); w("하위/발표.pptx", "333"); w("make.py", "p");');
     await meetings.meetingAction(id, { action: "remark", text: "정리해 줘", clientRequestId: rid() });
     let snap = await settled(id, 2);
     assert.deepEqual(filesOf(snap), [["표.xlsx"], ["make.py", "발표.pptx", "표.xlsx"]]);
@@ -224,14 +208,16 @@ describe("회의 자료 — 발언 기록과 내려받기(가짜 도구)", () =>
     for (const bad of ["../x", "/etc/hosts", "~$표.xlsx", ".DS_Store", ""]) assert.throws(() => service.openConversationFile(id, bad), status(404));
     // 작업 폴더 안에 놓인 링크: 목록에도 없고 열리지도 않는다.
     const dir = opened.meeting.workDir!;
-    fs.symlinkSync("/etc/hosts", path.join(dir, "링크.txt"));
-    fs.symlinkSync(path.join(dir, "표.xlsx"), path.join(dir, "안쪽링크.xlsx"));
-    assert.equal(service.listConversationFiles(id).files.length, 3);
-    for (const bad of ["링크.txt", "안쪽링크.xlsx"]) assert.throws(() => service.openConversationFile(id, bad), status(404));
+    if (!NO_SYMLINK) {
+      fs.symlinkSync(path.join(root, "바깥-없음.txt"), path.join(dir, "링크.txt"));
+      fs.symlinkSync(path.join(dir, "표.xlsx"), path.join(dir, "안쪽링크.xlsx"));
+      assert.equal(service.listConversationFiles(id).files.length, 3);
+      for (const bad of ["링크.txt", "안쪽링크.xlsx"]) assert.throws(() => service.openConversationFile(id, bad), status(404));
+    }
     assert.throws(() => service.listConversationFiles("없는-대화"), status(404));
     assert.throws(() => service.openConversationFile("없는-대화", "표.xlsx"), status(404));
 
-    script("가", 'printf half > 반쯤.docx; code=3');
+    script("가", 'w("반쯤.docx", "half"); state.code = 3;');
     await meetings.meetingAction(id, { action: "remark", text: "한 번 더", clientRequestId: rid() });
     snap = await settled(id, 3);
     assert.equal(snap.runs[2].status, "error");
@@ -276,8 +262,8 @@ describe("회의 자료 — 발언 기록과 내려받기(가짜 도구)", () =>
   it("동시에: 이름을 적은 답에 붙고, 아무도 적지 않은 파일은 마지막 답에 표시해 붙는다", async () => {
     const opened = await meetings.createMeeting({ seats: [{ target: "codex", name: "가" }, { target: "codex", name: "나" }], speak: "parallel", clientRequestId: rid() });
     const id = opened.conversation.id;
-    script("가", 'printf 1 > 가_표.xlsx; printf z > 임자없음.csv; text="$dir/가_표.xlsx"');
-    script("나", 'sleep 1.5; printf 2 > 나_발표.pptx; text="나_발표.pptx 를 만들었습니다"');
+    script("가", 'w("가_표.xlsx", "1"); w("임자없음.csv", "z"); state.text = dir + "/가_표.xlsx";');
+    script("나", 'sleep(1500); w("나_발표.pptx", "2"); state.text = "나_발표.pptx 를 만들었습니다";');
     await meetings.meetingAction(id, { action: "remark", text: "각자 만들어 줘", clientRequestId: rid() });
     const snap = await settled(id, 2);
     assert.deepEqual(filesOf(snap), [["가_표.xlsx"], ["나_발표.pptx", "임자없음.csv*"]]);
@@ -287,7 +273,7 @@ describe("회의 자료 — 발언 기록과 내려받기(가짜 도구)", () =>
     const opened = await meetings.createMeeting({ mode: "pipeline", seats: [{ target: "codex", name: "가", role: "조사" }, { target: "codex", name: "나", role: "정리" }], clientRequestId: rid() });
     const id = opened.conversation.id;
     const db = await import("../src/lib/chat/db.ts");
-    script("가", "printf 1 > 자료.md");
+    script("가", 'w("자료.md", "1");');
     await meetings.meetingAction(id, { action: "remark", text: "과제", clientRequestId: rid() });
     const snap = await settled(id, 2);
     const dir = opened.meeting.workDir!;

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fakeBinPath, writeFakeCli } from "./fakeCli.ts";
 import type { ChatMeeting, ChatSnapshot, MeetingState } from "../src/lib/chat/types.ts";
 import { mascotState } from "../src/lib/chat/appStatus.ts";
 import { parsePipelineText } from "../src/lib/chat/pipelineParse.ts";
@@ -555,64 +556,7 @@ const fakeDir = path.join(root, "fake");
 const binDir = path.join(root, "bin");
 
 /** 호출 인자를 적고, 호출 순번이 든 답을 낸다. mode 파일로 실패·느림을 흉내 낸다. hold 는 go 파일이 생길 때까지 기다렸다가 평소처럼 답한다. */
-const FAKE_CLI = `#!/bin/sh
-name=$(basename "$0")
-D="$FAKE_CLI_DIR"
-# 실행이 끝난 뒤의 남은 한도 묻기(agy usage)는 차례로 세지 않는다 — 이 가짜 도구는 한도를 알려 주지 않는다.
-[ "$1" = usage ] && exit 64
-# 동시에 뜨는 호출(동시 차례)이 기록과 순번을 섞지 않게 잠근다.
-# 잠근 동안에는 중단 신호를 받지 않는다 — 잠근 채 죽으면 다음 호출이 영영 기다린다. 풀고 나서, 그 사이 멈춤이 왔으면(부모가 죽었으면) 끝낸다.
-trap '' TERM
-while ! mkdir "$D/lock" 2>/dev/null; do sleep 0.01; done
-{ printf '%s' "$name"; for a in "$@"; do printf '\\037%s' "$a"; done; printf '\\036'; } >> "$D/args.log"
-n=$(cat "$D/count" 2>/dev/null); [ -n "$n" ] || n=0; n=$((n+1)); printf '%s' "$n" > "$D/count"
-# 자동 회의의 간사 결정 요청이면 몇 번째 결정인지 센다(간사는 혼자 돈다).
-k=""
-case "$*" in *"[간사 결정]"*) k=$(cat "$D/dcount" 2>/dev/null); [ -n "$k" ] || k=0; k=$((k+1)); printf '%s' "$k" > "$D/dcount";; esac
-rmdir "$D/lock"
-trap - TERM
-kill -0 "$PPID" 2>/dev/null || exit 143
-last=""; prev=""
-for a in "$@"; do
-  if [ "$prev" = "-o" ]; then last="$a"; fi
-  prev="$a"
-done
-mode=$(cat "$D/mode" 2>/dev/null)
-case "$mode" in
-  fail) echo "boom: 실패했습니다" >&2; exit 3;;
-  fail-claude) if [ "$name" = "claude" ]; then echo "boom: 한도를 다 썼습니다" >&2; exit 3; fi;;
-  slow) sleep 30; exit 0;;
-  hold) while [ ! -f "$D/go" ]; do sleep 0.03; done;;
-  hold-codex) if [ "$name" = "codex" ]; then while [ ! -f "$D/go" ]; do sleep 0.03; done; fi;;
-  fail-codex) if [ "$name" = "codex" ]; then echo "boom: 한도를 다 썼습니다" >&2; exit 3; fi;;
-  fail-decide) if [ -n "$k" ]; then echo "boom: 간사가 실패했습니다" >&2; exit 3; fi;;
-  hold-decide) if [ -n "$k" ]; then while [ ! -f "$D/go-$k" ]; do sleep 0.03; done; fi;;
-  hold-speak) if [ -n "$k" ]; then while [ ! -f "$D/go-$k" ]; do sleep 0.03; done; else while [ ! -f "$D/go" ]; do sleep 0.03; done; fi;;
-  status)
-    # 앱 상태 확인용: claude 는 대화를 정리하는 중이라고 알리고, codex 는 글에 "명령"이 있으면 명령을 실행하는 중에, 아니면 아무것도 내지 않고 기다린다.
-    p=""; for a in "$@"; do p="$a"; done
-    if [ "$name" = "claude" ]; then
-      printf '{"type":"system","subtype":"init","session_id":"c-%s"}\n{"type":"system","subtype":"status","session_id":"c-%s","status":"compacting"}\n' "$n" "$n"
-    else
-      case "$p" in *명령*) printf '{"type":"thread.started","thread_id":"t-%s"}\n{"type":"turn.started"}\n{"type":"item.started","item":{"id":"c","type":"command_execution","command":"ls"}}\n' "$n";; esac
-    fi
-    while [ ! -f "$D/go" ]; do sleep 0.03; done
-    [ "$name" = "claude" ] && printf '{"type":"system","subtype":"compact_boundary","session_id":"c-%s","compact_metadata":{"trigger":"auto","pre_tokens":1000}}\n' "$n";;
-esac
-# 시험이 준비해 둔 간사 답(결정 덩어리 포함)이 있으면 그것을 낸다.
-if [ -n "$k" ] && [ -f "$D/decide-$k.jsonl" ]; then
-  cat "$D/decide-$k.jsonl"
-  [ -n "$last" ] && cat "$D/decide-$k.txt" > "$last"
-  exit 0
-fi
-if [ "$name" = "codex" ]; then
-  printf '{"type":"thread.started","thread_id":"t-%s"}\\n{"type":"turn.started"}\\n{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"발언-%s"}}\\n{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}\\n' "$n" "$n"
-  [ -n "$last" ] && printf '발언-%s' "$n" > "$last"
-else
-  cat "$D/fixtures/$name-turn1.jsonl"
-fi
-exit 0
-`;
+const FAKE_CLI = fs.readFileSync(path.join(import.meta.dirname, "fixtures/fake/meeting.cjs"), "utf8");
 
 type Service = typeof import("../src/lib/chat/service.ts");
 type Meetings = typeof import("../src/lib/chat/meetingService.ts");
@@ -657,11 +601,11 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     fs.mkdirSync(path.join(fakeDir, "fixtures"), { recursive: true });
     fs.mkdirSync(binDir, { recursive: true });
     for (const f of fs.readdirSync(FIXTURES)) fs.copyFileSync(path.join(FIXTURES, f), path.join(fakeDir, "fixtures", f));
-    for (const name of ["claude", "codex", "agy"]) fs.writeFileSync(path.join(binDir, name), FAKE_CLI, { mode: 0o755 });
+    for (const name of ["claude", "codex", "agy"]) writeFakeCli(binDir, name, FAKE_CLI);
     process.env.FAKE_CLI_DIR = fakeDir;
-    process.env.MMC_CLAUDE_BIN = path.join(binDir, "claude");
-    process.env.MMC_CODEX_BIN = path.join(binDir, "codex");
-    process.env.MMC_AGY_BIN = path.join(binDir, "agy");
+    process.env.MMC_CLAUDE_BIN = fakeBinPath(binDir, "claude");
+    process.env.MMC_CODEX_BIN = fakeBinPath(binDir, "codex");
+    process.env.MMC_AGY_BIN = fakeBinPath(binDir, "agy");
     process.env.MMC_CWD = root;
     process.env.MMC_HOME = path.join(root, "mmc-home");
     const home = path.join(root, "home");

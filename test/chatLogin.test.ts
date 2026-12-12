@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeFakeCli } from "./fakeCli.ts";
 import { setLanguageSource } from "../src/lib/chat/i18n/index.ts";
 import { isLocalRequest, requestGuard } from "../src/lib/chat/requestGuard.ts";
 import { failureDetail, loginUrlIn, parseLoginStatus, scrubOutput } from "../src/lib/chat/toolLogin.ts";
@@ -12,36 +13,7 @@ import { failureDetail, loginUrlIn, parseLoginStatus, scrubOutput } from "../src
  * 가짜 도구의 상태 출력에는 지어낸 계정 정보가 들어 있다(응답에 새지 않는지 보려고).
  */
 
-const FAKE_TOOL = `#!/bin/sh
-dir=$(dirname "$0"); tool=$(basename "$0")
-state=$(cat "$dir/state-$tool" 2>/dev/null || echo out)
-mode=$(cat "$dir/mode-$tool" 2>/dev/null || echo ok)
-case "$tool $*" in
-  "claude auth status"|"codex login status"|"agy login --status")
-    [ "$mode" = status-hang ] && sleep 30
-    if [ "$state" = in ]; then
-      case $tool in
-        claude) echo '{"loggedIn":true,"email":"someone@example.invalid","orgName":"Example Org","subscriptionType":"max"}';;
-        codex) echo "Logged in using ChatGPT" >&2;;
-        agy) echo "Signed in as someone@example.invalid (Google OAuth).";;
-      esac
-      exit 0
-    fi
-    [ "$tool" = claude ] && echo '{"loggedIn":false,"authMethod":"none"}'
-    [ "$tool" = codex ] && echo "Not logged in" >&2
-    exit 1;;
-  "claude auth login"|"codex login"|"agy login")
-    echo start >> "$dir/logins-$tool"; echo $$ > "$dir/pid-$tool"
-    echo "Opening the browser. If it does not open, visit https://login.example.invalid/start?tool=$tool"
-    case "$mode" in
-      fail) echo "Sign-in was denied for someone@example.invalid" >&2; exit 3;;
-      login-hang) sleep 30; exit 0;;
-    esac
-    while [ ! -f "$dir/go-$tool" ]; do sleep 0.05; done
-    echo in > "$dir/state-$tool"; echo "Logged in as someone@example.invalid"; exit 0;;
-esac
-exit 64
-`;
+const FAKE_TOOL = fs.readFileSync(path.join(import.meta.dirname, "fixtures/fake/login.cjs"), "utf8");
 
 const TOOLS = ["claude", "codex", "agy"] as const;
 type Tool = (typeof TOOLS)[number];
@@ -129,8 +101,7 @@ describe("도구 로그인 — 가짜 도구로 실행", () => {
   before(async () => {
     fs.mkdirSync(bin, { recursive: true });
     for (const tool of TOOLS) {
-      fs.writeFileSync(path.join(bin, tool), FAKE_TOOL, { mode: 0o755 });
-      process.env[`MMC_${tool.toUpperCase()}_BIN`] = path.join(bin, tool);
+      process.env[`MMC_${tool.toUpperCase()}_BIN`] = writeFakeCli(bin, tool, FAKE_TOOL);
     }
     process.env.MMC_HOME = path.join(root, "home");
     login = await import("../src/lib/chat/toolLogin.ts");
