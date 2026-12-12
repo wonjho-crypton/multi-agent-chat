@@ -35,6 +35,7 @@ describe("local — 설정·형식(순수 함수)", () => {
       inputTokens: 12, outputTokens: 34, thinkingTokens: 5, cachedInputTokens: 8,
     });
     assert.deepEqual(usageFromOpenAi({ prompt_tokens: 12 }), { inputTokens: 12 });
+    assert.deepEqual(usageFromOpenAi({ prompt_tokens: 12, completion_tokens: 3, cost: 0.00042 }), { inputTokens: 12, outputTokens: 3, costUsd: 0.00042 }, "OpenRouter 의 실제 청구액");
     assert.equal(usageFromOpenAi(null), null);
     assert.equal(usageFromOpenAi({}), null);
     assert.equal(usageFromOpenAi({ prompt_tokens: "12" }), null);

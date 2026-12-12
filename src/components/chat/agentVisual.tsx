@@ -35,6 +35,7 @@ export const TOOL_LOGO: Record<ChatToolId, ToolLogo> = {
   agy: { src: "/brands/antigravity.svg", scale: 1, plate: true },
   grok: { src: "/brands/grok.svg", scale: 1, plate: false },
   copilot: { src: "/brands/copilot.svg", scale: 1, plate: false },
+  hermes: { src: "/brands/hermes.svg", scale: 1, plate: false },
 };
 
 /** 서비스 배지의 글자와 색(이름에서 정해진다). 색은 globals.css 의 .chat-svc-badge 가 --svc-hue 로 만든다. */
@@ -49,6 +50,7 @@ const TOOL_SHORT_LABEL: Record<ChatToolId, string> = {
   agy: "Agy",
   grok: "Grok",
   copilot: "Copilot",
+  hermes: "Hermes",
 };
 
 /**
@@ -241,7 +243,9 @@ export function runElapsed(run: ChatRun, now: number): string | null {
 /** 모델 id → 화면 이름. 목록에 없으면 id 그대로. 비면 null. */
 export function modelLabel(target: ChatTargetInfo | undefined, modelId: string | undefined): string | null {
   if (!modelId) return null;
-  return target?.models?.find((option) => option.id === modelId)?.label ?? modelId;
+  const label = target?.models?.find((option) => option.id === modelId)?.label ?? modelId;
+  // Gemini 의 모델 ID 는 "models/" 로 시작한다 — 보일 때만 뗀다(보내는 ID 는 그대로).
+  return label.startsWith("models/") ? label.slice("models/".length) : label;
 }
 
 /**

@@ -401,6 +401,28 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     return respond();
   }
 
+  if (action === "addSeat") {
+    // 회의 중에 참석자를 더한다. 맨 뒤에 앉고, 이번 바퀴에서 아직 차례가 오지 않았으면 이번 바퀴부터 말한다.
+    // 단계 진행은 순서가 곧 작업이라 더하지 않는다.
+    if (current.mode === "pipeline") throw new ChatError(400, t("error.pipelineNoAdd"));
+    const resolved = await resolveSeat({ target: raw.target, model: raw.model, effort: raw.effort }, new Map());
+    tx((db) => {
+      const plan = getMeetingPlan(db, conversationId)!;
+      if (plan.seats.length >= MEETING_LIMITS.maxSeats) throw new ChatError(400, t("error.seatCount", { min: MEETING_LIMITS.minSeats, max: MEETING_LIMITS.maxSeats }));
+      const ids = new Set(plan.seats.map((s) => s.id));
+      let n = plan.seats.length + 1;
+      while (ids.has(`s${n}`)) n += 1;
+      const taken = [...plan.seats.map((s) => s.name), ...(plan.facilitator.type === "seat" ? [plan.facilitator.seat.name] : []), ...(plan.writer?.seat ? [plan.writer.seat.name] : [])];
+      const { name: _name, ...rest } = resolved;
+      void _name;
+      const seat: MeetingSeat = { ...rest, id: `s${n}`, name: autoSeatName(seatTargetLabel(rest), taken) };
+      writeMeeting(db, conversationId, { ...plan, seats: [...plan.seats, seat] });
+    });
+    notifyConversation(conversationId);
+    advanceMeeting(conversationId);
+    return respond();
+  }
+
   if (action === "seatModel") {
     // 자리의 대상·모델·강도를 바꾼다(간사 자리 "f" 와 단계 자리도). 회의를 만들 때와 같은 확인을 거친다.
     // 상태는 바꾸지 않는다 — 지금 발언은 시작할 때의 설정으로 끝까지 가고, 그 자리의 다음 발언부터 새 설정을 쓴다.

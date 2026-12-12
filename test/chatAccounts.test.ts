@@ -239,7 +239,7 @@ describe("구독 계정 — 가짜 도구로", () => {
     await act({ tool: "agy", action: "logout", confirm: true });
     assert.deepEqual(calls().filter((call) => call[1] === "logout").map((call) => call[0]), ["codex", "agy"]);
     // Grok·Copilot 은 이 시험에서 깔려 있지 않다(test/setup.ts).
-    assert.deepEqual((await login.loginView({ local: true, fresh: true })).tools.map((tool) => tool.state), ["out", "out", "out", "missing", "missing"]);
+    assert.deepEqual((await login.loginView({ local: true, fresh: true })).tools.map((tool) => tool.state), ["out", "out", "out", "missing", "missing", "missing"]);
   });
 
   it("로그아웃: 답하는 중이면 거절하고, 명령이 실패해 아직 로그인돼 있으면 그 이유를 보인다", async () => {

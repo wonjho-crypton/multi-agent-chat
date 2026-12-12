@@ -11,7 +11,8 @@ Two linked documents are in Korean only: [docs/SERVICES.md](docs/SERVICES.md) (w
 ## Requirements
 
 - Node.js 22.6 or later
-- Install the tools you want to use yourself: `claude`, `codex`, `agy`. This app does not install tools.
+- Install the tools you want to use yourself: `claude`, `codex`, `agy`, and if you have them `grok` (Grok Build), `copilot` (GitHub Copilot CLI), `hermes` (Hermes Agent). This app does not install tools.
+- GitHub Copilot is logged in with `copilot login` (a GitHub account login). This app does not borrow the `gh` token. Hermes Agent has no login command; it can be used when `hermes status` shows a model.
 - Log in to each tool (your subscription) in a terminal beforehand, or with "Log in" on the settings screen. That button only runs the tool's own login command (`claude auth login`, `codex login`, `agy login`), and the login is completed on that company's own page. This app does not read, store or relay tokens or auth files.
 - A tool that is not found on PATH is shown as "Not installed" and cannot be selected. One tool is enough.
 - Model services are optional. On the settings screen you can add several servers that have an OpenAI-compatible address (`/chat/completions`), such as Ollama, LM Studio, OpenRouter, OpenAI, Anthropic or Google Gemini. Added services can be selected next to the tools.
@@ -66,7 +67,7 @@ The picture next to a tool name is a logo that points to that tool (Claude Code,
 - On the meeting setup screen, change the mode to "Auto meeting" to set a goal (required), rules (optional), the maximum rounds (1–12, default 5) and a facilitator (one tool or model service). When you send the topic in the room, the facilitator opens the meeting, decides after each round whether to continue and the next round's speaking order, seats and issue, and writes the conclusion. At the maximum number of rounds it goes to the conclusion without asking.
 - An auto meeting runs to the end on the server even if you close the screen. If it fails or is stopped it stays at that point, and "Resume" continues from there (with the changed settings if you changed a seat's model). The facilitator takes into account messages you send on the way.
 - A finished auto meeting shows the conclusion and one line (goal · rounds · cost and tokens as far as known) first, with the transcript folded. Its row in the list gets a flag mark. No separate notification is sent.
-- The icon buttons on the right of the input row run the meeting (hover to see the names). "Once more" runs another round without a message, and "Assign writing" (the flag) opens a panel to choose the writer and what to make. "Stop" appears while it runs and "Resume" in the same place after it stops.
+- The icon buttons on the right of the input row run the meeting (hover to see the names). "Once more" runs another round without a message, and "Assign writing" (the document-with-pen icon) opens a panel to choose the writer and what to make. "Stop" appears while it runs and "Resume" in the same place after it stops.
 - The + on the left of the input row attaches images and files. They can be attached to the topic, later messages and the task of a steps run, and go to every seat that is on in that turn (path for tools, text file contents for model services).
 - Meetings can create files. A seat held by a command-line tool runs in that meeting's work folder, so when you ask in a message it makes and edits files such as Excel, PowerPoint and Word itself. A seat held by a model service has no tools: it cannot create files and gives only opinions and text (it writes what should go into a file in its answer).
 - In "Assign writing", choose one seat of the meeting (seats that are off and the facilitator included) or one model that is not in the meeting as the writer, choose what to make from minutes, Word, Excel and PowerPoint, and add an extra instruction if needed. The writer receives every remark made so far. Word, Excel and PowerPoint can be given only to a command-line tool; a model service can be given only the minutes (text). While an auto meeting is running, the same button sets who will write the conclusion.
@@ -118,14 +119,40 @@ The picture next to a tool name is a logo that points to that tool (Claude Code,
 
 ## Cost display
 
-- The header of a meeting room shows an equivalent cost and subscription limit bars. Press it to see tokens, cost and limits per tool.
+- The header of a meeting room shows the cost total and, for each tool or service taking part, a limit bar (subscription tools) or its logo with cost or tokens (everything else). On narrow screens only the total and the tightest limit are shown. Press it to see tokens, cost and limits per target.
+- "est." before the total means it includes amounts that are not real charges. It appears without "est." only when every amount is a real charge reported by the service.
 - Token counts are the values the tool printed. Values a tool does not give are left empty, not filled with 0. For a model service, token counts appear only when the server sends usage at the end of the stream.
 - The cost of a tool is calculated only for models in the price table in `src/lib/chat/pricing.ts`. If the tool reports a cost itself, that value is used. When you use a subscription, this amount is not what you are billed; it is what the same tokens would cost through the API. A `+` after the total means some runs with unknown cost are included.
 - Subscription limits are always written as the amount left (%). They are read from the limit information Claude Code prints while answering, from Codex session records, and for Antigravity from `agy usage --json` (a command that calls no model) after an answer ends. They are updated when an answer ends, so changes in between are not visible.
 - Antigravity has separate limits per model group (Gemini / Claude · GPT); the values of the group the answering model belongs to are shown.
 - The tool rows in Settings also show, per window (5-hour, weekly), the amount left and the time until it resets. Antigravity is asked again when Settings opens. Claude Code and Codex have no official command to ask without running, so the values from their last answer are shown together with how old they are. A value whose reset time has passed is not shown, and a window with no evidence stays empty.
 - The price table holds values checked on the date written in it. When prices change, the table must be edited.
-- The cost of a model service does not use the price table. It is calculated only when you enter that service's input and output prices (dollars per million tokens) in settings, and is marked "Estimate". With the prices empty, only tokens are shown. The prices you enter apply equally to every model of that service.
+- The cost of a model service does not use the price table. If the service reports the real charge in its response (OpenRouter's `usage.cost`), that value is used as "Cost". Otherwise it is calculated only when you enter that service's input and output prices (dollars per million tokens) in settings, and is marked "Estimate". With the prices empty, only tokens are shown. The prices you enter apply equally to every model of that service.
+
+### Cost assumptions
+
+- **Equivalent** (subscription tools: Claude Code, Codex, Antigravity, Copilot): what the same tokens would cost at the vendor's public API price. It has nothing to do with the subscription fee or what you are billed. Models not in the price table show tokens only.
+- **Estimate** (model services with prices you entered): input tokens × input price + output tokens × output price. Cache discounts, separate prices for thinking tokens, per-request fees and free allowances are not taken into account. On a free tier (for example the Gemini free tier) the real charge is 0, but if you entered prices the estimate is still calculated with them.
+- **Cost** (real charge): the amount the service says it charged for that request. Today only OpenRouter reports it.
+- **Local models** (oMLX, Ollama, LM Studio, …) and Hermes Agent: no amount unless you enter prices (electricity and the like are not counted).
+- Tools or servers that report no token counts cannot be priced either; the total then gets a `+`.
+
+## Using it on another computer
+
+Install the app on each computer. Clone the repository, run it on that computer, and log in to the tools there.
+
+```sh
+git clone <this repository's URL>
+cd multi-model-chat
+npm install
+npm run build
+npm start
+```
+
+- Install the tools (`claude`, `codex`, `copilot`, …) on that computer and log in there. Logins do not move between computers.
+- Settings (`settings.json`, including API keys) and chat history (SQLite) are kept per computer in `~/.multi-model-chat/`. They are not in the repository. To move them, copy that folder yourself with the server stopped (it contains API keys, so copy it safely).
+- Windows has not been checked; this assumes macOS or Linux.
+- Opening a server running on one computer from another computer's browser is not recommended (see "Safety"). The server listens only on `127.0.0.1`, so if you must, let a private network that only you can reach (for example Tailscale Serve) forward to it on this computer, and put that name in `MMC_ALLOWED_HOSTS`. This has not been tested, and tool logins and logouts still work only on the server computer.
 
 ## Where data is stored
 
@@ -149,6 +176,9 @@ To delete everything, stop the server and delete this folder.
   - Claude Code: `claude -p <text> --output-format stream-json --verbose --include-partial-messages --permission-mode auto`
   - Codex: `codex exec --json --skip-git-repo-check -c sandbox_mode="workspace-write" -C <work folder> -- <text>`
   - Antigravity: `agy -p <text> --output-format stream-json --mode auto --add-dir <work folder>`
+  - Grok Build: `grok -p <text> --output-format stream-json --permission-mode auto --cwd <work folder>`
+  - GitHub Copilot: `copilot -p <text> --output-format json --allow-all-tools --assisted-approval --no-ask-user --no-auto-update --add-dir <work folder>`
+  - Hermes Agent: `hermes chat -q <text> --format stream-json --in <work folder> --source multi-model-chat`
 - The work folder for chat is `~/.multi-model-chat/work/chat` by default. If you give another folder with `MMC_CWD`, the tools can change files in that folder.
 - In meetings and steps runs, a tool runs with that chat's work folder (`work/<first 8 characters of the chat ID>`) as its current folder, and Codex also gets `-c sandbox_workspace_write.network_access=true`, so it can use the network.
 - The app does not confine the tools beyond these arguments. Whether a tool can change files outside the work folder or run commands depends on its own permission mode (`workspace-write` for Codex, auto for Claude Code and Antigravity). Use it on the assumption that a tool can change other files on this computer too.
@@ -182,7 +212,7 @@ To change the port, run `npx next start -H 127.0.0.1 -p <port>`.
 After starting, doing the following in order goes through each main feature once.
 
 1. Chat: select two tools and send a message → the answers appear side by side → send once more in the same chat.
-2. Meeting: open a room in "Meeting room" → turn one seat off → send a topic → when it says "Your turn", send a message → "Once more" → expand the cost in the header → with the flag button ("Assign writing"), give Word to one tool → download the file under the answer.
+2. Meeting: open a room in "Meeting room" → turn one seat off → send a topic → when it says "Your turn", send a message → "Once more" → expand the cost in the header → with the document-with-pen button ("Assign writing"), give Word to one tool → download the file under the answer.
 3. Steps: change the mode to "Steps", set two steps and send a task.
 4. Settings: gear button → turn off one tool's switch → close, and that tool is gone from above the input box → turn it on again → press the model chip and change the model.
 5. Model service: in settings, add a server with + next to "API services" → expand the row and press "Check connection" → close, select that service and send a message.

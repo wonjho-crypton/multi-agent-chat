@@ -171,6 +171,7 @@ const BIN_ENV: Record<CliTarget, string> = {
   agy: "MMC_AGY_BIN",
   grok: "MMC_GROK_BIN",
   copilot: "MMC_COPILOT_BIN",
+  hermes: "MMC_HERMES_BIN",
 };
 
 /** PATH 에 없을 때 더 찾아보는 곳(서버를 띄운 셸의 PATH 가 짧을 수 있다). */
@@ -534,6 +535,11 @@ function cliOutcome(run: RunRow, code: number, files: ReturnType<typeof runFiles
     }
     answer = last.trim() ? last : text.trim() ? text : null;
     if (errors.length) errorText = errors[errors.length - 1];
+  } else if (target === "hermes") {
+    // 글 조각(text)을 이어 받은 것이 답이다. result.text 는 같은 글의 완성본 — 조각이 없을 때만 쓴다.
+    answer = final && !final.isError ? (text.trim() ? text : final.text) : null;
+    if (final?.isError) errorText = final.errorText;
+    else if (!final && errors.length) errorText = errors[errors.length - 1];
   } else if (target === "grok") {
     // result.result 는 도구 앞뒤 덩어리를 빈칸 없이 붙인 글이다 — 빈 줄로 이어 받은 덩어리를 답으로 쓴다.
     answer = final && !final.isError ? (text.trim() ? text : final.text) : null;

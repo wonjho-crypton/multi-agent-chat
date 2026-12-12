@@ -71,7 +71,7 @@ import {
 import { compressChatImageIfNeeded } from "@/lib/chat/clientFiles";
 import { AgentStrip } from "./AgentStrip";
 import { Composer, type ComposerAttachment } from "./Composer";
-import { ConversationList } from "./ConversationList";
+import { ConversationList, latestOf } from "./ConversationList";
 import { MeetingSetup, type MeetingStartRequest, type RelayPrefill } from "./MeetingSetup";
 import { WorkFilesButton } from "./WorkFiles";
 import { MeetingBar, MeetingBody, MeetingCostButton, MeetingSeatStrip, MeetingStatusLine, type MeetingControlRequest } from "./MeetingView";
@@ -1023,6 +1023,9 @@ function ChatScreen({
       { action: "seatModel", seatId, target: choice.target, ...(choice.model ? { model: choice.model } : {}), ...(choice.effort ? { effort: choice.effort } : {}) },
       t("error.seatModelUnknown"),
     );
+  // 참석자를 더한다. 자리 이름·순서는 서버가 정하므로 미리 그리지 않고 응답을 기다린다.
+  const addSeat = (choice: { target: ChatTargetId; model?: string; effort?: string }) =>
+    editSeats((current) => current, { action: "addSeat", target: choice.target, ...(choice.model ? { model: choice.model } : {}), ...(choice.effort ? { effort: choice.effort } : {}) }, t("error.seatAddFailed"));
   // 발언 방식(차례로 ↔ 동시에)을 바꾼다. 바꾼 값을 먼저 그리고 보낸다 — 다음에 시작하는 차례부터 적용된다.
   const setSpeak = (mode: MeetingSpeak) =>
     editSeats((current) => withMeetingSpeak(current, mode), { action: "speak", mode }, t("error.speakModeUnknown"));
@@ -1255,7 +1258,7 @@ function ChatScreen({
               usageBySeat={usageBySeat}
               onToggleSeat={(seatId, active) => void toggleSeat(seatId, active)}
               pendingSeats={pendingSeats}
-              seatEdit={{ targets, prefs, onOpenModels, onReorder: reorderSeats, onSeatModel: changeSeatModel }}
+              seatEdit={{ targets, prefs, onOpenModels, onReorder: reorderSeats, onSeatModel: changeSeatModel, onAddSeat: addSeat }}
               onSpeak={setSpeak}
             />
           )}
@@ -1365,7 +1368,7 @@ function ChatScreen({
           <button type="button" onClick={startNewConversation} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label={t("conversation.new")} title={t("conversation.new")}>
             <Plus aria-hidden="true" className="h-4 w-4" />
           </button>
-          <button type="button" onClick={openMeetingSetup} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label={t("meeting.room")} title={t("meeting.room")}>
+          <button type="button" onClick={() => { const latest = latestOf(conversations, "meeting"); if (latest) goToConversation(latest.id, "push"); else openMeetingSetup(); }} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label={t("meeting.room")} title={t("meeting.room")}>
             <Users aria-hidden="true" className="h-4 w-4" />
           </button>
           <span className="mt-1 text-[9px] tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{conversations.length}</span>

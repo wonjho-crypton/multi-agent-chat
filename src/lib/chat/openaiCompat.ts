@@ -121,6 +121,14 @@ export const NO_MODEL_LIST_NOTE = MESSAGES.ko["service.noModelList"];
 const NO_LIST_STATUS: readonly number[] = [404, 405, 501];
 
 /** 이 컴퓨터나 집안 망의 주소인지(로컬 모델 서버는 키 없이도 돈다). */
+export function isOpenRouter(baseUrl: string): boolean {
+  try {
+    return /(^|\.)openrouter\.ai$/i.test(new URL(baseUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function isLocalAddress(baseUrl: string): boolean {
   let host: string;
   try {
@@ -192,7 +200,7 @@ export function buildLocalModelList(config: LocalConfig, result: ModelsResult): 
 /** OpenAI 형식의 usage 를 화면이 쓰는 모양으로. 서버가 주지 않은 값은 넣지 않는다(0 으로 채우지 않는다). */
 export function usageFromOpenAi(raw: unknown): ChatRunUsage | null {
   if (!raw || typeof raw !== "object") return null;
-  const u = raw as { prompt_tokens?: unknown; completion_tokens?: unknown; completion_tokens_details?: { reasoning_tokens?: unknown }; prompt_tokens_details?: { cached_tokens?: unknown } };
+  const u = raw as { prompt_tokens?: unknown; completion_tokens?: unknown; cost?: unknown; completion_tokens_details?: { reasoning_tokens?: unknown }; prompt_tokens_details?: { cached_tokens?: unknown } };
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
   const out: ChatRunUsage = {};
   const input = num(u.prompt_tokens);
@@ -203,6 +211,9 @@ export function usageFromOpenAi(raw: unknown): ChatRunUsage | null {
   if (output !== undefined) out.outputTokens = output;
   if (thinking !== undefined && thinking > 0) out.thinkingTokens = thinking;
   if (cached !== undefined && cached > 0) out.cachedInputTokens = cached;
+  // OpenRouter 는 그 요청에 실제로 청구한 금액(달러)을 usage.cost 로 준다. 주지 않으면 비워 둔다(0 으로 채우지 않는다).
+  const cost = num(u.cost);
+  if (cost !== undefined) out.costUsd = cost;
   return Object.keys(out).length ? out : null;
 }
 
@@ -231,7 +242,8 @@ export async function streamChatCompletion(input: { config: LocalConfig; model: 
     res = await fetch(`${config.baseUrl}/chat/completions`, {
       method: "POST",
       headers: headers(config, false),
-      body: JSON.stringify({ model: input.model, messages: input.messages, stream: true, stream_options: { include_usage: true } }),
+      // OpenRouter: 마지막 조각의 usage 에 실제 청구액(cost)을 싣게 한다.
+      body: JSON.stringify({ model: input.model, messages: input.messages, stream: true, stream_options: { include_usage: true }, ...(isOpenRouter(config.baseUrl) ? { usage: { include: true } } : {}) }),
       signal: input.signal,
     });
   } catch (error) {

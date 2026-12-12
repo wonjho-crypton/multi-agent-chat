@@ -128,8 +128,9 @@ export interface Settings {
 }
 
 function themeValue(value: unknown): ChatTheme | undefined {
-  if (value === null || value === "jhj") return undefined;
-  if (value === "light") return value;
+  // "light" 는 예전 값(밝은 화면) — 지금은 그것이 기본(jhj)이다.
+  if (value === null || value === "jhj" || value === "light") return undefined;
+  if (value === "dark") return value;
   throw new SettingsError(400, t("settings.error.theme"));
 }
 

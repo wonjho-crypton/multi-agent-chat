@@ -8,7 +8,7 @@ import { t } from "./i18n/index.ts";
  * 모르는 줄·JSON 이 아닌 줄은 빈 배열을 돌려준다(죽지 않는다).
  */
 
-export type CliTarget = "claude" | "codex" | "agy" | "grok" | "copilot";
+export type CliTarget = "claude" | "codex" | "agy" | "grok" | "copilot" | "hermes";
 
 export type StreamRecord =
   /** 이어가기에 쓸 세션 ID. 보이는 즉시 저장한다. */
@@ -79,6 +79,7 @@ export function parseCliLine(target: CliTarget, line: string): StreamRecord[] {
     if (target === "codex") return parseCodex(obj);
     if (target === "grok") return parseGrok(obj);
     if (target === "copilot") return parseCopilot(obj);
+    if (target === "hermes") return parseHermes(obj);
     return parseAgy(obj);
   } catch {
     return [];
@@ -374,6 +375,48 @@ function parseGrok(obj: Obj): StreamRecord[] {
 }
 
 /**
+ * Hermes Agent `hermes chat -q … --format stream-json`(JSONL). 형식 근거: test/fixtures/chat/hermes-turn1.jsonl
+ * (2026-12-12 실제 출력). system/init(모델·세션) → text 조각 여럿 → result(text·tokens·exit_code·session_id).
+ * 도구 줄은 형식을 확인하지 못했다 — type 이 tool 로 시작하는 줄은 이름만 진행 상태로 보이고, 모르는 줄은 버린다.
+ */
+function parseHermes(obj: Obj): StreamRecord[] {
+  const type = str(obj.type);
+  if (type === "system" && obj.subtype === "init") {
+    const out: StreamRecord[] = [];
+    const id = str(obj.session_id);
+    if (id) out.push({ kind: "session", sessionId: id });
+    const model = str(obj.model);
+    if (model) out.push({ kind: "model", model });
+    return out;
+  }
+  if (type === "text") {
+    const text = str(obj.text);
+    return text ? [{ kind: "delta", text }] : [];
+  }
+  if (type && /^tool/.test(type)) {
+    const name = str(obj.name) || str(obj.tool) || t("status.toolWord");
+    return [{ kind: "status", text: clip(name, 120), step: true, phase: "working" }];
+  }
+  if (type === "result") {
+    const out: StreamRecord[] = [];
+    const id = str(obj.session_id);
+    if (id) out.push({ kind: "session", sessionId: id });
+    const tokens = asObj(obj.tokens);
+    if (tokens) {
+      const clean = cleanUsage({ inputTokens: num(tokens.input), outputTokens: num(tokens.output), cachedInputTokens: num(tokens.cache_read) || undefined });
+      if (clean) out.push({ kind: "usage", usage: clean });
+    }
+    const code = num(obj.exit_code);
+    const isError = obj.is_error === true || (code !== undefined && code !== 0);
+    const text = str(obj.text);
+    out.push({ kind: "final", text: isError ? null : text, isError, errorText: isError ? str(obj.error) || text || t("cli.error.exit", { name: "Hermes", code: code ?? "?" }) : null });
+    return out;
+  }
+  if (type === "error") return [{ kind: "error", text: str(obj.message) || str(obj.error) || t("cli.error.generic", { name: "Hermes" }) }];
+  return [];
+}
+
+/**
  * GitHub Copilot CLI `--output-format json`(JSONL). 형식 근거: test/fixtures/chat/copilot-turn1.jsonl
  * (2026-12-12 실제 copilot 1.0.125 출력). 한 줄 = { type, data }. 답은 assistant.message 중 phase "final_answer" 의 content.
  * 도구 전에 쓴 글도 delta 로 오므로 화면에는 이어 붙이고, 끝난 뒤에는 마지막 final_answer 로 바꾼다.
@@ -472,6 +515,14 @@ export function buildCliCommand(
     const args = ["-p", prompt, "--output-format", "json", "--allow-all-tools", "--assisted-approval", "--no-ask-user", "--no-auto-update", "--add-dir", cwd, ...addDirs];
     if (options.model) args.push("--model", options.model);
     if (options.effort) args.push("--reasoning-effort", options.effort);
+    if (resumeSessionId) args.push("--resume", resumeSessionId);
+    return { cmd: bin, args };
+  }
+  if (target === "hermes") {
+    // 비대화형(-q + stream-json)은 답하고 끝난다. --source 는 Hermes 의 세션 목록에서 이 앱이 연 대화를 가린다.
+    const args = ["chat", "-q", prompt, "--format", "stream-json", "--in", cwd, "--source", "multi-model-chat"];
+    if (options.model) args.push("-m", options.model);
+    if (options.effort) args.push("--reasoning", options.effort);
     if (resumeSessionId) args.push("--resume", resumeSessionId);
     return { cmd: bin, args };
   }

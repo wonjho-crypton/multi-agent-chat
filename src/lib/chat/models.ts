@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -269,5 +269,132 @@ export function grokModels(bin: string, cwd: string, env: NodeJS.ProcessEnv): Pr
       return result;
     });
   globalThis.__mmcGrokModels = { at: now, ok: false, list: cached?.list ?? { models: [] }, inflight };
+  return inflight;
+}
+
+/* ---------- Hermes Agent: `hermes status` ---------- */
+
+/**
+ * `hermes status` 출력에서 지금 쓰는 모델 한 줄("  Model:        <id>")만 읽는다(2026-12-12 실측). 다른 줄(연결된 서비스·작업 수)은 버린다.
+ * Hermes 는 고를 수 있는 모델 목록을 명령으로 주지 않는다 — 설정에서 모델 ID 를 직접 넣으면 `-m` 으로 보낸다.
+ */
+export function parseHermesStatus(text: string): ModelList {
+  const model = /^\s*Model:\s+(\S+)\s*$/im.exec(text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, ""))?.[1];
+  return model ? { models: [{ id: model, label: model }], defaultModel: model } : { models: [], modelsNote: t("models.hermesNoList") };
+}
+
+declare global {
+  var __mmcHermesModels: { at: number; ok: boolean; list: ModelList; inflight: Promise<ModelList> | null } | undefined;
+}
+
+export function hermesModels(bin: string, cwd: string, env: NodeJS.ProcessEnv): Promise<ModelList> {
+  const now = Date.now();
+  const cached = globalThis.__mmcHermesModels;
+  if (cached?.inflight) return cached.inflight;
+  if (cached && now - cached.at < (cached.ok ? AGY_CACHE_MS : AGY_FAIL_CACHE_MS)) return Promise.resolve(cached.list);
+  const inflight = new Promise<string>((resolve) => {
+    const child = execFile(bin, ["status"], { cwd, env, timeout: 20_000, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve(error ? "" : String(stdout)));
+    child.stdin?.end();
+  }).then((text) => {
+    const list = parseHermesStatus(text);
+    globalThis.__mmcHermesModels = { at: Date.now(), ok: list.models.length > 0, list, inflight: null };
+    return list;
+  });
+  globalThis.__mmcHermesModels = { at: now, ok: false, list: cached?.list ?? { models: [] }, inflight };
+  return inflight;
+}
+
+/* ---------- Copilot CLI: ACP(`copilot --acp`) 로 로그인 여부와 모델 목록 ---------- */
+
+/**
+ * Copilot CLI 에는 로그인 상태나 모델 목록만 묻는 명령이 없다. 대신 Agent Client Protocol 모드로 띄워 initialize → session/new 를 보내면
+ * 로그인돼 있을 때만 응답에 models(availableModels)가 온다(2026-12-12 실측 1.0.125: 로그인 전에는 models 가 없고, 로그인 뒤에는 auto).
+ * 모델을 부르지 않는다(질문을 보내지 않는다). 연 세션은 바로 닫고 프로세스를 끝낸다.
+ */
+export interface CopilotProbe {
+  /** in: 모델 목록이 왔다, out: 세션은 열렸는데 모델이 없다(로그인 안 됨), unknown: 응답을 받지 못했다. */
+  state: "in" | "out" | "unknown";
+  list: ModelList;
+}
+
+export function parseCopilotSession(result: unknown): CopilotProbe {
+  const obj = result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+  if (!obj) return { state: "unknown", list: { models: [], modelsNote: t("models.copilotNoList") } };
+  const models = obj.models && typeof obj.models === "object" ? (obj.models as { availableModels?: unknown; currentModelId?: unknown }) : null;
+  if (!models || !Array.isArray(models.availableModels)) return { state: "out", list: { models: [], modelsNote: t("models.copilotLogin") } };
+  const list: ChatTargetModel[] = [];
+  for (const item of models.availableModels) {
+    const id = item && typeof item === "object" ? (item as { modelId?: unknown }).modelId : undefined;
+    const name = item && typeof item === "object" ? (item as { name?: unknown }).name : undefined;
+    if (typeof id === "string" && id && !list.some((model) => model.id === id)) list.push({ id, label: typeof name === "string" && name ? name : id });
+  }
+  const current = typeof models.currentModelId === "string" && list.some((model) => model.id === models.currentModelId) ? models.currentModelId : undefined;
+  return { state: "in", list: { models: list, ...(current ? { defaultModel: current } : {}) } };
+}
+
+export function runCopilotAcp(bin: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs = 20_000): Promise<unknown> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(bin, ["--acp", "--no-auto-update"], { cwd, env, stdio: ["pipe", "pipe", "ignore"] });
+    } catch {
+      resolve(null);
+      return;
+    }
+    let buf = "";
+    let settled = false;
+    const finish = (value: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { child.kill("SIGTERM"); } catch { /* 이미 끝났다 */ }
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    const send = (id: number, method: string, params: unknown) => child.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    child.on("error", () => finish(null));
+    child.on("close", () => finish(null));
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      buf += chunk;
+      if (buf.length > 1_000_000) return finish(null);
+      let at: number;
+      while ((at = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, at);
+        buf = buf.slice(at + 1);
+        let message: { id?: unknown; result?: unknown; error?: unknown };
+        try { message = JSON.parse(line); } catch { continue; }
+        if (message.id === 1) {
+          if (message.error) return finish(null);
+          send(2, "session/new", { cwd, mcpServers: [] });
+        } else if (message.id === 2) {
+          const result = message.error ? null : message.result;
+          const sessionId = result && typeof result === "object" ? (result as { sessionId?: unknown }).sessionId : undefined;
+          if (typeof sessionId === "string") send(3, "session/close", { sessionId });
+          // 닫기 응답을 잠깐 기다렸다가 끝낸다(세션 기록이 열린 채로 남지 않게).
+          setTimeout(() => finish(result), 300);
+        }
+      }
+    });
+    send(1, "initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } } });
+  });
+}
+
+declare global {
+  var __mmcCopilotProbe: { at: number; probe: CopilotProbe; inflight: Promise<CopilotProbe> | null } | undefined;
+}
+
+/** 로그인 여부·모델 목록. 5분(실패·로그인 안 됨은 30초) 동안 다시 묻지 않는다. fresh 면 새로 묻는다. */
+export function copilotProbe(bin: string, cwd: string, env: NodeJS.ProcessEnv, fresh = false): Promise<CopilotProbe> {
+  const now = Date.now();
+  const cached = globalThis.__mmcCopilotProbe;
+  if (cached?.inflight) return cached.inflight;
+  if (!fresh && cached && now - cached.at < (cached.probe.state === "in" ? 5 * 60_000 : 30_000)) return Promise.resolve(cached.probe);
+  const inflight = runCopilotAcp(bin, cwd, env).then((result) => {
+    const probe = result === null ? { state: "unknown" as const, list: { models: [], modelsNote: t("models.copilotNoList") } } : parseCopilotSession(result);
+    globalThis.__mmcCopilotProbe = { at: Date.now(), probe, inflight: null };
+    return probe;
+  });
+  globalThis.__mmcCopilotProbe = { at: now, probe: cached?.probe ?? { state: "unknown", list: { models: [] } }, inflight };
   return inflight;
 }

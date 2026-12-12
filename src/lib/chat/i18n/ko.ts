@@ -943,6 +943,19 @@ export const ko = {
   "models.grokNoList": "Grok 모델 목록을 읽지 못했습니다 — 로그인 상태를 확인해 주세요",
   "models.copilotNoList": "Copilot CLI 는 모델 목록을 주지 않습니다 — 기본 모델로 보내고, 다른 모델은 설정에서 ID 를 넣어 쓸 수 있습니다",
   "settings.models.freeCount": "무료 {n}개",
+  "models.hermesNoList": "Hermes 상태에서 모델을 읽지 못했습니다 — Hermes 설정의 모델을 씁니다",
+  "models.copilotLogin": "Copilot CLI 로그인이 필요합니다 — 터미널에서 copilot login 을 실행하세요",
+  "login.error.noLogin": "{name} 은 이 앱에서 로그인을 띄울 수 없습니다. 터미널에서 설정해 주세요.",
+  "settings.theme.dark": "다크",
+  "error.pipelineNoAdd": "릴레이 작업에는 참석자를 더할 수 없습니다.",
+  "seat.add": "참석자 더하기",
+  "seat.addPick": "더할 참석자를 고르세요",
+  "error.seatAddFailed": "참석자를 더하지 못했습니다.",
+  "hint.onceMore": "새 글 없이 참석자들이 한 번 더 차례로 의견을 냅니다.",
+  "hint.nextRound": "다음 바퀴를 시작합니다.",
+  "hint.relay": "이 회의 내용을 바탕으로 단계별 작업(초안 → 검토 → 정리 등)을 만들어 이어 갑니다.",
+  "hint.writer": "참석자 한 명에게 회의 결과를 문서·파일로 정리하게 맡깁니다.",
+  "cost.estimatedUsd": "추정 {usd}",
 } as const;
 
 export type MessageKey = keyof typeof ko;

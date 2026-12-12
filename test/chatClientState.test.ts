@@ -736,7 +736,7 @@ test("회의 비용: 환산과 비용의 이름", () => {
     run("b", { target: "agy", status: "done", startedAt: at(2), usage: { costUsd: 0.25 } }),
   ]);
   assert.deepEqual(mixed.targets.map((entry) => entry.costLabel), ["환산", "비용"]);
-  assert.equal(mixed.costLabel, "비용");
+  assert.equal(mixed.costLabel, "환산", "실제 청구액과 환산액이 섞인 합계는 실제 청구액이 아니다");
   // 한도 정보를 한 번이라도 준 도구는 구독이다 — 한도 없이 끝난 실행이 섞여 있어도 "환산".
   const sometimes = meetingCost([
     run("a", { target: "claude", status: "done", startedAt: at(1), usage: { costUsd: 0.5, limits: [{ window: "5h", usedPct: 10 }] } }),

@@ -5,9 +5,9 @@
 import { t } from "./i18n/index.ts";
 
 /** 명령줄 도구. 이 셋은 고정이다. */
-export type ChatToolId = "claude" | "codex" | "agy" | "grok" | "copilot";
+export type ChatToolId = "claude" | "codex" | "agy" | "grok" | "copilot" | "hermes";
 
-export const CHAT_TOOL_IDS: readonly ChatToolId[] = ["claude", "codex", "agy", "grok", "copilot"];
+export const CHAT_TOOL_IDS: readonly ChatToolId[] = ["claude", "codex", "agy", "grok", "copilot", "hermes"];
 
 export const CHAT_TOOL_LABEL: Record<ChatToolId, string> = {
   claude: "Claude Code",
@@ -15,6 +15,7 @@ export const CHAT_TOOL_LABEL: Record<ChatToolId, string> = {
   agy: "Agy",
   grok: "Grok",
   copilot: "Copilot",
+  hermes: "Hermes Agent",
 };
 
 /**
@@ -124,6 +125,7 @@ export const SERVICE_PRESET_GROUPS: readonly { key: ServicePresetGroup; readonly
  * 주소는 각 서비스의 공식 문서에서 확인한 것만 둔다 — 근거 문서와 확인한 날은 docs/SERVICES.md.
  */
 export const SERVICE_PRESETS: readonly { key: string; group: ServicePresetGroup; name: string; baseUrl: string }[] = [
+  { key: "omlx", group: "local", name: "oMLX", baseUrl: "http://localhost:8000/v1" },
   { key: "ollama", group: "local", name: "Ollama", baseUrl: "http://localhost:11434/v1" },
   { key: "lmstudio", group: "local", name: "LM Studio", baseUrl: "http://localhost:1234/v1" },
   { key: "llamacpp", group: "local", name: "llama.cpp", baseUrl: "http://localhost:9931/v1" },
@@ -131,7 +133,7 @@ export const SERVICE_PRESETS: readonly { key: string; group: ServicePresetGroup;
   { key: "openrouter", group: "cloud", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
   { key: "openai", group: "cloud", name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
   { key: "anthropic", group: "cloud", name: "Anthropic", baseUrl: "https://api.anthropic.com/v1" },
-  { key: "gemini", group: "cloud", name: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  { key: "gemini", group: "cloud", name: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
   { key: "xai", group: "cloud", name: "xAI", baseUrl: "https://api.x.ai/v1" },
   { key: "deepseek", group: "cloud", name: "DeepSeek", baseUrl: "https://api.deepseek.com" },
   { key: "groq", group: "cloud", name: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
@@ -290,12 +292,12 @@ export interface ChatSettingsView {
   defaultTargets: ChatTargetId[];
   /** 지금 쓰는 언어(설정에 정한 것, 없으면 브라우저의 언어). */
   language: "ko" | "en";
-  /** 화면 색: jhj(기본, 어두운 화면) 또는 light(밝은 화면). */
+  /** 화면 색: jhj(기본 — JHJ 대시보드와 같은 밝은 화면) 또는 dark(어두운 화면). */
   theme: ChatTheme;
 }
 
-export type ChatTheme = "jhj" | "light";
-export const CHAT_THEMES: readonly ChatTheme[] = ["jhj", "light"];
+export type ChatTheme = "jhj" | "dark";
+export const CHAT_THEMES: readonly ChatTheme[] = ["jhj", "dark"];
 
 /** 구독 도구의 로그인 상태. in 로그인됨 / out 로그인 필요 / missing 설치 안 됨 / unknown 확인하지 못함. */
 export type ChatLoginState = "in" | "out" | "missing" | "unknown";
@@ -722,7 +724,8 @@ export type MeetingActionRequest =
   | ({ action: "writer" } & MeetingWriterInput)
   | { action: "seat"; seatId: string; active: boolean }
   | { action: "reorder"; seatIds: string[] }
-  | { action: "seatModel"; seatId: string; target?: ChatTargetId; model?: string; effort?: string };
+  | { action: "seatModel"; seatId: string; target?: ChatTargetId; model?: string; effort?: string }
+  | { action: "addSeat"; target: ChatTargetId; model?: string; effort?: string };
 
 export interface MeetingActionResponse {
   meeting: ChatMeeting;

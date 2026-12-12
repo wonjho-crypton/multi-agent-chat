@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ClipboardEvent, type ReactNode, type Ref } from "react";
+import { useEffect, useId, useRef, useState, type ClipboardEvent, type ReactNode, type Ref } from "react";
 import { FileText, ImageIcon, Loader2, Paperclip, Plus, X } from "lucide-react";
 import { CHAT_FILE_EXTENSIONS, CHAT_IMAGE_MIMES, type ChatAttachment } from "@/lib/chat/types";
 import { pickPastedImage } from "@/lib/chat/clientFiles";
@@ -32,26 +32,48 @@ export interface ComposerAttachment {
 export const INPUT_ICON_BUTTON =
   "inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-transparent transition-[background-color,opacity] duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] disabled:opacity-40 sm:h-9 sm:w-9";
 
+/**
+ * 입력 줄 안의 글자 없는 단추. hint 를 주면 마우스를 올리거나 초점이 오면 곧바로 이름과 한 줄 설명이 단추 위에 뜬다
+ * (브라우저 기본 title 은 늦게 뜨고 설명을 담기 어렵다). 설명은 aria-describedby 로도 읽힌다.
+ */
 export function InputIconButton({
   label,
+  hint,
   accent = false,
   className = "",
   children,
   ref,
   ...props
-}: { label: string; accent?: boolean; children: ReactNode; ref?: Ref<HTMLButtonElement> } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
-  return (
+}: { label: string; hint?: string; accent?: boolean; children: ReactNode; ref?: Ref<HTMLButtonElement> } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  const tipId = useId();
+  const button = (
     <button
       ref={ref}
       type="button"
       aria-label={label}
-      title={label}
+      title={hint ? undefined : label}
+      aria-describedby={hint ? tipId : undefined}
       {...props}
-      className={`${INPUT_ICON_BUTTON} ${className}`}
+      className={`${INPUT_ICON_BUTTON} ${hint ? "" : className}`}
       style={{ color: accent ? "var(--chat-accent)" : "var(--chat-text-secondary)" }}
     >
       {children}
     </button>
+  );
+  if (!hint) return button;
+  return (
+    <span className={`group/tip relative inline-flex shrink-0 ${className}`}>
+      {button}
+      <span
+        id={tipId}
+        role="tooltip"
+        className="pointer-events-none invisible absolute bottom-full right-0 z-30 mb-1.5 w-max max-w-[min(18rem,calc(100vw-2rem))] break-keep rounded-md px-2 py-1.5 text-left text-[11px] leading-4 opacity-0 shadow-[var(--chat-shadow)] transition-opacity duration-100 group-hover/tip:visible group-hover/tip:opacity-100 group-focus-within/tip:visible group-focus-within/tip:opacity-100"
+        style={{ background: "var(--chat-text)", color: "var(--chat-bg)" }}
+      >
+        <strong className="block font-semibold">{label}</strong>
+        {hint}
+      </span>
+    </span>
   );
 }
 

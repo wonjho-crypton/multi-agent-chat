@@ -6,6 +6,7 @@ import { AccountError, addAccount, forgetAccount, knownAccount, listAccounts, se
 import { deleteAccountData, deleteToolQuota, listRunningRuns, readTx, tx } from "./db.ts";
 import { cliBinPath, cliEnv, toolEnv } from "./runner.ts";
 import { SettingsError } from "./settings.ts";
+import { copilotProbe } from "./models.ts";
 import { quotaOf, readAgyQuota, readLiveQuota, resetQuotaCache, runAgyUsageCommand } from "./toolQuota.ts";
 import { CHAT_TOOL_IDS, CHAT_TOOL_LABEL, isToolId, type ChatAccountLoginView, type ChatLoginState, type ChatLoginView, type ChatToolLoginView } from "./types.ts";
 
@@ -27,17 +28,21 @@ export const STATUS_ARGS: Record<CliTarget, string[]> = {
   agy: ["login", "--status"],
   // Grok: 모델 목록 명령이 첫 줄에 로그인 여부를 적는다(모델을 부르지 않는다, 2026-12-12 실측).
   grok: ["models"],
-  // Copilot 에는 로그인 상태만 묻는 명령이 없다(/usage 도 모델을 부른다 — 실측). 설치 확인만 하고 상태는 "알 수 없음"으로 둔다.
+  // Copilot 에는 로그인 상태만 묻는 명령이 없다(/usage 도 모델을 부른다 — 실측). 상태는 ACP 세션 열기로 읽는다(models.ts copilotProbe) — 이 값은 쓰지 않는다.
   copilot: ["version"],
+  // Hermes: 상태 화면에 지금 쓰는 모델이 있으면 쓸 준비가 된 것이다.
+  hermes: ["status"],
 };
 
 /** 로그인을 시작하는 명령(도구의 기본 방식 그대로). */
-export const LOGIN_ARGS: Record<CliTarget, string[]> = {
+export const LOGIN_ARGS: Record<CliTarget, string[] | null> = {
   claude: ["auth", "login"],
   codex: ["login"],
   agy: ["login"],
   grok: ["login"],
   copilot: ["login"],
+  // Hermes 의 설정(`hermes setup`)은 터미널에서 묻고 답하는 화면이라 이 앱에서 띄우지 않는다.
+  hermes: null,
 };
 
 /** 로그아웃하는 명령. Copilot CLI 에는 로그아웃 명령이 없다(null). */
@@ -47,6 +52,7 @@ export const LOGOUT_ARGS: Record<CliTarget, string[] | null> = {
   agy: ["logout"],
   grok: ["logout"],
   copilot: null,
+  hermes: null,
 };
 
 export const LOGIN_LIMITS = {
@@ -88,6 +94,10 @@ export function parseLoginStatus(tool: CliTarget, result: StatusResult): ChatLog
     return "unknown";
   }
   if (tool === "copilot") return "unknown";
+  if (tool === "hermes") {
+    if (/^\s*Model:\s+\S/im.test(result.stdout.replace(ANSI, ""))) return "in";
+    return result.code === 0 ? "unknown" : "out";
+  }
   if (tool === "grok") {
     const text = result.stdout.replace(ANSI, "");
     if (/not (?:logged|signed) in|log ?in required|please (?:log|sign) in/i.test(text)) return "out";
@@ -226,9 +236,10 @@ export async function readLoginState(tool: CliTarget, options: { fresh?: boolean
   if (!options.fresh && cached && Date.now() - cached.at < LOGIN_LIMITS.cacheMs) return cached.state;
   const running = s.reading.get(key);
   if (running) return running;
-  const reading = runCommand(bin, STATUS_ARGS[tool], toolEnv(tool, options.account), options.timeoutMs ?? LOGIN_LIMITS.statusMs)
-    .then((result) => {
-      const state = parseLoginStatus(tool, result);
+  const reading = (tool === "copilot"
+    ? copilotProbe(bin, os.tmpdir(), toolEnv(tool, options.account), options.fresh).then((probe) => probe.state)
+    : runCommand(bin, STATUS_ARGS[tool], toolEnv(tool, options.account), options.timeoutMs ?? LOGIN_LIMITS.statusMs).then((result) => parseLoginStatus(tool, result)))
+    .then((state) => {
       // 알 수 없음은 기억하지 않는다 — 다음에 다시 묻는다.
       if (state === "unknown") s.states.delete(key);
       else s.states.set(key, { at: Date.now(), state });
@@ -334,11 +345,13 @@ export async function startLogin(tool: CliTarget, options: { timeoutMs?: number;
   }
   if (s.sessions.has(key)) return false;
   s.failures.delete(key);
+  const loginArgs = LOGIN_ARGS[tool];
+  if (!loginArgs) throw new LoginError(400, t("login.error.noLogin", { name: CHAT_TOOL_LABEL[tool] }));
 
   let child: ChildProcess;
   try {
     // 추가한 계정이면 그 계정의 설정 폴더로 도구의 로그인 명령을 그대로 실행한다.
-    child = spawn(bin, LOGIN_ARGS[tool], { cwd: os.homedir(), env: toolEnv(tool, account), detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    child = spawn(bin, loginArgs, { cwd: os.homedir(), env: toolEnv(tool, account), detached: true, stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     s.failures.set(key, { kind: "start", detail: scrubOutput(error instanceof Error ? error.message : String(error)).slice(0, 300) });
     return false;

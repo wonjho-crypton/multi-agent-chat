@@ -1328,9 +1328,9 @@ export function SettingsPanel({
             aria-label={t("settings.theme")}
             title={t("settings.theme")}
             data-role="theme"
-            onChange={(event) => { const next = event.target.value === "light" ? "light" : "jhj"; applyTheme(next); void save({ theme: next }); }}
+            onChange={(event) => { const next = event.target.value === "dark" ? "dark" : "jhj"; applyTheme(next); void save({ theme: next }); }}
           >
-            {CHAT_THEMES.map((code) => <option key={code} value={code}>{t(code === "light" ? "settings.theme.light" : "settings.theme.jhj")}</option>)}
+            {CHAT_THEMES.map((code) => <option key={code} value={code}>{t(code === "dark" ? "settings.theme.dark" : "settings.theme.jhj")}</option>)}
           </select>
         </label>
         <button type="button" className={ICON_BUTTON} style={SECONDARY} onClick={() => { void load(); void loadLogin(true); }} aria-label={t("settings.reload")} title={t("settings.reloadShort")}>

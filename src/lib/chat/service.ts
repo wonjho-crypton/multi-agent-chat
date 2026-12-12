@@ -1,3 +1,4 @@
+import os from "node:os";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -51,7 +52,7 @@ import {
   type TranscriptEntry,
 } from "./meetingPlan.ts";
 import { reportedContexts, withModelContext } from "./modelContext.ts";
-import { agyModels, claudeModels, codexModels, grokModels, runAgyModelsCommand, type ModelList } from "./models.ts";
+import { agyModels, claudeModels, codexModels, copilotProbe, grokModels, hermesModels, runAgyModelsCommand, type ModelList } from "./models.ts";
 import { accountDir, accountName, selectedAccount } from "./accounts.ts";
 import {
   catchUp,
@@ -193,8 +194,9 @@ export async function detectTarget(id: ChatToolId, opts: { quick?: boolean } = {
   if (id === "claude") list = claudeModels(configDir);
   else if (id === "codex") list = codexModels(configDir);
   else if (id === "grok") list = await grokModels(bin, spawnCwdFor("grok", defaultChatCwd()), cliEnv());
-  // Copilot CLI 는 모델 목록을 명령으로 주지 않는다 — 기본 모델로 보내고, 설정에서 모델 ID 를 직접 넣을 수 있다.
-  else if (id === "copilot") list = { models: [], modelsNote: t("models.copilotNoList") };
+  // Copilot CLI 는 모델 목록을 명령으로 주지 않는다 — ACP 세션을 열어 받은 목록을 쓴다(로그인돼 있을 때만 온다). 설정에서 모델 ID 를 더 넣을 수 있다.
+  else if (id === "copilot") list = (await copilotProbe(bin, os.tmpdir(), cliEnv())).list;
+  else if (id === "hermes") list = await hermesModels(bin, spawnCwdFor("hermes", defaultChatCwd()), cliEnv());
   else {
     const pending = agyModels(() => runAgyModelsCommand(bin, spawnCwdFor("agy", defaultChatCwd()), cliEnv()));
     if (opts.quick) {
@@ -247,7 +249,7 @@ export async function targetInfo(id: ChatTargetId, opts: { quick?: boolean } = {
 }
 
 /** 고르는 곳에 보일 대상: 켜 둔 도구, 그 뒤에 켜 둔 서비스(설정의 순서). */
-const OPTIONAL_TOOLS: ReadonlySet<ChatToolId> = new Set<ChatToolId>(["grok", "copilot"]);
+const OPTIONAL_TOOLS: ReadonlySet<ChatToolId> = new Set<ChatToolId>(["grok", "copilot", "hermes"]);
 
 export async function listTargets(): Promise<ChatTargetInfo[]> {
   const settings = readSettings();

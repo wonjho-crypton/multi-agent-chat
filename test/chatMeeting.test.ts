@@ -1245,6 +1245,21 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     await assert.rejects(meetings.meetingAction("00000000-0000-4000-8000-000000000000", { action: "reorder", seatIds: [] }), bad(404, "대화를 찾지 못했습니다."));
   });
 
+  it("참석자 더하기: 맨 뒤에 앉고 이번 바퀴부터 말한다. 릴레이 작업에는 더하지 않는다", async () => {
+    fs.writeFileSync(path.join(fakeDir, "mode"), "hold");
+    const created = await meetings.createMeeting({ topic: "주제", seats: [{ target: "codex", name: "가" }, { target: "codex", name: "나" }], facilitator: { type: "none" }, rounds: 2, clientRequestId: rid() });
+    const id = created.conversation.id;
+    await waitState(id, (m, snap) => m.state === "running" && snap.runs.length === 1 && snap.runs[0].status === "running");
+    const added = await meetings.meetingAction(id, { action: "addSeat", target: "codex", model: "gpt-6-luna" });
+    assert.deepEqual(added.meeting.seats.map((s) => [s.id, s.name, s.model]), [["s1", "가", undefined], ["s2", "나", undefined], ["s3", "Codex", "gpt-6-luna"]]);
+    assert.equal((await service.getSnapshot(id)).runs.length, 1, "더해도 발언이 새로 시작되지 않는다");
+    release();
+    const snap = await waitState(id, "done");
+    assert.deepEqual(snap.runs.map((r) => `${r.meta?.round}:${r.meta?.seatId}`), ["1:s1", "1:s2", "1:s3", "2:s1", "2:s2", "2:s3"], "이번 바퀴부터 더한 자리도 말한다");
+    const pipe = await meetings.createMeeting({ mode: "pipeline", seats: [{ target: "codex", role: "초안" }, { target: "codex", role: "검토" }], clientRequestId: rid() });
+    await assert.rejects(meetings.meetingAction(pipe.conversation.id, { action: "addSeat", target: "codex" }), bad(400, "릴레이 작업에는 참석자를 더할 수 없습니다."));
+  });
+
   it("자리의 모델 바꾸기: 지금 발언은 시작할 때의 모델로 끝나고, 그 자리의 다음 발언부터 새 모델을 쓴다", async () => {
     fs.writeFileSync(path.join(fakeDir, "mode"), "hold");
     const created = await meetings.createMeeting({ topic: "주제", seats: [{ target: "codex", name: "가" }, { target: "codex", name: "나", role: "반대" }], facilitator: { type: "none" }, rounds: 2, clientRequestId: rid() });

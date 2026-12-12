@@ -745,7 +745,8 @@ export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<Meet
   }
   if (total.costUsd !== undefined) {
     const labels = targets.flatMap((entry) => entry.costLabel ?? []);
-    total.costLabel = labels.includes("비용") ? "비용" : labels.every((label) => label === "추정") ? "추정" : "환산";
+    // 모두 실제 청구액일 때만 "비용". 추정·환산이 하나라도 섞이면 합계도 실제 청구액이 아니다.
+    total.costLabel = labels.every((label) => label === "비용") ? "비용" : labels.every((label) => label === "추정" || label === "비용") ? "추정" : "환산";
   }
   return total;
 }

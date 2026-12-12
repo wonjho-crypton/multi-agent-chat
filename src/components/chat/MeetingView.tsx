@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type RefObject } from "react";
-import { Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, Loader2, Play, Repeat, SendHorizontal, User, Workflow, X } from "lucide-react";
+import { Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, ListChecks, Loader2, Play, Repeat, SendHorizontal, User, X } from "lucide-react";
 import {
   CHAT_LIMITS,
   type ChatMeeting,
@@ -163,7 +163,24 @@ function meetingCostHeadline(cost: MeetingCost): { usd: string | null; text: str
   const amount = formatUsd(cost.costUsd);
   const usd = amount ? `${amount}${cost.costPartial ? "+" : ""}` : null;
   const tokens = formatTokens(sumKnown(cost.inputTokens, cost.outputTokens));
-  return { usd, text: usd ?? (tokens ? `${tokens} tok` : null) };
+  // 모두 실제 청구액이 아니면 금액 앞에 "추정"을 붙인다(구독 환산·단가 추정이 섞인 값이다).
+  const shown = usd && cost.costLabel !== "비용" ? t("cost.estimatedUsd", { usd }) : usd;
+  return { usd, text: shown ?? (tokens ? `${tokens} tok` : null) };
+}
+
+/** 한도 막대가 없는 대상(API 서비스·한도를 알려 주지 않는 도구)의 머리 칸: 로고 · 금액(없으면 토큰). 넓은 화면에서만 보인다. */
+function CostChip({ entry }: { entry: MeetingCostTarget }) {
+  const naming = useTargetNames();
+  const usd = formatUsd(entry.costUsd);
+  const tokens = formatTokens(sumKnown(entry.inputTokens, entry.outputTokens));
+  const text = usd ?? (tokens ? `${tokens} tok` : null);
+  if (!text) return null;
+  return (
+    <span className="hidden shrink-0 items-center gap-1 whitespace-nowrap sm:inline-flex" title={`${naming.label(entry.target)} · ${usd ? `${costLabelTextOr(entry.costLabel, entry.target)} ${usd}` : text}`} data-role="cost-chip">
+      <TargetLogo target={entry.target} size={12} />
+      <span style={{ color: "var(--chat-text-secondary)" }}>{text}</span>
+    </span>
+  );
 }
 
 /** 펼침 맨 위의 한 줄: "5시간 한도 28% 남음 · 이 회의에서 −2%p · 이 속도면 약 14번 더". 한도 정보가 없으면 t("limit.none"). */
@@ -305,6 +322,7 @@ export function MeetingCostButton({ cost, pipeline = false, now }: { cost: Meeti
         <span className="flex min-w-0 items-center gap-2 overflow-hidden sm:gap-3">
           {headline.text && <strong className="shrink-0 whitespace-nowrap text-xs font-semibold sm:text-[13px]" style={{ color: "var(--chat-text)" }}>{headline.text}</strong>}
           {gauges.map((entry) => <LimitGauge key={entry.target} entry={entry} compact={entry === tightest} yields={!!headline.text} />)}
+          {cost.targets.filter((entry) => entry.tight === undefined).map((entry) => <CostChip key={entry.target} entry={entry} />)}
         </span>
       </button>
       {open && (
@@ -441,6 +459,8 @@ export function MeetingSeatStrip({
     onOpenModels?: (id: ChatTargetId) => void;
     onReorder: (seatIds: string[]) => void;
     onSeatModel: (seatId: string, choice: SeatModelChoice) => void;
+    /** 회의 중에 참석자를 더한다(단계 진행에는 없다). */
+    onAddSeat?: (choice: SeatModelChoice) => void;
   };
   /** 발언 방식을 바꾼다(다음에 시작하는 차례부터). 없으면 단추를 그리지 않는다. 단계 진행에는 없다. */
   onSpeak?: (mode: MeetingSpeak) => void;
@@ -849,24 +869,24 @@ export function MeetingBar({
                   </InputIconButton>
                 )}
                 {state === "waiting" && !pipeline && !open && (
-                  <InputIconButton label={t("action.nextRound")} accent className={tuck} onClick={() => onAction({ action: "next" })} disabled={locked}>
+                  <InputIconButton label={t("action.nextRound")} hint={t("hint.nextRound")} accent className={tuck} onClick={() => onAction({ action: "next" })} disabled={locked}>
                     <Play size={18} aria-hidden="true" fill="currentColor" />
                   </InputIconButton>
                 )}
                 {state === "done" && pipeline && (
-                  <InputIconButton label={t("action.onceMore")} className={tuck} onClick={() => onAction({ action: "more", rounds: 1 })} disabled={locked}>
+                  <InputIconButton label={t("action.onceMore")} hint={t("hint.onceMore")} className={tuck} onClick={() => onAction({ action: "more", rounds: 1 })} disabled={locked}>
                     <Play size={18} aria-hidden="true" />
                   </InputIconButton>
                 )}
                 {(state === "done" || state === "waiting") && open && (
                   // 글 없이 참석자끼리 한 번 더 돈다. rounds 는 보내지 않는다.
-                  <InputIconButton label={t("action.onceMore")} className={tuck} onClick={() => onAction({ action: "more" })} disabled={locked}>
+                  <InputIconButton label={t("action.onceMore")} hint={t("hint.onceMore")} className={tuck} onClick={() => onAction({ action: "more" })} disabled={locked}>
                     <Repeat size={18} aria-hidden="true" />
                   </InputIconButton>
                 )}
                 {state === "done" && auto && !open && (
                   // 결론이 난 자동 회의: 참석자가 한 바퀴 더 돌고 간사가 결론을 다시 쓴다.
-                  <InputIconButton label={t("action.onceMore")} className={tuck} onClick={() => onAction({ action: "more", rounds: 1 })} disabled={locked}>
+                  <InputIconButton label={t("action.onceMore")} hint={t("hint.onceMore")} className={tuck} onClick={() => onAction({ action: "more", rounds: 1 })} disabled={locked}>
                     <Repeat size={18} aria-hidden="true" />
                   </InputIconButton>
                 )}
@@ -883,8 +903,8 @@ export function MeetingBar({
                 )}
                 {canWrite && writerButton}
                 {onRelay && !pipeline && state !== "running" && (
-                  <InputIconButton label={t(relayBusy ? "relay.busy" : "relay.action")} className={tuck} onClick={onRelay} disabled={locked || relayBusy} aria-busy={relayBusy || undefined}>
-                    {relayBusy ? <Loader2 size={18} aria-hidden="true" className="animate-spin motion-reduce:animate-none" /> : <Workflow size={18} aria-hidden="true" />}
+                  <InputIconButton label={t(relayBusy ? "relay.busy" : "relay.action")} hint={t("hint.relay")} className={tuck} onClick={onRelay} disabled={locked || relayBusy} aria-busy={relayBusy || undefined}>
+                    {relayBusy ? <Loader2 size={18} aria-hidden="true" className="animate-spin motion-reduce:animate-none" /> : <ListChecks size={18} aria-hidden="true" />}
                   </InputIconButton>
                 )}
               </div>

@@ -1,0 +1,5 @@
+{"type": "system", "subtype": "init", "model": "local-model-1", "session_id": "20261212_000000_abc123", "timestamp": 1797038697091}
+{"type": "text", "text": "I am ", "timestamp": 1797038712039}
+{"type": "text", "text": "Hermes Agent ", "timestamp": 1797038712175}
+{"type": "text", "text": "running on a local model.", "timestamp": 1797038712277}
+{"type": "result", "session_id": "20261212_000000_abc123", "exit_code": 0, "text": "I am Hermes Agent running on a local model.", "tokens": {"input": 20420, "output": 86, "total": 20506, "cache_read": 0, "cache_write": 0}, "duration_ms": 15377, "timestamp": 1797038712468}

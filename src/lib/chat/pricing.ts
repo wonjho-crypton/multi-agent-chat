@@ -79,11 +79,14 @@ export function estimateServiceCostUsd(price: ServicePrice | null | undefined, u
 }
 
 /**
- * 서비스로 돈 실행의 금액. 단가를 넣어 둔 서비스만 추정값을 붙이고(costBasis "service"), 비워 둔 서비스는 금액 없이 토큰만 남긴다.
+ * 서비스로 돈 실행의 금액. 서비스가 청구액을 알려 주면 그 값(실제 비용), 아니면 단가를 넣어 둔 서비스만 추정값을 붙이고(costBasis "service"),
+ * 비워 둔 서비스는 금액 없이 토큰만 남긴다.
  * 모델 이름으로 공개 단가표를 찾아 셈하지 않는다 — 같은 이름의 모델이라도 서비스마다 값이 다르다.
  */
 export function withServiceCost(usage: ChatRunUsage | null, price: ServicePrice | null | undefined): ChatRunUsage | null {
   if (!usage) return usage;
+  // 서비스가 실제 청구액을 알려 줬으면(OpenRouter usage.cost) 그 값을 쓴다 — 넣어 둔 단가로 다시 셈하지 않는다.
+  if (usage.costUsd !== undefined && !usage.costEstimated && !usage.costBasis) return usage;
   const { costUsd: _cost, costEstimated: _estimated, costBasis: _basis, ...rest } = usage;
   void _cost; void _estimated; void _basis;
   const cost = estimateServiceCostUsd(price, rest);

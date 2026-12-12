@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildCliCommand, parseCliLine } from "../src/lib/chat/cliStream.ts";
-import { parseGrokModels } from "../src/lib/chat/models.ts";
+import { parseCopilotSession, parseGrokModels, parseHermesStatus } from "../src/lib/chat/models.ts";
 import { parseLoginStatus } from "../src/lib/chat/toolLogin.ts";
 import { isFreeModelItem } from "../src/lib/chat/openaiCompat.ts";
 import { prefModels, sanitizePreference, toSelections, toggleModel } from "../src/lib/chat/clientState.ts";
@@ -39,6 +39,46 @@ describe("Copilot CLI 출력(2026-12-12 실측 copilot 1.0.125)", () => {
   });
   it("로그인 상태: 묻는 명령이 없어 늘 알 수 없음(지어내지 않는다)", () => {
     assert.equal(parseLoginStatus("copilot", { code: 0, stdout: "GitHub Copilot CLI 1.0.125." }), "unknown");
+  });
+  it("ACP 세션 응답: 모델 목록이 오면 로그인됨, 없으면 로그인 필요, 응답이 없으면 알 수 없음", () => {
+    const loggedIn = parseCopilotSession({ sessionId: "s", models: { availableModels: [{ modelId: "auto", name: "Auto" }, { modelId: "auto", name: "Auto" }, { modelId: "gpt-x", name: "GPT X" }], currentModelId: "auto" } });
+    assert.equal(loggedIn.state, "in");
+    assert.deepEqual(loggedIn.list.models, [{ id: "auto", label: "Auto" }, { id: "gpt-x", label: "GPT X" }]);
+    assert.equal(loggedIn.list.defaultModel, "auto");
+    const out = parseCopilotSession({ sessionId: "s", modes: {} });
+    assert.equal(out.state, "out");
+    assert.deepEqual(out.list.models, []);
+    assert.ok(out.list.modelsNote);
+    assert.equal(parseCopilotSession(null).state, "unknown");
+  });
+});
+
+describe("Hermes Agent 출력(2026-12-12 실측 형식)", () => {
+  const lines = fs.readFileSync(path.join(FIXTURES, "hermes-turn1.jsonl"), "utf8").split("\n").filter(Boolean);
+  const records = lines.flatMap((line) => parseCliLine("hermes", line));
+  it("세션 id·모델·글 조각·최종·사용량", () => {
+    assert.deepEqual(records.filter((r) => r.kind === "session").map((r) => (r as { sessionId: string }).sessionId), ["20261212_000000_abc123", "20261212_000000_abc123"]);
+    assert.deepEqual(records.find((r) => r.kind === "model"), { kind: "model", model: "local-model-1" });
+    assert.equal(records.filter((r) => r.kind === "delta").map((r) => (r as { text: string }).text).join(""), "I am Hermes Agent running on a local model.");
+    assert.deepEqual(records.find((r) => r.kind === "usage"), { kind: "usage", usage: { inputTokens: 20420, outputTokens: 86 } });
+    const final = records.find((r) => r.kind === "final") as { isError: boolean; text: string };
+    assert.equal(final.isError, false);
+  });
+  it("종료 코드가 0 이 아니면 오류", () => {
+    const final = parseCliLine("hermes", JSON.stringify({ type: "result", exit_code: 2, text: "" })).find((r) => r.kind === "final");
+    assert.equal((final as { isError: boolean }).isError, true);
+  });
+  it("실행 명령: 비대화형 stream-json, 작업 폴더, 모델·강도·이어가기", () => {
+    const { args } = buildCliCommand("hermes", "/bin/hermes", "질문", "/work", "sess-9", "/tmp/x", { model: "m1", effort: "high" });
+    assert.deepEqual(args.slice(0, 9), ["chat", "-q", "질문", "--format", "stream-json", "--in", "/work", "--source", "multi-model-chat"]);
+    assert.deepEqual(args.slice(-6), ["-m", "m1", "--reasoning", "high", "--resume", "sess-9"]);
+  });
+  it("상태: 모델 줄이 있으면 준비됨, 그 모델이 기본 모델", () => {
+    const text = "  Model:        local-model-1\n  Provider:     openai\n";
+    assert.equal(parseLoginStatus("hermes", { code: 0, stdout: text }), "in");
+    assert.deepEqual(parseHermesStatus(text), { models: [{ id: "local-model-1", label: "local-model-1" }], defaultModel: "local-model-1" });
+    assert.equal(parseLoginStatus("hermes", { code: 0, stdout: "no model" }), "unknown");
+    assert.equal(parseHermesStatus("").models.length, 0);
   });
 });
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Check, ChevronRight, Flag, Play, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, FilePen, Play, X } from "lucide-react";
 import { canMakeFiles, meetingConcludeSeats, meetingOutputLabel, meetingWriterSeatId, sanitizePreference, type TargetPreference } from "@/lib/chat/clientState";
 import { MEETING_LIMITS, MEETING_OUTPUTS, type ChatMeeting, type ChatTargetId, type ChatTargetInfo, type MeetingOutput, type MeetingWriterInput } from "@/lib/chat/types";
 import { InputIconButton } from "./ComposerParts";
@@ -145,8 +145,8 @@ export function WriterButton({
   return (
     // display:contents — 단추는 입력 줄에 그대로 놓이고, 패널은 입력 상자 폭을 기준으로 그 위 오른쪽에 뜬다(좁은 화면에서도 밖으로 나가지 않는다).
     <div ref={wrapRef} className="contents">
-      <InputIconButton ref={buttonRef} label={label} className={className} onClick={() => (open ? close(false) : setOpen(true))} disabled={disabled} aria-expanded={open} aria-haspopup="dialog">
-        <Flag size={18} aria-hidden="true" />
+      <InputIconButton ref={buttonRef} label={label} hint={t("hint.writer")} className={className} onClick={() => (open ? close(false) : setOpen(true))} disabled={disabled} aria-expanded={open} aria-haspopup="dialog">
+        <FilePen size={18} aria-hidden="true" />
       </InputIconButton>
       {open && (
         <div

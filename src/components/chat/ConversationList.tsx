@@ -38,6 +38,17 @@ function DeleteFilesNote({ conversationId, onReady }: { conversationId: string; 
 }
 
 /** 머리의 채팅/회의 바꾸기: 둥근 틀 안 아이콘 두 개, 지금 쪽만 채운다. */
+function modeOf(item: ChatConversationSummary): "chat" | "meeting" {
+  return item.kind === "meeting" ? "meeting" : "chat";
+}
+
+/** 그쪽(채팅/회의)에서 가장 최근에 바뀐 대화(즐겨찾기 순서와 무관하게). */
+export function latestOf(conversations: readonly ChatConversationSummary[], mode: "chat" | "meeting"): ChatConversationSummary | null {
+  let latest: ChatConversationSummary | null = null;
+  for (const item of conversations) if (modeOf(item) === mode && (!latest || item.updatedAt > latest.updatedAt)) latest = item;
+  return latest;
+}
+
 function ModeSwitch({ mode, onChat, onMeeting }: { mode: "chat" | "meeting"; onChat: () => void; onMeeting: () => void }) {
   const item = (on: boolean) =>
     `inline-flex min-h-10 min-w-10 items-center justify-center rounded-full transition-colors duration-150 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-7 sm:min-w-8 ${on ? "" : "hover:bg-[var(--chat-surface-muted)]"}`;
@@ -91,6 +102,13 @@ export function ConversationList({
   /** 모바일 시트: 닫기. */
   onClose?: () => void;
 }) {
+  const switchTo = (next: "chat" | "meeting") => {
+    if (next === mode) return;
+    const latest = latestOf(conversations, next);
+    if (latest) onSelect(latest.id);
+    else if (next === "meeting") onMeeting();
+    else onNew();
+  };
   const naming = useTargetNames();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -153,7 +171,7 @@ export function ConversationList({
   };
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    const sameMode = conversations.filter((item) => (item.kind === "meeting" ? "meeting" : "chat") === mode);
+    const sameMode = conversations.filter((item) => modeOf(item) === mode);
     return needle ? sameMode.filter((item) => (item.title || t("conversation.new")).toLowerCase().includes(needle)) : sameMode;
   }, [conversations, query, mode]);
   const togglePin = async (id: string, pinned: boolean) => {
@@ -186,7 +204,8 @@ export function ConversationList({
           </>
         ) : (
           <>
-            <ModeSwitch mode={mode} onChat={onNew} onMeeting={onMeeting} />
+            {/* 바꾸면 그쪽의 가장 최근 대화를 연다(없으면 새로 만들기·회의 준비). 새로 만드는 것은 옆의 + 가 한다. */}
+            <ModeSwitch mode={mode} onChat={() => switchTo("chat")} onMeeting={() => switchTo("meeting")} />
             <button
               type="button"
               onClick={mode === "meeting" ? onMeeting : onNew}

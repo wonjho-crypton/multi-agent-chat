@@ -222,7 +222,9 @@ export function TargetPicker({
     const chip = chipRefs.current[openId];
     if (!row || !chip) return;
     const width = Math.min(POPOVER_MAX_PX, row.clientWidth);
-    setLeft(Math.max(0, Math.min(chip.offsetLeft, row.clientWidth - width)));
+    // 칩 줄은 가로로 밀리므로(한 줄) 화면 위치의 차이로 잰다.
+    const offset = chip.getBoundingClientRect().left - row.getBoundingClientRect().left;
+    setLeft(Math.max(0, Math.min(offset, row.clientWidth - width)));
   }, [openId]);
 
   useEffect(() => {
@@ -245,12 +247,25 @@ export function TargetPicker({
 
   return (
     <div className="@container relative min-w-0" ref={rowRef}>
-      <div className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5" role="group" aria-label={t("picker.group")}>
+      {/* 칩은 한 줄. 넘치면 가로로 밀어 본다(마우스 휠도 가로로 옮긴다). */}
+      <div
+        className="flex min-w-0 flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:thin] sm:gap-1.5"
+        role="group"
+        aria-label={t("picker.group")}
+        onWheel={(event) => {
+          const el = event.currentTarget;
+          if (el.scrollWidth <= el.clientWidth || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+          el.scrollLeft += event.deltaY;
+        }}
+        // 줄이 밀리면 열린 모델 고르기의 자리가 어긋나므로 닫는다.
+        onScroll={() => { if (openId) setOpenId(null); }}
+      >
         {targets.map((target) => {
           const on = selected.has(target.id);
           const busy = busyTargets.has(target.id);
           const pref = sanitizePreference(target, prefs[target.id], true);
-          const detail = target.available ? chipDetail(target, pref) : "";
+          // 한 줄에 들어가게: 모델 이름은 고른 칩에만 보인다(안 고른 칩은 로고와 이름만). context length 는 팝오버에서 본다.
+          const detail = target.available && on ? chipDetail(target, pref) : "";
           // 보낼 모델·생각 수준·context length 한 줄. 칩에는 넓을 때만 일부가 보이고, 전체는 읽어 주는 이름과 꺾쇠의 title 에 있다.
           const meta = target.available ? pickDetail(target, pref) : null;
           const name = target.label;
@@ -258,7 +273,7 @@ export function TargetPicker({
             <div
               key={target.id}
               ref={(node) => { chipRefs.current[target.id] = node; }}
-              className="inline-flex min-w-0 max-w-full items-stretch rounded-full border transition-colors duration-150"
+              className="inline-flex shrink-0 items-stretch rounded-full border transition-colors duration-150"
               style={{
                 borderColor: on ? SOFT_ACCENT_BORDER : "var(--chat-border)",
                 background: on ? "var(--chat-accent-soft)" : "transparent",
@@ -283,7 +298,6 @@ export function TargetPicker({
                     42rem 이상 모델·강도(길면 말줄임). 모델·강도는 팝오버에서 늘 보인다. */}
                 <span className="hidden max-w-[14ch] truncate whitespace-nowrap @sm:inline" aria-hidden="true">{naming.short(target.id)}</span>
                 {detail && <span className="hidden max-w-24 truncate text-[10px] font-normal @2xl:inline" style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">{detail}</span>}
-                {meta?.context && <span className="hidden shrink-0 text-[10px] font-normal tabular-nums @2xl:inline" style={{ color: "var(--chat-text-muted)" }} aria-hidden="true" data-role="chip-context">{meta.context}</span>}
               </button>
               {target.available && (
                 <button

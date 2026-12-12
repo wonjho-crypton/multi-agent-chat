@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Columns3, ListOrdered, SlidersHorizontal, X } from "lucide-react";
-import type { ChatMeeting, ChatTargetId, ChatTargetInfo, MeetingSeat, MeetingSpeak } from "@/lib/chat/types";
+import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Columns3, ListOrdered, Plus, SlidersHorizontal, X } from "lucide-react";
+import { MEETING_LIMITS, type ChatMeeting, type ChatTargetId, type ChatTargetInfo, type MeetingSeat, type MeetingSpeak } from "@/lib/chat/types";
 import { isPipelineMeeting, meetingSpeakToggle, movedSeatOrder, sanitizePreference, type TargetPreference } from "@/lib/chat/clientState";
 import { TargetRadios } from "./MeetingSetup";
 import { ModelPopover, SOFT_ACCENT_BORDER } from "./TargetPicker";
@@ -59,6 +59,7 @@ export function MeetingSeatsButton({
   onOpenModels,
   onReorder,
   onSeatModel,
+  onAddSeat,
   onToggleSeat,
   pendingSeats,
   onSpeak,
@@ -71,6 +72,8 @@ export function MeetingSeatsButton({
   /** 참석자 자리 전부를 새 순서로. */
   onReorder: (seatIds: string[]) => void;
   onSeatModel: (seatId: string, choice: SeatModelChoice) => void;
+  /** 참석자를 더한다. 주지 않으면(단계 진행) 더하기 단추가 없다. */
+  onAddSeat?: (choice: SeatModelChoice) => void;
   onToggleSeat?: (seatId: string, active: boolean) => void;
   pendingSeats?: ReadonlySet<string>;
   /** 좁은 화면에서 패널 맨 위 줄에 둘 발언 방식 토글. 없으면 그리지 않는다. */
@@ -82,6 +85,9 @@ export function MeetingSeatsButton({
   const [open, setOpen] = useState(false);
   // 모델을 고르는 중인 자리. 없으면 자리 목록.
   const [editing, setEditing] = useState<string | null>(null);
+  // 더할 참석자를 고르는 중.
+  const [adding, setAdding] = useState(false);
+  const canAdd = !!onAddSeat && !pipeline && meeting.seats.length < MEETING_LIMITS.maxSeats;
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -95,6 +101,7 @@ export function MeetingSeatsButton({
   const close = (returnFocus: boolean) => {
     setOpen(false);
     setEditing(null);
+    setAdding(false);
     if (returnFocus) buttonRef.current?.focus();
   };
 
@@ -290,15 +297,45 @@ export function MeetingSeatsButton({
                 </>
               ) : (
                 <>
-                  <strong className="min-w-0 flex-1 truncate pl-1 text-xs font-semibold">{pipeline ? t("seats.steps") : t("seats.participants")}</strong>
-                  {onSpeak && <SpeakToggle meeting={meeting} onChange={onSpeak} className="sm:hidden" />}
+                  {adding && (
+                    <button type="button" onClick={() => setAdding(false)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("seats.back")} title={t("seats.back")}>
+                      <ArrowLeft size={14} aria-hidden="true" />
+                    </button>
+                  )}
+                  <strong className="min-w-0 flex-1 truncate pl-1 text-xs font-semibold">{adding ? t("seat.addPick") : pipeline ? t("seats.steps") : t("seats.participants")}</strong>
+                  {!adding && onSpeak && <SpeakToggle meeting={meeting} onChange={onSpeak} className="sm:hidden" />}
+                  {!adding && canAdd && (
+                    <button type="button" onClick={() => setAdding(true)} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label={t("seat.add")} title={t("seat.add")} data-role="seat-add">
+                      <Plus size={14} aria-hidden="true" />
+                    </button>
+                  )}
                 </>
               )}
               <button type="button" onClick={() => close(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("common.close")} title={t("common.close")}>
                 <X size={14} aria-hidden="true" />
               </button>
             </div>
-            {editingSeat ? editor(editingSeat) : (
+            {editingSeat ? editor(editingSeat) : adding && onAddSeat ? (
+              <ul className="flex min-h-0 min-w-0 flex-col overflow-y-auto" aria-label={t("seat.addPick")}>
+                {targets.filter((target) => target.available).map((target) => (
+                  <li key={target.id}>
+                    <button
+                      type="button"
+                      data-role="seat-add-target"
+                      onClick={() => {
+                        onAddSeat({ target: target.id, ...sanitizePreference(target, prefs[target.id]) });
+                        setAdding(false);
+                      }}
+                      className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-xs transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-8"
+                    >
+                      <TargetLogo target={target.id} name={target.label} size={16} className="shrink-0" />
+                      <span className="min-w-0 flex-1 truncate font-medium">{target.label}</span>
+                      <span className="min-w-0 max-w-[45%] truncate text-[11px]" style={{ color: "var(--chat-text-muted)" }}>{pickDetail(target, sanitizePreference(target, prefs[target.id])).main}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
               <ul className="flex min-h-0 min-w-0 flex-col overflow-y-auto" aria-label={pipeline ? t("seats.steps") : t("seats.participants")}>
                 {meeting.seats.map((seat, index) => row(seat, index, false))}
                 {facilitatorSeat && row(facilitatorSeat, meeting.seats.length, true)}
