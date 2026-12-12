@@ -146,7 +146,22 @@ npm start
 - Install the tools (`claude`, `codex`, `copilot`, …) on that computer and log in there. Logins do not move between computers.
 - Settings (`settings.json`, including API keys) and chat history (SQLite) are kept per computer in `~/.multi-model-chat/`. They are not in the repository. To move them, copy that folder yourself with the server stopped (it contains API keys, so copy it safely).
 - Operating systems: checked on macOS. Linux should work the same way but has not been tested. On Windows, tools installed with npm (`.cmd` files) are started by reading the file npm made and running the program inside it directly, without a shell, so special characters and line breaks in a question are passed as they are. Windows limits a command line to about 32,000 characters; a longer question goes to Claude Code and Codex on standard input, and for other tools the run stops with an error instead of being cut. Windows has not been tried on a real PC yet. In PowerShell, set environment variables like this: `$env:MMC_OPENAI_BASE_URL="http://localhost:11434/v1"; npm start`.
-- Opening a server running on one computer from another computer's browser is not recommended (see "Safety"). The server listens only on `127.0.0.1`, so if you must, let a private network that only you can reach (for example Tailscale Serve) forward to it on this computer, and put that name in `MMC_ALLOWED_HOSTS`. This has not been tested, and tool logins and logouts still work only on the server computer.
+- Opening a server running on one computer from another computer's browser is not recommended (see "Safety"). The server listens only on `127.0.0.1`, so if you must, use a private network only you can reach, as in "Open it only inside Tailscale" below.
+
+### Open it only inside Tailscale
+
+> Not tried yet. Screenshots will be added after it has been tried.
+
+Use this to open the app only from your own Tailscale devices (phone, laptop). The server still listens only on `127.0.0.1`; Tailscale forwards to it on this computer.
+
+1. Start the app on the server computer (`npm start` or `npm run app`).
+2. On the same computer, run `tailscale serve --bg 3210`. The first time, it asks you to turn on HTTPS in the Tailscale admin console. It then shows an address like `https://<computer>.<tailnet>.ts.net`.
+3. Tell the app that name and restart the server, for example `MMC_ALLOWED_HOSTS=mypc.tail1234.ts.net npm start` (PowerShell: `$env:MMC_ALLOWED_HOSTS="mypc.tail1234.ts.net"; npm start`).
+4. Open that address in a browser on another device. On a phone, "Add to Home Screen" opens it like an app.
+
+- **Do not use Funnel (`tailscale funnel`).** It lets anyone on the internet in, and this app has no login, so they could run tools and create files on your computer.
+- To stop, run `tailscale serve reset`.
+- Tool logins and logouts work only on the server computer's own screen.
 
 ## Where data is stored
 
