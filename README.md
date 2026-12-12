@@ -1,5 +1,8 @@
 # Multi Agent Chat
 
+[Release history](CHANGELOG.md) · [Contributor and agent instructions](CONTRIBUTING.md)
+
+
 English · [한국어](README.ko.md)
 
 Talk with local and frontier AI models in one window. Send one question to several of them and read the answers side by side, or open a meeting on a topic and let them exchange views. Use it to think a problem through together, brainstorm and collect ideas, and get the result as a document.

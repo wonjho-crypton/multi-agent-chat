@@ -123,7 +123,7 @@ export interface Settings {
   defaultTargets: ChatTargetId[];
   /** 화면과 서버가 만드는 글의 언어. 정하지 않았으면 항목이 없다(브라우저의 언어를 따른다). */
   language?: Lang;
-  /** 화면 색. 정하지 않았으면 항목이 없다(jhj). */
+  /** 화면 색. 정하지 않았으면 항목이 없다(white). */
   theme?: ChatTheme;
   /** 새 버전 확인을 껐으면 false. 켜 둔 것(기본)은 항목이 없다. */
   updateCheck?: false;
@@ -135,8 +135,8 @@ function updateCheckValue(value: unknown): false | undefined {
 }
 
 function themeValue(value: unknown): ChatTheme | undefined {
-  // "light" 는 예전 값(밝은 화면) — 지금은 그것이 기본(jhj)이다.
-  if (value === null || value === "jhj" || value === "light") return undefined;
+  // "light", "jhj" 는 예전 값(밝은 화면) — 지금은 그것이 기본(white)이다.
+  if (value === null || value === "white" || value === "jhj" || value === "light") return undefined;
   if (value === "dark") return value;
   throw new SettingsError(400, t("settings.error.theme"));
 }
@@ -773,11 +773,11 @@ export function serverLanguage(): Lang {
 
 setLanguageSource(serverLanguage);
 
-/** 화면 색. 설정 파일을 읽지 못하면 기본(jhj). */
+/** 화면 색. 설정 파일을 읽지 못하면 기본(white). */
 export function serverTheme(): ChatTheme {
   try {
-    return readSettings().theme ?? "jhj";
+    return readSettings().theme ?? "white";
   } catch {
-    return "jhj";
+    return "white";
   }
 }

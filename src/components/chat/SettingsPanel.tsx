@@ -1326,14 +1326,14 @@ export function SettingsPanel({
           <select
             className={`min-h-11 rounded-md border bg-transparent px-1 text-[16px] transition-colors duration-150 hover:border-[var(--chat-text-muted)] disabled:opacity-40 sm:min-h-8 sm:text-[13px] ${FOCUS}`}
             style={{ ...BORDER, color: "var(--chat-text)", background: "var(--chat-surface)" }}
-            value={view?.theme ?? "jhj"}
+            value={view?.theme ?? "white"}
             disabled={busy || !view}
             aria-label={t("settings.theme")}
             title={t("settings.theme")}
             data-role="theme"
-            onChange={(event) => { const next = event.target.value === "dark" ? "dark" : "jhj"; applyTheme(next); void save({ theme: next }); }}
+            onChange={(event) => { const next = event.target.value === "dark" ? "dark" : "white"; applyTheme(next); void save({ theme: next }); }}
           >
-            {CHAT_THEMES.map((code) => <option key={code} value={code}>{t(code === "dark" ? "settings.theme.dark" : "settings.theme.jhj")}</option>)}
+            {CHAT_THEMES.map((code) => <option key={code} value={code}>{t(code === "dark" ? "settings.theme.dark" : "settings.theme.white")}</option>)}
           </select>
         </label>
         <button type="button" className={ICON_BUTTON} style={SECONDARY} onClick={() => { void load(); void loadLogin(true); }} aria-label={t("settings.reload")} title={t("settings.reloadShort")}>

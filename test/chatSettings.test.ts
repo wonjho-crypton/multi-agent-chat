@@ -23,6 +23,16 @@ const rejects = (raw: unknown, pattern: RegExp, base?: Settings) => assert.throw
 const add = (name: string, baseUrl = "http://a.test/v1", base?: Settings, apiKey?: string) => patch({ addService: { name, baseUrl, ...(apiKey ? { apiKey } : {}) } }, base);
 
 describe("설정 — 입력 검증(순수 함수)", () => {
+  it("White는 이전 밝은 테마 선택을 유지하고 Dark만 별도로 저장한다", () => {
+    const dark = patch({ theme: "dark" });
+    assert.equal(dark.theme, "dark");
+    for (const theme of ["white", "jhj", "light", null]) {
+      assert.equal(patch({ theme }, dark).theme, undefined);
+      assert.equal(parseSettingsFile({ version: 2, theme, tools: {}, services: [] }).theme, undefined);
+    }
+    rejects({ theme: "invalid" }, /White.*Dark/);
+  });
+
   it("적은 항목만 바꾸고 나머지는 그대로 둔다", () => {
     const a = patch({ tools: { codex: { enabled: false } }, defaultTargets: ["claude", "local", "claude"] });
     assert.equal(a.tools.codex.enabled, false);
@@ -1121,4 +1131,9 @@ describe("설정 — 파일과 적용(가짜 HTTP 서버)", () => {
     assert.equal(next.status, "error");
     assert.match(next.errorText ?? "", /서버에 연결하지 못했습니다: 연결이 거절됐습니다/);
   });
+});
+
+it("패키지·잠금 파일·변경 기록의 버전이 일치한다", async () => {
+  const { execFileSync } = await import("node:child_process");
+  execFileSync(process.execPath, ["scripts/check-release.mjs"]);
 });

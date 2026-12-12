@@ -119,7 +119,7 @@ export async function getSettingsView(): Promise<ChatSettingsView> {
     Promise.all(CHAT_TOOL_IDS.map((id) => toolView(id, settings))),
     Promise.all(resolveServices(settings).map(serviceView)),
   ]);
-  return { tools, services, defaultTargets: settings.defaultTargets, language: serverLanguage(), theme: settings.theme ?? "jhj", updateCheck: settings.updateCheck !== false, appVersion: currentVersion() };
+  return { tools, services, defaultTargets: settings.defaultTargets, language: serverLanguage(), theme: settings.theme ?? "white", updateCheck: settings.updateCheck !== false, appVersion: currentVersion() };
 }
 
 /**

@@ -2,7 +2,7 @@
 
 /*
  * 색은 여기의 --chat-* 토큰으로만 쓴다. 컴포넌트에는 색 값을 직접 적지 않는다.
- * JHJ(기본)는 JHJ 대시보드의 밝은 화면과 같은 값이고, 설정에서 다크를 고르면 html[data-theme="dark"] 의 값을 쓴다.
+ * White가 기본이며, 설정에서 다크를 고르면 html[data-theme="dark"] 의 값을 쓴다.
  */
 :root {
   color-scheme: light;
@@ -30,18 +30,18 @@
 
 html[data-theme="dark"] {
   color-scheme: dark;
-  --chat-bg: #181715;
-  --chat-surface: #252320;
-  --chat-surface-muted: #1f1e1b;
-  --chat-border: #3c3934;
-  --chat-text: #faf9f5;
-  --chat-text-secondary: #d6d0c8;
-  --chat-text-muted: #a09d96;
-  --chat-accent: #cc785c;
-  --chat-accent-soft: rgb(204 120 92 / 0.16);
-  --chat-user-bg: #34302b;
-  --chat-user-border: #4a453e;
-  --chat-focus: #cc785c;
+  --chat-bg: #111318;
+  --chat-surface: #17191e;
+  --chat-surface-muted: #23262d;
+  --chat-border: #2c2f36;
+  --chat-text: #eae6df;
+  --chat-text-secondary: #cfccc6;
+  --chat-text-muted: #969ba3;
+  --chat-accent: #9fb0bf;
+  --chat-accent-soft: rgb(122 139 153 / .22);
+  --chat-user-bg: #253240;
+  --chat-user-border: #4a5d6f;
+  --chat-focus: #b4c3d0;
   --chat-ok: #5db872;
   --chat-warn: #f08a6b;
   --chat-idle: #e8a55a;
@@ -49,7 +49,7 @@ html[data-theme="dark"] {
   --chat-tool-codex: #5db8a6;
   --chat-tool-agy: #6aa8f0;
   --chat-tool-local: #b79ae8;
-  --chat-shadow: 0 1px 3px rgb(20 20 19 / 0.24);
+  --chat-shadow: 0 1px 3px rgb(11 13 17 / 0.24);
 }
 
 @theme {

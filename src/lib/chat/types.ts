@@ -295,7 +295,7 @@ export interface ChatSettingsView {
   defaultTargets: ChatTargetId[];
   /** 지금 쓰는 언어(설정에 정한 것, 없으면 브라우저의 언어). */
   language: "ko" | "en";
-  /** 화면 색: jhj(기본 — JHJ 대시보드와 같은 밝은 화면) 또는 dark(어두운 화면). */
+  /** 화면 색: white(기본 — 밝은 화면) 또는 dark(어두운 화면). */
   theme: ChatTheme;
   /** 새 버전 확인(하루 한 번 GitHub 의 최신 릴리스를 묻는다). 기본은 켬. */
   updateCheck: boolean;
@@ -312,8 +312,8 @@ export interface ChatUpdateInfo {
   url?: string;
 }
 
-export type ChatTheme = "jhj" | "dark";
-export const CHAT_THEMES: readonly ChatTheme[] = ["jhj", "dark"];
+export type ChatTheme = "white" | "dark";
+export const CHAT_THEMES: readonly ChatTheme[] = ["white", "dark"];
 
 /** 구독 도구의 로그인 상태. in 로그인됨 / out 로그인 필요 / missing 설치 안 됨 / unknown 확인하지 못함. */
 export type ChatLoginState = "in" | "out" | "missing" | "unknown";
@@ -412,7 +412,7 @@ export interface ChatSettingsPatch {
   defaultTargets?: ChatTargetId[] | null;
   /** 화면 언어. null 이면 정한 것을 지운다(브라우저의 언어를 따른다). */
   language?: "ko" | "en" | null;
-  /** 화면 색. null 이면 기본(jhj). */
+  /** 화면 색. null 이면 기본(white). */
   theme?: ChatTheme | null;
   /** 새 버전 확인을 켜고 끈다. */
   updateCheck?: boolean;

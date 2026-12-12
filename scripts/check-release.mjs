@@ -1,0 +1,18 @@
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+const read = (file) => readFileSync(new URL("../" + file, import.meta.url), "utf8");
+const { version } = JSON.parse(read("package.json"));
+const lock = JSON.parse(read("package-lock.json"));
+assert.match(version, /^\d+\.\d+\.\d+$/);
+assert.equal(lock.version, version);
+assert.equal(lock.packages[""].version, version);
+const log = read("CHANGELOG.md");
+assert.match(log, /^## Unreleased$/m);
+const releases = [...log.matchAll(/^## (\d+\.\d+\.\d+) — \d{4}-\d{2}-\d{2}$/gm)];
+assert.equal(releases[0]?.[1], version, "Add the current release at the top of CHANGELOG.md");
+assert.equal(new Set(releases.map((m) => m[1])).size, releases.length, "Duplicate release");
+const notes = log.slice(releases[0].index, releases[1]?.index);
+assert.match(notes, /^- [A-Za-z]/m);
+assert.match(notes, /^- [가-힣]/m);
+if (process.argv[2]) assert.equal(process.argv[2], "v" + version);
+console.log("Release metadata OK", version);
