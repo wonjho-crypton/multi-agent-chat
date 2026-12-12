@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { resolveAttachmentIds } from "./attachments.ts";
-import { appendEvent, getConversation, getMeetingPlan, getRun, getTurn, lastEventId, listRunningRuns, nowIso, readTx, rowToTurn, touchConversation, tx, type Row } from "./db.ts";
+import { appendEvent, getConversation, getMeetingPlan, getRun, getTurn, lastEventId, listRunningRuns, listRuns, nowIso, readTx, rowToTurn, touchConversation, tx, type Row } from "./db.ts";
 import { FACILITATOR_SEAT_ID, WRITER_SEAT_ID, autoSeatName, isAutoSeatName, nameSeats, passedSeatIds, publicMeeting, reorderSeats, seatOf, seatTargetLabel, type StoredMeeting } from "./meetingPlan.ts";
 import { ensureTicker, notifyConversation, stopRun } from "./runner.ts";
 import {
@@ -466,7 +466,13 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
       const seat: MeetingSeat = { ...rest, id: `s-${randomUUID()}`, name: autoSeatName(seatTargetLabel(rest), taken) };
       const seats = [...plan.seats];
       seats.splice(index, 0, seat);
-      writeMeeting(db, conversationId, { ...plan, seats, passed, cursor: { ...plan.cursor, index: passed.length } });
+      const stepNumbers = { ...plan.stepNumbers };
+      for (const run of listRuns(db, conversationId)) {
+        if (!run.meta || run.meta.stepNumber || stepNumbers[run.id]) continue;
+        const oldIndex = plan.seats.findIndex((entry) => entry.id === run.meta!.seatId);
+        if (oldIndex >= 0) stepNumbers[run.id] = oldIndex + 1;
+      }
+      writeMeeting(db, conversationId, { ...plan, seats, passed, stepNumbers, cursor: { ...plan.cursor, index: passed.length } });
     });
     notifyConversation(conversationId);
     advanceMeeting(conversationId);

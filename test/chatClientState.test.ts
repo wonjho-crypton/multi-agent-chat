@@ -852,6 +852,10 @@ test("단계 진행: 발언록은 1회차에 구분선이 없고 2회차부터 �
   ];
   // 한 번만 돌았으면 구분선이 없다.
   assert.deepEqual(keysOf(stateFromSnapshot(meetingSnapshot(0, first, pipelineOf({ state: "done", next: undefined })))), ["turn:t1:true", "run:a:1", "run:b:2", "run:c:3", "run:d:4"]);
+  // 새 단계를 앞에 끼워도 과거 발언은 실행 당시 번호를 쓴다. 옛 실행은 삽입 전에 저장한 번호를 쓴다.
+  const fixed = first.map((entry, i) => i === 1 ? { ...entry, meta: { ...entry.meta!, stepNumber: 2 } } : entry);
+  const inserted = pipelineOf({ state: "done", next: undefined, seats: [pipelineOf().seats[0], { id: "new", target: "codex", name: "새 단계", role: "검토" }, ...pipelineOf().seats.slice(1)], stepNumbers: { c: 3, d: 4 } });
+  assert.deepEqual(keysOf(stateFromSnapshot(meetingSnapshot(0, fixed, inserted))), ["turn:t1:true", "run:a:1", "run:b:2", "run:c:3", "run:d:4"]);
 
   // 지시를 넣어 다시 돌리면 그 지시 뒤에 "2회차", "한 번 더"로 또 돌리면 같은 질문 아래 "3회차".
   const remark: ChatTurn = { ...turn, id: "t2", seq: 2, text: "도입부를 줄여 주세요", targets: [] };

@@ -216,6 +216,8 @@ describe("회의실 — 차례 계산", () => {
     const built = buildPipelinePrompt({ plan: p, seat: p.seats[1], step: { seatId: "s2", part: "speak", round: 1 }, transcript: [{ kind: "speech", name: "Codex", seatId: "s1", round: 1, part: "speak", text: "초안입니다" }] });
     assert.ok(built.prompt.includes("(1단계 결과 · Codex · 초안)\n초안입니다"), built.prompt);
     assert.ok(built.prompt.includes('당신은 2단계(전체 2단계) 담당 "Codex"입니다.'));
+    const old = buildPipelinePrompt({ plan: { ...p, seats: [p.seats[0], seat("new", "codex", "검토", "새 단계"), p.seats[1]], rounds: 2 }, seat: p.seats[1], step: { seatId: "s2", part: "speak", round: 2 }, transcript: [{ kind: "speech", name: "Codex", seatId: "s2", stepNumber: 2, role: "이전 검토", round: 1, part: "speak", text: "이전 결과" }] });
+    assert.ok(old.prompt.includes("2단계 결과 · Codex · 이전 검토"), old.prompt);
   });
 
   it("자리 이름: 비면 대상 이름, 겹치면 번호", () => {
@@ -1243,6 +1245,26 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     const snap = await waitState(id, "done");
     assert.deepEqual(snap.runs.map((r) => r.meta?.seatId), ["s1", addedId, "s2"]);
     await assert.rejects(meetings.meetingAction(id, { action: "addStep", target: "codex", role: "검토", index: 3 }), /완료했거나/);
+  });
+
+  it("릴레이에 단계를 넣어도 지난 회차의 단계 번호는 보존한다", async () => {
+    const created = await meetings.createMeeting({ mode: "pipeline", topic: "과제", seats: [{ target: "codex", role: "초안" }, { target: "codex", role: "마무리" }], clientRequestId: rid() });
+    const id = created.conversation.id;
+    const first = await waitState(id, "done");
+    assert.deepEqual(first.runs.map((run) => run.meta?.stepNumber), [1, 2]);
+    // 예전 버전에서 만든 실행은 번호가 없다. 삽입 전 순서를 따로 고정해야 한다.
+    const old = db.getRun(db.chatDb(), first.runs[1].id)!;
+    const { stepNumber: _number, ...legacyMeta } = old.meta!;
+    void _number;
+    db.patchRun(db.chatDb(), old.id, { meta: legacyMeta });
+    fs.writeFileSync(path.join(fakeDir, "mode"), "hold");
+    await meetings.meetingAction(id, { action: "more" });
+    await waitState(id, (m, snap) => m.state === "running" && snap.runs.length === 3 && snap.runs[2].status === "running");
+    const added = await meetings.meetingAction(id, { action: "addStep", target: "codex", role: "검토", index: 1 });
+    assert.equal(added.meeting.stepNumbers?.[old.id], 2);
+    release();
+    const result = await waitState(id, "done");
+    assert.deepEqual(result.runs.map((run) => run.meta?.stepNumber ?? result.meeting?.stepNumbers?.[run.id]), [1, 2, 1, 2, 3]);
   });
 
   it("자리의 모델 바꾸기: 지금 발언은 시작할 때의 모델로 끝나고, 그 자리의 다음 발언부터 새 모델을 쓴다", async () => {

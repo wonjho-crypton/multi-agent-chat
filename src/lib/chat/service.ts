@@ -728,7 +728,8 @@ async function launch(runId: string): Promise<void> {
             const parsed = parseFacilitatorDecision(r.text);
             text = [parsed.body, `(${decisionLine(parsed.decision)})`].filter(Boolean).join("\n");
           }
-          transcript.push({ kind: "speech", name: r.meta.seatName, round: r.meta.round, part: r.meta.part, text, seatId: r.meta.seatId });
+          const stepNumber = r.meta.stepNumber ?? meeting.plan.stepNumbers?.[r.id];
+          transcript.push({ kind: "speech", name: r.meta.seatName, round: r.meta.round, part: r.meta.part, text, seatId: r.meta.seatId, ...(stepNumber ? { stepNumber } : {}), ...(r.meta.role ? { role: r.meta.role } : {}) });
         }
       }
       const asked = {
@@ -1015,6 +1016,7 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
       const meta: ChatRunMeta = {
         seatId: seat.id,
         seatName: seat.name,
+        ...(plan.mode === "pipeline" ? { stepNumber: plan.seats.findIndex((entry) => entry.id === seat.id) + 1 } : {}),
         ...(seat.role ? { role: seat.role } : {}),
         round: step.round,
         part: step.part,

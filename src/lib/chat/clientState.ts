@@ -802,7 +802,7 @@ export function meetingTranscript(state: ChatClientState): MeetingTranscriptItem
         items.push(group);
         continue;
       }
-      const step = pipeline ? pipelineStepNumber(pipeline, run.meta?.seatId) : 0;
+      const step = pipeline ? (run.meta?.stepNumber ?? pipeline.stepNumbers?.[run.id] ?? pipelineStepNumber(pipeline, run.meta?.seatId)) : 0;
       items.push({ type: "run", key: `run:${run.id}`, run, ...(step > 0 ? { step } : {}) });
     }
   });

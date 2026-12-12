@@ -582,6 +582,8 @@ export interface ChatMeeting {
   workDir?: string;
   topic: string;
   seats: MeetingSeat[];
+  /** 단계 번호를 저장하지 않았던 기존 실행의 번호. 단계 삽입 전에 기록한다. */
+  stepNumbers?: Record<string, number>;
   facilitator: MeetingFacilitator;
   /**
    * 열린 회의(채팅처럼 쓴다): 사용자 글 한 번에 켜진 참석자가 한 번씩 답하고 사용자 차례(done)로 돌아온다.
@@ -617,6 +619,8 @@ export interface ChatMeeting {
 export interface ChatRunMeta {
   seatId: string;
   seatName: string;
+  /** 릴레이 실행을 시작한 당시의 단계 번호. */
+  stepNumber?: number;
   role?: string;
   round: number;
   part: MeetingPart;

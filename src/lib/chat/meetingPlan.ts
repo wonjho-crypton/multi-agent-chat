@@ -58,6 +58,8 @@ export interface StoredMeeting {
   workDir?: string;
   topic: string;
   seats: MeetingSeat[];
+  /** 번호가 없던 기존 릴레이 실행을 단계 삽입 전에 고정한 값. */
+  stepNumbers?: Record<string, number>;
   facilitator: MeetingFacilitator;
   rounds: number;
   state: MeetingState;
@@ -457,6 +459,7 @@ export function publicMeeting(plan: StoredMeeting): ChatMeeting {
   if (plan.speak === "parallel" && plan.mode !== "pipeline") out.speak = "parallel";
   if (plan.auto && plan.mode !== "pipeline") out.auto = plan.auto;
   if (plan.writer && plan.mode !== "pipeline") out.writer = plan.writer;
+  if (plan.mode === "pipeline" && plan.stepNumbers) out.stepNumbers = plan.stepNumbers;
   if (plan.note) out.note = plan.note;
   return out;
 }
@@ -465,7 +468,7 @@ export function publicMeeting(plan: StoredMeeting): ChatMeeting {
 
 export type TranscriptEntry =
   | { kind: "user"; text: string }
-  | { kind: "speech"; name: string; round: number; part: MeetingPart; text: string; /** 말한 자리. 자리의 도구를 바꿔 이름이 달라진 뒤에도 그 단계의 결과로 찾는다. */ seatId?: string };
+  | { kind: "speech"; name: string; round: number; part: MeetingPart; text: string; seatId?: string; stepNumber?: number; role?: string };
 
 export const MEETING_PROMPT_LIMITS = {
   /** 발언록 전체 한도. 넘으면 지난 바퀴 발언을 앞부분만 남긴다. */
@@ -715,8 +718,8 @@ function pipelinePrompt(input: {
   const mine = order(seat.name, seat.id);
   const label = (e: TranscriptEntry) => {
     if (e.kind === "user") return t("prompt.step.entry.user");
-    const n = order(e.name, e.seatId);
-    const role = plan.seats[n - 1]?.role;
+    const n = e.stepNumber ?? order(e.name, e.seatId);
+    const role = e.role ?? plan.seats.find((s) => e.seatId ? s.id === e.seatId : s.name === e.name)?.role;
     const run = plan.rounds > 1 || e.round > 1 ? t("prompt.step.run", { n: e.round }) : "";
     return `(${run}${n > 0 ? t("prompt.step.resultOf", { n }) : t("prompt.step.result")} · ${e.name}${role ? ` · ${role}` : ""})`;
   };
