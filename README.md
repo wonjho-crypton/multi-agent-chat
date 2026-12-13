@@ -7,11 +7,11 @@ English · [한국어](README.ko.md)
 
 Talk with local and frontier AI models in one window. Send one question to several of them and read the answers side by side, or open a meeting on a topic and let them exchange views. Use it to think a problem through together, brainstorm and collect ideas, and get the result as a document.
 
-[![Comparing AI replies, choosing a flight and turning meeting decisions into tasks](docs/demo/preview-en.webp)](docs/demo/multi-agent-chat-en.mp4?raw=1)
+[![Choosing a facilitator, running an agent meeting, opening the report and assigning a reviewer](docs/demo/preview-en.webp)](docs/demo/multi-agent-chat-en.mp4?raw=1)
 
-[**Full demo in English · 48 seconds · MP4, 9.3 MB**](docs/demo/multi-agent-chat-en.mp4?raw=1)
+[**English demo · 1 min 4 sec · MP4, 9.55 MB**](docs/demo/multi-agent-chat-en.mp4?raw=1)
 
-The app recording is in Korean with English explanations.
+Choose who takes the minutes and set a goal for an agent meeting. Watch the facilitator assign roles, ask an agent to revisit a proposal and write the report. Then review the proposed relay tasks and choose who handles each step.
 
 It calls the AI tools you have already installed and logged in to on your computer, using those logins. You open it in your browser, and it runs only on your own computer.
 
