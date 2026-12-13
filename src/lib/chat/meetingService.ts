@@ -184,9 +184,8 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
   const speak = parseSpeak(raw.speak);
   // 자동 회의는 바퀴 수를 따로 받지 않는다 — 최대 바퀴가 곧 상한이다.
   const rounds = auto ? auto.maxRounds : pipeline || open ? 1 : parseRounds(raw.rounds ?? 1);
-  const minSeats = auto ? 0 : MEETING_LIMITS.minSeats;
-  if (!Array.isArray(raw.seats) || raw.seats.length < minSeats || raw.seats.length > MEETING_LIMITS.maxSeats) {
-    throw new ChatError(400, t("error.seatCount", { min: minSeats, max: MEETING_LIMITS.maxSeats }));
+  if (!Array.isArray(raw.seats) || raw.seats.length < MEETING_LIMITS.minSeats || raw.seats.length > MEETING_LIMITS.maxSeats) {
+    throw new ChatError(400, t("error.seatCount", { min: MEETING_LIMITS.minSeats, max: MEETING_LIMITS.maxSeats }));
   }
   const attachments = readTx((db) => resolveAttachmentIds(db, raw.attachmentIds));
   const infos = new Map<ChatTargetId, ChatTargetInfo>();
@@ -225,7 +224,7 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
     const opened = tx((db) => {
       if (db.prepare(`SELECT id FROM chat_conversations WHERE kind = 'meeting' AND json_extract(plan_json, '$.createRequestId') = ?`).get(clientRequestId)) return null;
       const now = nowIso();
-      const title = `${pipeline ? t("mode.pipeline") : auto ? t("mode.auto") : t("mode.meeting")} · ${(auto && facilitator.type === "seat" ? [facilitator.seat, ...seats] : seats).map((s) => s.name).join(", ")}`.slice(0, 40);
+      const title = `${pipeline ? t("mode.pipeline") : t("mode.meeting")} · ${seats.map((s) => s.name).join(", ")}`.slice(0, 40);
       db.prepare(`INSERT INTO chat_conversations (id, title, created_at, updated_at, archived, kind, plan_json) VALUES (?, ?, ?, ?, 0, 'meeting', ?)`).run(conversationId, title, now, now, JSON.stringify(plan));
       return { conversation: getConversation(db, conversationId)!, meeting: publicMeeting(plan), lastEventId: lastEventId(db, conversationId) };
     });
@@ -234,7 +233,7 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
     return opened;
   }
 
-  const plan = beginAgentCycle({ ...base, topic, state: "running" }, 0);
+  const plan: StoredMeeting = { ...base, topic, state: "running" };
   const created = tx((db) => {
     if (db.prepare(`SELECT id FROM chat_turns WHERE client_request_id = ?`).get(clientRequestId)) return null;
     const turnId = randomUUID();
@@ -434,7 +433,7 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
       const plan = getMeetingPlan(db, conversationId)!;
       if (plan.mode === "pipeline") throw new ChatError(400, t("error.pipelineNoReorder"));
       if (!plan.seats.some((s) => s.id === seatId)) throw new ChatError(400, t("error.seatAgain"));
-      if (!plan.auto && plan.seats.length <= MEETING_LIMITS.minSeats) throw new ChatError(400, t("error.removeMinimum", { min: MEETING_LIMITS.minSeats }));
+      if (plan.seats.length <= MEETING_LIMITS.minSeats) throw new ChatError(400, t("error.removeMinimum", { min: MEETING_LIMITS.minSeats }));
       if (plan.writer?.seatId === seatId || plan.conclude === seatId) throw new ChatError(409, t("error.removeWriter"));
       if (plan.pending?.step.seatId === seatId || plan.pendings?.some((p) => p.step.seatId === seatId)) throw new ChatError(409, t("error.removeSpeaking"));
       const seats = plan.seats.filter((s) => s.id !== seatId);

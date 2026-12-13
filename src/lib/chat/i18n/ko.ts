@@ -784,7 +784,6 @@ export const ko = {
   "setup.mode": "방식",
   "setup.name": "이름",
   "setup.nameOf": "{order} 이름",
-  "setup.onlyChair": "간사만 참여",
   "setup.open": "회의실 열기",
   "setup.opening": "여는 중",
   "setup.parse.none": "모델 이름을 찾지 못했습니다. 예: 클로드는 조사, 코덱스는 작성",

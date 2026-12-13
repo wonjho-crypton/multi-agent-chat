@@ -786,7 +786,6 @@ export const en: Record<MessageKey, string> = {
   "setup.mode": "Mode",
   "setup.name": "Name",
   "setup.nameOf": "{order} name",
-  "setup.onlyChair": "Facilitator only",
   "setup.open": "Open the meeting room",
   "setup.opening": "Opening",
   "setup.parse.none": "No model name found. Example: Claude researches, Codex writes",

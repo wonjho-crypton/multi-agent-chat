@@ -1724,12 +1724,26 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     assert.equal(again.conversation.concluded, true);
   });
 
-  it("간사 단독 방과 전원 쉼: 명시한 지시당 한 번만 호출하고 재전송해도 중복 실행하지 않는다", async () => {
+  it("에이전트 회의 개설과 자리 삭제는 기존 최소 참석자 수를 지킨다", async () => {
+    const room = {
+      facilitator: { type: "seat", seat: { target: "codex" } },
+      auto: { goal: "자료 정리" }, clientRequestId: rid(),
+    };
+    for (const seats of [[], [{ target: "codex" }]]) {
+      await assert.rejects(meetings.createMeeting({ ...room, seats }), bad(400, /참석자는 2~10명/));
+    }
+    const opened = await meetings.createMeeting({ ...room, seats: [{ target: "codex" }, { target: "codex" }] });
+    await assert.rejects(meetings.meetingAction(opened.conversation.id, { action: "removeSeat", seatId: "s1" }), bad(400, /최소 2명/));
+    assert.equal(calls().length, 0);
+  });
+
+  it("기존 방에서 참석자를 모두 쉬게 하면 지시당 간사만 한 번 호출하고 재전송에도 중복 실행하지 않는다", async () => {
     const opened = await meetings.createMeeting({
-      seats: [], facilitator: { type: "seat", seat: { target: "codex" } },
+      seats: [{ target: "codex" }, { target: "codex" }], facilitator: { type: "seat", seat: { target: "codex" } },
       auto: { goal: "자료 정리" }, clientRequestId: rid(),
     });
     const id = opened.conversation.id;
+    for (const seat of opened.meeting.seats) await meetings.meetingAction(id, { action: "seat", seatId: seat.id, active: false });
     const ask = { action: "remark", text: "자료 정리", clientRequestId: rid() };
     await meetings.meetingAction(id, { action: "seat", seatId: "f", active: false });
     await assert.rejects(meetings.meetingAction(id, ask), bad(400, /모두 쉬고/));
@@ -1783,7 +1797,7 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     for (let i = 1; i <= 6; ++i) decide(i, "담당 지정", { next: "continue", speakers: ["검토"], mode: "sequential" });
     decide(7, "검토 완료", { next: "conclude" });
     const { conversation: { id } } = await meetings.createMeeting({
-      topic: "첫 과제", seats: [{ target: "codex", name: "검토" }],
+      topic: "첫 과제", seats: [{ target: "codex", name: "검토" }, { target: "codex", name: "기획" }],
       facilitator: { type: "seat", seat: { target: "codex" } }, auto: { goal: "점검", maxRounds: 5 }, clientRequestId: rid(),
     });
     const first = await waitState(id, "done");
@@ -1794,6 +1808,10 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     const again = await waitState(id, "done");
     assert.deepEqual(speakers(again).slice(first.runs.length), ["6:f:open:done", "6:s1:speak:done", "6:f:facilitate:done", "6:f:conclude:done"]);
     assert.deepEqual(speakers(again).slice(0, first.runs.length), speakers(first));
+    await meetings.meetingAction(id, { action: "remark", text: "결과 정리", facilitatorOnly: true, clientRequestId: rid() });
+    const direct = await waitState(id, "done");
+    assert.deepEqual(speakers(direct).slice(again.runs.length), ["7:f:speak:done"]);
+    assert.deepEqual(direct.meeting?.seats, first.meeting?.seats);
     assert.match(prompts()[first.runs.length], /다음 과제/);
     assert.match(prompts()[first.runs.length + 2], /지금까지 1바퀴를 돌았고 최대 5바퀴/);
   });

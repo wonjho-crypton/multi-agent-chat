@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- In agent meetings, send a single request to the facilitator, open a room with just the facilitator, or rest any seat. A new request after a meeting ends starts a fresh round of assignments with the original round limit. Existing rooms keep their history. No migration is required.
+- In an existing agent meeting, send a request to the facilitator alone or let any seat rest. A new request after a meeting ends starts a fresh round of assignments with the original round limit. Existing rooms keep their history. No migration is required.
 
 - Updated both README previews and videos. The 64-second demos show how agents run a meeting, write a report and plan follow-up work. No app update or data migration is required.
 
@@ -12,7 +12,7 @@
 
 ### 한국어
 
-- 에이전트 회의에서 이번 지시만 간사에게 보내거나 간사만 참여하는 방을 열 수 있습니다. 간사도 다른 참석자처럼 쉴 수 있습니다. 회의 종료 후 새 지시를 보내면 간사가 역할을 다시 나누고 설정한 최대 바퀴를 처음부터 셉니다. 기존 회의 기록은 그대로 유지되며 별도 이전은 필요 없습니다.
+- 이미 열린 에이전트 회의에서 이번 지시만 간사에게 보낼 수 있습니다. 간사도 다른 참석자처럼 쉴 수 있습니다. 회의 종료 후 새 지시를 보내면 간사가 역할을 다시 나누고 설정한 최대 바퀴를 처음부터 셉니다. 기존 회의 기록은 그대로 유지되며 별도 이전은 필요 없습니다.
 
 - 한국어와 영어 README의 미리보기와 영상을 교체했습니다. 1분 4초 동안 에이전트가 회의를 진행하고 보고서를 작성한 뒤 후속 작업을 나누는 과정을 보여 줍니다. 앱 업데이트나 데이터 이전은 필요 없습니다.
 
