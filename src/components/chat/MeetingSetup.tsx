@@ -349,6 +349,7 @@ export function MeetingSetup({
   const roleRefs = useRef(new Map<string, HTMLInputElement>());
   // 자동 회의: 간사 모델 · 목표 · 규칙 · 최대 바퀴. 간사의 처음 값은 쓸 수 있는 첫 대상(보통 대화에서 기억한 모델·강도).
   const [auto, setAuto] = useState(false);
+  const [chairOnly, setChairOnly] = useState(false);
   const [facilitator, setFacilitator] = useState<SeatModel>(() => {
     const first = targets.find((target) => target.available) ?? targets[0];
     return { target: first.id, ...sanitizePreference(first, prefs[first.id]) };
@@ -379,14 +380,14 @@ export function MeetingSetup({
   const { mode, seats, steps } = setup;
   const pipeline = mode === "pipeline";
   const full = seats.length >= MEETING_LIMITS.maxSeats;
-  const seatsReady = seats.length >= MEETING_LIMITS.minSeats && seats.length <= MEETING_LIMITS.maxSeats && seats.every((seat) => infoOf(seat.target)?.available);
+  const seatsReady = (auto || seats.length >= MEETING_LIMITS.minSeats) && seats.length <= MEETING_LIMITS.maxSeats && seats.every((seat) => infoOf(seat.target)?.available);
   const stepsFull = steps.length >= MEETING_LIMITS.maxSeats;
   const stepsReady = steps.length >= MEETING_LIMITS.minSeats && steps.length <= MEETING_LIMITS.maxSeats && steps.every((step) => infoOf(step.target)?.available);
   // 단계 진행은 맡을 일이 비어 있어도 버튼을 잠그지 않는다 — 누르면 빈 칸으로 데려간다.
   const autoOn = auto && !pipeline;
   const goalMissing = goalCheck && !goal.trim();
   // 자동 회의는 목표가 비어 있어도 버튼을 잠그지 않는다 — 누르면 목표 칸으로 데려간다. 간사 모델은 쓸 수 있어야 한다.
-  const canStart = (pipeline ? stepsReady : seatsReady && (!autoOn || infoOf(facilitator.target)?.available === true)) && !starting;
+  const canStart = (pipeline ? stepsReady : (seatsReady || (autoOn && chairOnly)) && (!autoOn || infoOf(facilitator.target)?.available === true)) && !starting;
   const choice: ModeChoice = pipeline ? "pipeline" : autoOn ? "auto" : "meeting";
   const choose = (next: ModeChoice) => {
     const nextMode: MeetingMode = next === "pipeline" ? "pipeline" : "meeting";
@@ -406,7 +407,7 @@ export function MeetingSetup({
     setMeeting((current) => (current.seats.length >= MEETING_LIMITS.maxSeats ? current : { ...current, seats: [...current.seats, seat] }));
   };
   const removeSeat = (key: string) =>
-    setMeeting((current) => (current.seats.length <= MEETING_LIMITS.minSeats ? current : { ...current, seats: current.seats.filter((seat) => seat.key !== key) }));
+    setMeeting((current) => (!autoOn && current.seats.length <= MEETING_LIMITS.minSeats ? current : { ...current, seats: current.seats.filter((seat) => seat.key !== key) }));
 
   const patchStep = (key: string, patch: Partial<MeetingSeatInput>) => setSteps((current) => current.map((step) => (step.key === key ? { ...step, ...patch } : step)));
   const setStepModel = (key: string, next: SeatModel) => setSteps((current) => current.map((step) => (step.key === key ? withModel(step, next) : step)));
@@ -462,7 +463,7 @@ export function MeetingSetup({
     }
     // 고치지 않고 시작해도 "마지막으로 쓴 설정"이다.
     setMeeting((current) => current);
-    const seatInputs = seats.map((seat) => toMeetingSeatInput(infoOf(seat.target), seat));
+    const seatInputs = (autoOn && chairOnly ? [] : seats).map((seat) => toMeetingSeatInput(infoOf(seat.target), seat));
     if (autoOn) {
       // 자동 회의: 간사는 모델 자리, 바퀴 수는 최대 바퀴(서버가 auto.maxRounds 로 정한다).
       const rulesText = rules.trim();
@@ -736,11 +737,15 @@ export function MeetingSetup({
               label={t("meeting.facilitator")}
               className="flex-1 sm:max-w-48 sm:flex-none sm:basis-48"
             />
+            <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1 text-xs">
+              <input type="checkbox" className="size-4 cursor-pointer transition-opacity duration-150 hover:opacity-80 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)]" checked={chairOnly} onChange={(event) => setChairOnly(event.target.checked)} style={{ accentColor: "var(--chat-accent)" }} />
+              {t("setup.onlyChair")}
+            </label>
           </div>
         </div>
       )}
 
-      {!pipeline && (
+      {!pipeline && !(autoOn && chairOnly) && (
       <div className="flex min-w-0 flex-col gap-2">
         <h2 className={`${LABEL_CLASS} flex items-center gap-1`} style={{ color: "var(--chat-text-secondary)" }}>
           <Users size={12} aria-hidden="true" />
@@ -786,7 +791,7 @@ export function MeetingSetup({
                 <button
                   type="button"
                   onClick={() => removeSeat(seat.key)}
-                  disabled={seats.length <= MEETING_LIMITS.minSeats}
+                  disabled={!autoOn && seats.length <= MEETING_LIMITS.minSeats}
                   className={`${ICON_BUTTON} col-start-3 row-start-1 sm:col-start-auto sm:row-start-auto`}
                   style={{ color: "var(--chat-text-muted)" }}
                   aria-label={t("setup.removeOf", { name: order })}

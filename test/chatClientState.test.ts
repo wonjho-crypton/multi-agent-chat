@@ -1098,10 +1098,13 @@ test("자동 회의: 머리줄은 지금 바퀴/최대 바퀴와 하는 일을 �
   assert.equal(meetingStatusText({ ...ended, round: 3, rounds: 3 }), "3/3바퀴 · 끝남");
 });
 
-test("자동 회의: 도는 중에는 발언 방식 토글이 간사가 정한 값을 보이고 잠긴다. 끝나면 풀린다", () => {
+test("자동 회의: 도는 중에는 발언 방식 토글이 간사가 정한 값을 보이고 잠긴다. 새 회차도 간사에게 맡긴다", () => {
   assert.deepEqual(meetingSpeakToggle(autoMeetingOf()), { mode: "sequential", locked: true });
   assert.deepEqual(meetingSpeakToggle(autoMeetingOf({ speak: "sequential", auto: { goal: "목표", maxRounds: 5, on: true, next: { mode: "parallel" } } })), { mode: "parallel", locked: true });
-  assert.deepEqual(meetingSpeakToggle(autoMeetingOf({ speak: "parallel", auto: { goal: "목표", maxRounds: 5, on: false, ended: { rounds: 1 } } })), { mode: "parallel", locked: false });
+  assert.deepEqual(meetingSpeakToggle(autoMeetingOf({ speak: "parallel", auto: { goal: "목표", maxRounds: 5, on: false, ended: { rounds: 1 } } })), { mode: "sequential", locked: true });
+  const next = autoMeetingOf({ round: 6, rounds: 10, next: { round: 6, seatId: "f", part: "open" }, auto: { goal: "목표", maxRounds: 5, on: true, offset: 5 } });
+  assert.equal(meetingStatusText(next), "에이전트 회의 · 1/5 바퀴 · 간사 여는 중");
+  assert.equal(meetingStatusText({ ...next, state: "done", auto: { ...next.auto!, on: false, ended: { rounds: 6 } } }), "에이전트 회의 끝남 · 1바퀴");
 });
 
 test("자동 회의: 간사 발언은 결정 덩어리를 빼고 보이고, 끝난 뒤에만 다음 한 줄을 붙인다", () => {

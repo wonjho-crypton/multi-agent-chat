@@ -294,7 +294,7 @@ export function withMeetingSpeak(meeting: ChatMeeting, mode: MeetingSpeak): Chat
  */
 export function meetingSpeakToggle(meeting: ChatMeeting): { mode: MeetingSpeak; locked: boolean } | null {
   if (isPipelineMeeting(meeting)) return null;
-  if (isAutoRunning(meeting)) return { mode: meeting.auto?.next?.mode ?? "sequential", locked: true };
+  if (isAutoMeeting(meeting) && meeting.facilitator.type === "seat" && !meeting.facilitator.seat.off) return { mode: meeting.auto?.next?.mode ?? "sequential", locked: true };
   return { mode: meeting.speak ?? "sequential", locked: false };
 }
 
@@ -425,7 +425,7 @@ function parallelStatusText(meeting: ChatMeeting, doing: string): string | null 
  */
 function autoMeetingStatusText(meeting: ChatMeeting, maxRounds: number): string {
   const round = Math.max(1, meeting.state === "running" ? meeting.next?.round ?? meeting.round : meeting.round);
-  const head = t("meeting.status.autoHead", { round: Math.min(round, maxRounds), max: maxRounds });
+  const head = t("meeting.status.autoHead", { round: Math.min(Math.max(1, round - (meeting.auto?.offset ?? 0)), maxRounds), max: maxRounds });
   switch (meeting.state) {
     case "running": {
       const together = parallelStatusText(meeting, t("meeting.doing.answer"));
@@ -453,8 +453,9 @@ export function meetingStatusText(meeting: ChatMeeting): string {
   if (isOpenMeeting(meeting)) return openMeetingStatusText(meeting);
   const auto = isAutoMeeting(meeting) ? meeting.auto : undefined;
   if (auto?.on) return autoMeetingStatusText(meeting, auto.maxRounds);
-  // 결론이 난 뒤 이어 가지 않은 동안만. 이어 가면 보통 회의처럼 바퀴로 적는다.
-  if (auto?.ended && meeting.state === "done" && meeting.round <= auto.ended.rounds) return t("meeting.status.autoEnded", { rounds: auto.ended.rounds });
+  if (auto?.direct && meeting.state === "done") return t("meeting.directDone");
+  if (auto?.direct && meeting.state === "running") return t("meeting.directRunning", { name: meetingSeat(meeting, auto.direct)?.name ?? t("meeting.seatFallback") });
+  if (auto?.ended && meeting.state === "done" && meeting.round <= auto.ended.rounds) return t("meeting.status.autoEnded", { rounds: auto.ended.rounds - (auto.offset ?? 0) });
   const round = meeting.state === "running" ? meeting.next?.round ?? meeting.round : meeting.round;
   const progress = t("meeting.status.progress", { round: Math.max(1, round), total: Math.max(meeting.rounds, round, 1) });
   switch (meeting.state) {
@@ -877,7 +878,7 @@ export function autoMeetingResult(state: ChatClientState): AutoMeetingResult | n
       if (candidate.meta?.part === "conclude" && candidate.status === "done" && (candidate.meta.outputs?.includes("minutes") ?? true)) run = candidate;
     }
   }
-  return run ? { run, goal: meeting.auto!.goal, rounds: Math.max(meeting.auto!.ended.rounds, meeting.round) } : null;
+  return run ? { run, goal: meeting.auto!.goal, rounds: Math.max(meeting.auto!.ended.rounds, meeting.round) - (meeting.auto!.offset ?? 0) } : null;
 }
 
 /* ---------- 단계 진행 ---------- */

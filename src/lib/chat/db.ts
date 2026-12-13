@@ -341,7 +341,7 @@ export function rowToConversation(row: Row, joined: Participants = { ids: [], la
   const meeting = kind === "meeting" ? parseJson<StoredMeeting | null>(row.plan_json, null) : null;
   const meetingRunning = meeting?.state === "running";
   // 자동 회의가 결론을 내고 끝난 상태(목록에서 알아보게).
-  const concluded = meeting?.state === "done" && meeting.auto !== undefined && !meeting.auto.on;
+  const concluded = meeting?.state === "done" && !!meeting.auto?.ended && !meeting.auto.on;
   return {
     id: String(row.id),
     kind,

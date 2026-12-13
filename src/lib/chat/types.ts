@@ -533,7 +533,11 @@ export interface MeetingAuto {
   rules?: string;
   /** 참석자 바퀴의 상한(1 ~ MEETING_LIMITS.autoMaxRounds). 닿으면 간사가 결론을 쓴다. 서버가 지킨다. */
   maxRounds: number;
-  /** 자동 진행 중인지. 결론이 나면 false — 그 뒤에 보낸 글은 한 바퀴 돌고 간사가 결론을 다시 쓴다. */
+  /** 이전 지시까지 사용한 바퀴 수. 발언의 고유 번호를 유지하면서 새 지시마다 상한을 다시 센다. */
+  offset?: number;
+  /** 단독 지시를 받을 자리. 진행 중 다른 자리를 켜도 같은 일을 넘기지 않는다. */
+  direct?: string;
+  /** 간사가 자동으로 진행 중인지. */
   on: boolean;
   /** 결론이 났을 때: 참석자가 돈 바퀴 수. */
   ended?: { rounds: number };
@@ -712,6 +716,7 @@ export interface CreateMeetingResponse {
  * next: waiting(사용자 간사)에서 발언 없이 다음 바퀴.
  * more: rounds(기본 1)만큼 바퀴를 더하고 이어 간다(done·waiting·stopped·error). 열린 회의·단계 진행은 합계 한도가 없다.
  * remark: 사용자 발언. 발언록에 질문으로 남고 그 뒤 발언자들이 읽는다.
+ *   에이전트 회의가 진행 중이 아니면 새 지시의 바퀴를 처음부터 센다. facilitatorOnly는 그 지시 한 건에만 적용한다.
  *   running 이면 진행은 그대로, waiting 이면 다음 바퀴 시작, stopped·error 면 이어 가기,
  *   done 이면 rounds(기본 1)만큼 바퀴를 더해 이어 간다.
  * conclude: 작성을 맡긴다(진행 중이면 409). 누가: seatId(참석자·쉬는 자리·간사 "f"·앞서 고른 회의 밖 모델 "w") 또는 writer(회의에 없는 도구·모델).
@@ -719,7 +724,8 @@ export interface CreateMeetingResponse {
  *   워드·엑셀·PPT 는 명령줄 도구인 작성자만 만든다 — 모델 서비스를 고르고 파일을 고르면 400.
  * writer: 작성자만 정해 둔다(시작하지 않는다). 어느 상태에서나 되고, 자동 회의의 결론은 이 작성자가 쓴다. 단계 진행은 400.
  * seat: 자리를 켜고 끈다(active false = 쉼). 어느 상태에서나 되고, 지금 말하는 발언은 끝까지 간다. 다음 차례부터 건너뛴다.
- *   켜진 자리가 하나는 남아야 한다(마지막 하나를 끄면 400). ready 에서도 된다. 응답의 meeting.seats[].off 로 확인한다.
+ *   에이전트 회의에서는 간사(f)까지 모두 쉴 수 있다. 전원 쉼 상태에서는 새 지시를 받지 않는다.
+ *   그 밖의 방에서는 한 자리 이상 켜 두어야 한다.
  * reorder: 참석자가 앉은 순서를 바꾼다. seatIds 는 참석자 자리 전부(간사 자리 제외)를 새 순서로 적는다 — 지금 자리와 다르면 400.
  *   어느 상태에서나 된다. 진행 중이면 지금 발언은 끝까지 가고, 이번 바퀴에 아직 말하지 않은 켜진 자리가 새 순서로 이어진다.
  *   이미 말한 자리는 이번 바퀴에 다시 말하지 않는다. 지난 발언록은 그대로다. 단계 진행에서는 400(단계 순서는 바꾸지 않는다).
@@ -740,7 +746,7 @@ export type MeetingActionRequest =
   | { action: "resume" }
   | { action: "next" }
   | { action: "more"; rounds?: number }
-  | { action: "remark"; text: string; clientRequestId: string; rounds?: number; attachmentIds?: string[]; speak?: MeetingSpeak }
+  | { action: "remark"; facilitatorOnly?: boolean; text: string; clientRequestId: string; rounds?: number; attachmentIds?: string[]; speak?: MeetingSpeak }
   | { action: "speak"; mode: MeetingSpeak }
   | ({ action: "conclude"; outputs?: MeetingOutput[]; note?: string } & MeetingWriterInput)
   | ({ action: "writer" } & MeetingWriterInput)

@@ -256,6 +256,7 @@ function ChatScreen({
   const [remarkSending, setRemarkSending] = useState(false);
   const [remarkRetrying, setRemarkRetrying] = useState(false);
   const remarkPendingRef = useRef<{ sig: string; clientRequestId: string } | null>(null);
+  const [directFor, setDirectFor] = useState<string | null>(null);
   const [meetingBusy, setMeetingBusy] = useState<MeetingActionRequest["action"] | null>(null);
   const [meetingStarting, setMeetingStarting] = useState(false);
   const [meetingStartError, setMeetingStartError] = useState<string | null>(null);
@@ -592,7 +593,7 @@ function ChatScreen({
   const finishedRuns = useMemo(() => Object.values(state.runs).filter((run) => run.status !== "running").length, [state.runs]);
   // 이 대화에서 켜고 끄는 요청이 가는 중인 자리 id.
   const pendingSeats = useMemo(
-    () => new Set(meeting && cid ? meeting.seats.filter((seat) => seatPending.has(seatPendingKey(cid, seat.id))).map((seat) => seat.id) : []),
+    () => new Set(meeting && cid ? [...meeting.seats, ...(meeting.facilitator.type === "seat" ? [meeting.facilitator.seat] : [])].filter((seat) => seatPending.has(seatPendingKey(cid, seat.id))).map((seat) => seat.id) : []),
     [seatPending, meeting, cid],
   );
   const availableIds = useMemo(() => new Set(targets.filter((target) => target.available).map((target) => target.id)), [targets]);
@@ -987,7 +988,7 @@ function ChatScreen({
   };
 
   // 참석자 자리를 켜고 끈다. 아래 줄의 조작(meetingBusy)과 따로 돈다 — 발언 중에도, 글을 보내는 중에도 된다.
-  // 마지막 켜진 자리를 끄면 서버가 400 으로 거절하고, 그 글을 아래 줄 알림에 그대로 보인다.
+  // 에이전트 회의는 모두 쉴 수 있으며 한 자리 이상 켜야 보낼 수 있다.
   const toggleSeat = async (seatId: string, active: boolean) => {
     const convId = cidRef.current;
     if (!convId) return;
@@ -1060,18 +1061,21 @@ function ChatScreen({
     // 이 글로 시작하는 차례의 방식을 함께 싣는다 — 토글 요청이 늦거나 잃어도 화면에 보이는 방식으로 돈다.
     // 단계 진행에는 방식이 없고, 잠긴 동안에는 싣지 않는다.
     const meetingNow = stateRef.current.meeting;
+    if (pendingSeats.size) return;
+    const facilitatorOnly = directFor === convId && !!meetingNow?.auto;
     const speakNow = meetingNow ? meetingSpeakToggle(meetingNow) : null;
     const speak = speakNow && !speakNow.locked ? speakNow.mode : undefined;
-    const sig = JSON.stringify([convId, text, rounds ?? null, attachmentIds, speak ?? null]);
+    const sig = JSON.stringify([convId, text, rounds ?? null, attachmentIds, speak ?? null, facilitatorOnly]);
     let pending = remarkPendingRef.current;
     if (!pending || pending.sig !== sig) pending = { sig, clientRequestId: newId() };
     remarkPendingRef.current = pending;
     setRemarkSending(true);
     setSendError(null);
     try {
-      await postMeeting(convId, { action: "remark", text, clientRequestId: pending.clientRequestId, ...(rounds ? { rounds } : {}), ...(attachmentIds.length > 0 ? { attachmentIds } : {}), ...(speak ? { speak } : {}) });
+      await postMeeting(convId, { action: "remark", text, clientRequestId: pending.clientRequestId, ...(facilitatorOnly ? { facilitatorOnly } : {}), ...(rounds ? { rounds } : {}), ...(attachmentIds.length > 0 ? { attachmentIds } : {}), ...(speak ? { speak } : {}) });
       remarkPendingRef.current = null;
       setRemarkRetrying(false);
+      setDirectFor((id) => id === convId ? null : id);
       setRemarkDraft(convId, "");
       dropSentAttachments(convId, attachmentIds);
     } catch (error) {
@@ -1358,6 +1362,9 @@ function ChatScreen({
               text={remarkText}
               onTextChange={(value) => { if (cid) setRemarkDraft(cid, value); }}
               onRemark={(rounds) => void sendRemark(rounds)}
+              facilitatorOnly={directFor === cid}
+              onFacilitatorOnly={(checked) => setDirectFor(checked ? cid : null)}
+              changingSeats={pendingSeats.size > 0}
               sending={remarkSending}
               retrying={remarkRetrying}
               busy={meetingBusy}

@@ -180,7 +180,7 @@ export function MeetingSeatsButton({
   const failedSeat = meeting.state === "error" && meeting.next ? (meeting.seats.find((seat) => seat.id === meeting.next?.seatId) ?? (facilitatorSeat?.id === meeting.next.seatId ? facilitatorSeat : null)) : null;
 
   const row = (seat: MeetingSeat, index: number, facilitator: boolean) => {
-    const off = !facilitator && seat.off === true;
+    const off = seat.off === true;
     const pending = pendingSeats?.has(seat.id) ?? false;
     const targetName = seat.targetLabel ?? naming.label(seat.target);
     const detail = detailOf(seat);
@@ -220,14 +220,14 @@ export function MeetingSeatsButton({
           {detail.context && <span className="shrink-0 tabular-nums" style={{ color: "var(--chat-text-muted)" }} data-role="seat-context">{detail.context}</span>}
           <ChevronRight size={12} aria-hidden="true" className="shrink-0" style={{ color: "var(--chat-text-muted)" }} />
         </button>
-        {facilitator || !onToggleSeat ? (
+        {(facilitator && !meeting.auto) || !onToggleSeat ? (
           <span className={SLOT} aria-hidden="true" />
         ) : (
           <button
             type="button"
             role="switch"
             aria-checked={!off}
-            aria-label={t(off ? "seat.offOf" : "seat.onOf", { name: seat.name })}
+            aria-label={t(off ? "seat.offOf" : "seat.onOf", { name: shown })}
             aria-busy={pending || undefined}
             disabled={pending}
             title={off ? t("seat.off") : t("seat.on")}

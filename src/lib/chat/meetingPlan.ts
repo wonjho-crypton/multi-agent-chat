@@ -100,7 +100,31 @@ export function seatOf(plan: Pick<StoredMeeting, "seats" | "facilitator" | "writ
 /** 간사가 이끄는 회의의 결론을 쓸 자리: 자동 회의에서 작성자를 정해 두었으면 그 자리, 아니면 간사. */
 function concludeSeatId(plan: StoredMeeting): string {
   const chosen = plan.auto ? plan.writer?.seatId : undefined;
-  return chosen && seatOf(plan, chosen) ? chosen : FACILITATOR_SEAT_ID;
+  const writer = chosen ? seatOf(plan, chosen) : null;
+  return writer && !writer.off ? writer.id : FACILITATOR_SEAT_ID;
+}
+
+/** 이전 회차의 결정과 발언 순서만 비운다. 발언록의 round는 방 전체에서 고유하다. */
+export function beginAgentCycle(plan: StoredMeeting, offset: number, facilitatorOnly = false): StoredMeeting {
+  if (!plan.auto || plan.facilitator.type !== "seat") return plan;
+  const { goal, rules, maxRounds } = plan.auto;
+  const active = [plan.facilitator.seat, ...(facilitatorOnly ? [] : plan.seats)].filter((seat) => !seat.off);
+  const on = !plan.facilitator.seat.off && active.length > 1;
+  const next: StoredMeeting = {
+    ...plan, state: "running", rounds: offset + (on ? maxRounds : 1),
+    cursor: { round: offset + 1, index: 0 },
+    auto: { goal, ...(rules ? { rules } : {}), maxRounds, on, ...(offset ? { offset } : {}),
+      ...(active.length === 1 ? { direct: active[0].id } : {}) },
+  };
+  delete next.passed;
+  delete next.roundPlan;
+  delete next.conclude;
+  delete next.write;
+  delete next.note;
+  delete next.pending;
+  delete next.pendings;
+  delete next.failed;
+  return next;
 }
 
 /**
@@ -109,12 +133,26 @@ function concludeSeatId(plan: StoredMeeting): string {
  */
 export function settle(input: StoredMeeting): { plan: StoredMeeting; step: MeetingStep | null } {
   const plan: StoredMeeting = { ...input, cursor: { ...input.cursor } };
+  // 진행 중 간사를 쉬게 하면 이미 시작한 발언까지만 마치고 남은 참석자가 한 번씩 답한다.
+  if (plan.auto?.on && plan.facilitator.type === "seat" && plan.facilitator.seat.off) {
+    plan.auto = { ...plan.auto, on: false };
+    delete plan.auto.next;
+    delete plan.conclude;
+    plan.rounds = plan.cursor.round;
+  }
   if (plan.conclude) {
-    if (seatOf(plan, plan.conclude)) {
+    const assigned = seatOf(plan, plan.conclude);
+    if (plan.auto?.on && assigned?.off) plan.conclude = FACILITATOR_SEAT_ID;
+    if (assigned) {
       return { plan, step: { seatId: plan.conclude, part: "conclude", round: Math.max(1, Math.min(plan.cursor.round, plan.rounds)) } };
     }
     delete plan.conclude;
     delete plan.write;
+  }
+  if (plan.auto?.direct && plan.cursor.round <= plan.rounds) {
+    const seat = seatOf(plan, plan.auto.direct);
+    if (seat && !seat.off) return { plan, step: { seatId: seat.id, part: "speak", round: plan.cursor.round } };
+    return { plan: { ...plan, state: "done" }, step: null };
   }
   // 자동 회의: 간사가 모델일 때만 돈다. 상한(auto.maxRounds)은 바퀴 수를 누가 늘려 놓아도 넘지 않는다.
   const auto = plan.auto?.on && plan.facilitator.type === "seat" && plan.mode !== "pipeline" ? plan.auto : null;
@@ -144,8 +182,11 @@ export function settle(input: StoredMeeting): { plan: StoredMeeting; step: Meeti
     }
     setPassed(plan, plan.cursor.round, passed);
     if (next) return { plan, step: { seatId: next.id, part: "speak", round: plan.cursor.round } };
-    const last = plan.cursor.round >= (auto ? Math.min(plan.rounds, auto.maxRounds) : plan.rounds);
-    if (plan.facilitator.type === "seat") {
+    const last = plan.cursor.round >= (auto ? Math.min(plan.rounds, (auto.offset ?? 0) + auto.maxRounds) : plan.rounds);
+    if (plan.facilitator.type === "seat" && !plan.facilitator.seat.off && (!plan.auto || auto || plan.auto.ended)) {
+      if (auto && !plan.seats.some((s) => !s.off)) {
+        return { plan, step: { seatId: FACILITATOR_SEAT_ID, part: "conclude", round: plan.cursor.round } };
+      }
       return { plan, step: { seatId: last ? concludeSeatId(plan) : FACILITATOR_SEAT_ID, part: last ? "conclude" : "facilitate", round: plan.cursor.round } };
     }
     setPassed(plan, plan.cursor.round + 1, []);
@@ -195,6 +236,10 @@ export function afterStep(input: StoredMeeting, step: MeetingStep): StoredMeetin
     delete plan.write;
     return { ...plan, state: "done" };
   }
+  if (step.part === "speak" && plan.auto?.direct === step.seatId) {
+    setPassed(plan, step.round + 1, []);
+    return { ...plan, state: "done" };
+  }
   if (step.part === "speak") {
     const passed = passedSeatIds(plan);
     if (!passed.includes(step.seatId)) passed.push(step.seatId);
@@ -227,7 +272,7 @@ export function settleSteps(input: StoredMeeting): { plan: StoredMeeting; steps:
   const step = settled.step;
   let plan = settled.plan;
   if (!step) return { plan, steps: [] };
-  if (step.part !== "speak" || plan.mode === "pipeline") return { plan, steps: [step] };
+  if (step.part !== "speak" || plan.mode === "pipeline" || plan.auto?.direct) return { plan, steps: [step] };
   if (plan.roundPlan?.round !== step.round) {
     const mode: MeetingSpeak = (plan.auto?.on ? plan.auto.next?.mode : plan.speak) === "parallel" ? "parallel" : "sequential";
     const passed = passedSeatIds(plan);
@@ -408,7 +453,7 @@ export function afterFacilitatorStep(input: StoredMeeting, step: MeetingStep, te
 
 /**
  * 자동 회의가 도는 중에 결론 발언이 끝난 뒤의 상태. 회의가 끝나고(done) 자동 진행이 꺼진다 — 바퀴 수는 실제로 돈 만큼으로 줄인다
- * (그 뒤 글을 보내면 한 바퀴 더 돌고 간사가 결론을 다시 쓴다). 결론을 쓰는 동안 새 글이 왔으면(fresh false) 결론을 다시 쓴다.
+ * (새 지시는 beginAgentCycle에서 다시 시작한다). 결론을 쓰는 동안 새 글이 왔으면(fresh false) 결론을 다시 쓴다.
  */
 export function afterAutoConclude(input: StoredMeeting, step: MeetingStep, fresh = true): { plan: StoredMeeting; redo: boolean } {
   const plan: StoredMeeting = { ...input, cursor: { ...input.cursor } };
@@ -551,7 +596,7 @@ function decisionFormat(seats: readonly MeetingSeat[], opening: boolean): string
 function autoInstruction(part: "open" | "facilitate", round: number, auto: MeetingAuto, seats: readonly MeetingSeat[]): string {
   const lead = t("prompt.auto.lead");
   if (part === "open") {
-    return [lead, t("prompt.auto.open"), decisionFormat(seats, true)].join("\n");
+    return [lead, t(auto.offset ? "prompt.auto.reopen" : "prompt.auto.open"), decisionFormat(seats, true)].join("\n");
   }
   return [
     lead,
@@ -629,7 +674,7 @@ function meetingPrompt(input: {
 }): { prompt: string; carry: ChatCarryInfo } {
   const { plan, seat, step } = input;
   const facilitator =
-    plan.facilitator.type === "seat"
+    plan.facilitator.type === "seat" && !plan.facilitator.seat.off
       ? t("prompt.facilitator.seat", { name: plan.facilitator.seat.name, target: seatTargetLabel(plan.facilitator.seat) })
       : plan.facilitator.type === "user"
         ? t("prompt.facilitator.user")
@@ -644,17 +689,20 @@ function meetingPrompt(input: {
   const making = outputs.some((o) => o !== "minutes");
   const limit = step.part === "conclude" ? MEETING_PROMPT_LIMITS.concludeChars : MEETING_PROMPT_LIMITS.speechChars;
   const hasEarlierSpeech = input.transcript.some((e) => e.kind === "speech");
-  // 자동 회의가 도는 동안에만 규칙·상한을 요청문에 넣는다. 끝난 뒤(사용자 글로 한 바퀴 더)에는 목표만 남긴다.
+  // 발언록 번호와 별개로 지금 지시의 진행률과 최대 바퀴를 전달한다.
   const auto = plan.auto ?? null;
   const running = auto?.on ? auto : null;
-  const cap = running ? Math.min(plan.rounds, running.maxRounds) : plan.rounds;
+  const offset = auto?.offset ?? 0;
+  const round = Math.max(1, step.round - offset);
+  const cap = Math.max(1, plan.rounds - offset);
+  const direct = auto?.direct === seat.id && step.part === "speak";
   const progress = plan.open
     ? t("prompt.progress.open", { round: step.round })
-    : `${facilitator}\n${t("prompt.progress.rounds", { cap, round: step.round })}${running ? t("prompt.progress.auto") : ""}`;
+    : `${facilitator}\n${t("prompt.progress.rounds", { cap, round })}${running ? t("prompt.progress.auto") : ""}`;
   const blocks = [
     t("prompt.meeting.head"),
     [`${t("prompt.topic", { topic: plan.topic })}${input.topicExtra ? `\n${input.topicExtra}` : ""}`, auto ? t("prompt.goal", { goal: auto.goal }) : null, running?.rules ? t("prompt.rules", { rules: running.rules }) : null].filter(Boolean).join("\n"),
-    `${t("prompt.participants")}\n${plan.seats.map((s) => seatLine(s, step.part === "conclude" && s.id === step.seatId)).join("\n")}\n${progress}`,
+    `${t("prompt.participants")}\n${(direct ? [] : plan.seats).map((s) => seatLine(s, step.part === "conclude" && s.id === step.seatId)).join("\n")}\n${progress}`,
   ];
   if (tools && plan.workDir) blocks.push(t("prompt.meeting.workDir", { dir: plan.workDir }));
   if (fitted.text) blocks.push(`${t("prompt.transcript")}\n${fitted.text}`);
@@ -665,17 +713,19 @@ function meetingPrompt(input: {
       step.seatId === WRITER_SEAT_ID
         ? t("prompt.you.writer", { name: seat.name })
         : isFacilitator ? t("prompt.you.facilitator", { name: seat.name }) : `${t("prompt.you.participant", { name: seat.name })}${seat.role ? t("prompt.you.role", { role: seat.role }) : ""}`,
-      running && isFacilitator && (step.part === "open" || step.part === "facilitate")
-        ? autoInstruction(step.part, step.round, running, plan.seats)
+      direct ? t("prompt.auto.direct") : running && isFacilitator && (step.part === "open" || step.part === "facilitate")
+        ? autoInstruction(step.part, round, running, plan.seats)
         : step.part === "conclude"
-          ? writeInstruction(outputs, input.write?.note, instruction("conclude", step.round, cap, hasEarlierSpeech))
-          : instruction(step.part, step.round, plan.open ? Number.POSITIVE_INFINITY : cap, hasEarlierSpeech),
+          ? writeInstruction(outputs, input.write?.note, instruction("conclude", round, cap, hasEarlierSpeech))
+          : instruction(step.part, round, plan.open ? Number.POSITIVE_INFINITY : cap, hasEarlierSpeech),
       auto && step.part === "conclude" && outputs.includes("minutes") ? t("prompt.concludeFirstLine") : null,
       running && step.part === "speak" && running.next?.issue ? t("prompt.roundIssue", { issue: running.next.issue }) : null,
       step.part === "speak" && step.parallel ? t("prompt.parallelNote") : null,
-      t("prompt.userNote"),
+      t(auto && offset > 0 ? "prompt.auto.followup" : "prompt.userNote"),
       t("prompt.length", { limit }),
-      ...workRules(step, tools, making),
+      ...(running && (step.part === "open" || step.part === "facilitate")
+        ? [t("prompt.auto.coordinate")]
+        : workRules(step, tools, making)),
     ].filter(Boolean).join("\n")
   );
   const turns = input.transcript.filter((e) => e.kind === "user").length + 1;

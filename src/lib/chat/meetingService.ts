@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { resolveAttachmentIds } from "./attachments.ts";
 import { appendEvent, getConversation, getMeetingPlan, getRun, getTurn, lastEventId, listRunningRuns, listRuns, nowIso, readTx, rowToTurn, touchConversation, tx, type Row } from "./db.ts";
-import { FACILITATOR_SEAT_ID, WRITER_SEAT_ID, autoSeatName, isAutoSeatName, nameSeats, passedSeatIds, publicMeeting, reorderSeats, seatOf, seatTargetLabel, type StoredMeeting } from "./meetingPlan.ts";
+import { FACILITATOR_SEAT_ID, WRITER_SEAT_ID, beginAgentCycle, autoSeatName, isAutoSeatName, nameSeats, passedSeatIds, publicMeeting, reorderSeats, seatOf, seatTargetLabel, type StoredMeeting } from "./meetingPlan.ts";
 import { ensureTicker, notifyConversation, stopRun } from "./runner.ts";
 import {
   ChatError,
@@ -184,8 +184,9 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
   const speak = parseSpeak(raw.speak);
   // 자동 회의는 바퀴 수를 따로 받지 않는다 — 최대 바퀴가 곧 상한이다.
   const rounds = auto ? auto.maxRounds : pipeline || open ? 1 : parseRounds(raw.rounds ?? 1);
-  if (!Array.isArray(raw.seats) || raw.seats.length < MEETING_LIMITS.minSeats || raw.seats.length > MEETING_LIMITS.maxSeats) {
-    throw new ChatError(400, t("error.seatCount", { min: MEETING_LIMITS.minSeats, max: MEETING_LIMITS.maxSeats }));
+  const minSeats = auto ? 0 : MEETING_LIMITS.minSeats;
+  if (!Array.isArray(raw.seats) || raw.seats.length < minSeats || raw.seats.length > MEETING_LIMITS.maxSeats) {
+    throw new ChatError(400, t("error.seatCount", { min: minSeats, max: MEETING_LIMITS.maxSeats }));
   }
   const attachments = readTx((db) => resolveAttachmentIds(db, raw.attachmentIds));
   const infos = new Map<ChatTargetId, ChatTargetInfo>();
@@ -224,7 +225,7 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
     const opened = tx((db) => {
       if (db.prepare(`SELECT id FROM chat_conversations WHERE kind = 'meeting' AND json_extract(plan_json, '$.createRequestId') = ?`).get(clientRequestId)) return null;
       const now = nowIso();
-      const title = `${pipeline ? t("mode.pipeline") : t("mode.meeting")} · ${seats.map((s) => s.name).join(", ")}`.slice(0, 40);
+      const title = `${pipeline ? t("mode.pipeline") : auto ? t("mode.auto") : t("mode.meeting")} · ${(auto && facilitator.type === "seat" ? [facilitator.seat, ...seats] : seats).map((s) => s.name).join(", ")}`.slice(0, 40);
       db.prepare(`INSERT INTO chat_conversations (id, title, created_at, updated_at, archived, kind, plan_json) VALUES (?, ?, ?, ?, 0, 'meeting', ?)`).run(conversationId, title, now, now, JSON.stringify(plan));
       return { conversation: getConversation(db, conversationId)!, meeting: publicMeeting(plan), lastEventId: lastEventId(db, conversationId) };
     });
@@ -233,7 +234,7 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
     return opened;
   }
 
-  const plan: StoredMeeting = { ...base, topic, state: "running" };
+  const plan = beginAgentCycle({ ...base, topic, state: "running" }, 0);
   const created = tx((db) => {
     if (db.prepare(`SELECT id FROM chat_turns WHERE client_request_id = ?`).get(clientRequestId)) return null;
     const turnId = randomUUID();
@@ -270,6 +271,12 @@ function insertRemark(db: Parameters<Parameters<typeof tx>[0]>[0], conversationI
   const turn = getTurn(db, turnId)!;
   appendEvent(db, conversationId, turnId, { type: "turn.created", turn, runs: [] });
   return turn;
+}
+
+function requireAgent(plan: StoredMeeting) {
+  if (plan.auto && seatOf(plan, FACILITATOR_SEAT_ID)?.off && plan.seats.every((s) => s.off)) {
+    throw new ChatError(400, t("error.noAgent"));
+  }
 }
 
 export async function meetingAction(conversationId: string, body: unknown): Promise<MeetingActionResponse> {
@@ -344,7 +351,7 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     if (!mode) throw new ChatError(400, t("error.speakMode"));
     tx((db) => {
       const plan = getMeetingPlan(db, conversationId)!;
-      if (plan.auto?.on) throw new ChatError(409, t("error.autoDecidesMode"));
+      if (plan.auto && !seatOf(plan, FACILITATOR_SEAT_ID)?.off) throw new ChatError(409, t("error.autoDecidesMode"));
       writeMeeting(db, conversationId, withSpeak(plan, mode));
     });
     notifyConversation(conversationId);
@@ -358,16 +365,16 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     const active = raw.active;
     tx((db) => {
       const plan = getMeetingPlan(db, conversationId)!;
-      const at = plan.seats.findIndex((s) => s.id === seatId);
-      if (at < 0) throw new ChatError(400, t("error.seatAgain"));
-      if (!active && plan.seats.every((s, i) => i === at || s.off)) throw new ChatError(400, t("error.oneSeatOn"));
-      const seats = plan.seats.map((s, i) => {
-        if (i !== at) return s;
-        const { off: _off, ...rest } = s;
-        void _off;
-        return active ? rest : { ...rest, off: true };
-      });
-      writeMeeting(db, conversationId, { ...plan, seats });
+      const chair = !!plan.auto && seatId === FACILITATOR_SEAT_ID;
+      const seat = chair ? seatOf(plan, seatId) : plan.seats.find((s) => s.id === seatId);
+      if (!seat) throw new ChatError(400, t("error.seatAgain"));
+      if (!plan.auto && !active && plan.seats.every((s) => s.id === seatId || s.off)) throw new ChatError(400, t("error.oneSeatOn"));
+      const changed = { ...seat };
+      if (active) delete changed.off;
+      else changed.off = true;
+      writeMeeting(db, conversationId, chair
+        ? { ...plan, facilitator: { type: "seat", seat: changed } }
+        : { ...plan, seats: plan.seats.map((s) => s.id === seatId ? changed : s) });
     });
     notifyConversation(conversationId);
     advanceMeeting(conversationId);
@@ -427,11 +434,11 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
       const plan = getMeetingPlan(db, conversationId)!;
       if (plan.mode === "pipeline") throw new ChatError(400, t("error.pipelineNoReorder"));
       if (!plan.seats.some((s) => s.id === seatId)) throw new ChatError(400, t("error.seatAgain"));
-      if (plan.seats.length <= MEETING_LIMITS.minSeats) throw new ChatError(400, t("error.removeMinimum", { min: MEETING_LIMITS.minSeats }));
+      if (!plan.auto && plan.seats.length <= MEETING_LIMITS.minSeats) throw new ChatError(400, t("error.removeMinimum", { min: MEETING_LIMITS.minSeats }));
       if (plan.writer?.seatId === seatId || plan.conclude === seatId) throw new ChatError(409, t("error.removeWriter"));
       if (plan.pending?.step.seatId === seatId || plan.pendings?.some((p) => p.step.seatId === seatId)) throw new ChatError(409, t("error.removeSpeaking"));
       const seats = plan.seats.filter((s) => s.id !== seatId);
-      if (seats.every((s) => s.off)) throw new ChatError(400, t("error.oneSeatOn"));
+      if (!plan.auto && seats.every((s) => s.off)) throw new ChatError(400, t("error.oneSeatOn"));
       const passed = passedSeatIds(plan).filter((id) => id !== seatId);
       const next: StoredMeeting = { ...plan, seats, cursor: { ...plan.cursor, index: passed.length }, passed };
       if (next.roundPlan) next.roundPlan = { ...next.roundPlan, order: next.roundPlan.order.filter((id) => id !== seatId) };
@@ -533,7 +540,16 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
         return found;
       }
       const stored = getMeetingPlan(db, conversationId)!;
-      const plan = speak && stored.mode !== "pipeline" && !stored.auto?.on ? withSpeak(stored, speak) : stored;
+      const plan = speak && stored.mode !== "pipeline" && (!stored.auto || seatOf(stored, FACILITATOR_SEAT_ID)?.off) ? withSpeak(stored, speak) : stored;
+      if (raw.facilitatorOnly !== undefined && typeof raw.facilitatorOnly !== "boolean") throw new ChatError(400, t("error.seatToggle"));
+      const facilitatorOnly = raw.facilitatorOnly === true;
+      if (facilitatorOnly && (!plan.auto || plan.state === "running" || seatOf(plan, FACILITATOR_SEAT_ID)?.off)) {
+        throw new ChatError(409, t(plan.state === "running" ? "error.directBusy" : "error.chairAsleep"));
+      }
+      if (plan.auto) {
+        requireAgent(plan);
+        if (plan.state === "running" && plan.auto.direct) throw new ChatError(409, t("error.directBusy"));
+      }
       if (plan.state === "ready") {
         // 방에서 보낸 첫 글이 주제(과제)다. 정해 둔 바퀴 수 그대로 시작한다.
         if (!text) throw new ChatError(400, plan.mode === "pipeline" ? t("error.taskMissing") : t("error.topicMissing"));
@@ -545,18 +561,21 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
         delete next.pending;
         delete next.pendings;
         delete next.failed;
-        writeMeeting(db, conversationId, next);
+        writeMeeting(db, conversationId, beginAgentCycle(next, 0, facilitatorOnly));
         db.prepare(`UPDATE chat_conversations SET title = ? WHERE id = ?`).run(firstLineTitle(text, attachments), conversationId);
         return created;
       }
       // 열린 회의·단계 진행은 글을 보낼 때마다 한 번씩 더 돈다 — 합계 한도가 없다.
-      // 자동 회의도 한도가 없다 — 끝난 뒤의 글은 한 바퀴 돌고 간사가 결론을 다시 쓴다.
+      // 자동 회의는 매 지시마다 같은 상한으로 새로 연다. 이어서는 기존 차례를 유지한다.
       const capped = !plan.open && plan.mode !== "pipeline" && !plan.auto;
       if (capped && plan.state === "done" && plan.rounds + extra > MEETING_LIMITS.maxRounds) {
         throw new ChatError(400, t("error.roundsTotal", { max: MEETING_LIMITS.maxRounds }));
       }
       const created = insertRemark(db, conversationId, text, clientRequestId, attachments);
-      if (plan.state !== "running") {
+      if (plan.auto && plan.state !== "running") {
+        const offset = plan.state === "done" ? plan.rounds : plan.cursor.round;
+        writeMeeting(db, conversationId, beginAgentCycle(plan, offset, facilitatorOnly));
+      } else if (plan.state !== "running") {
         const next: StoredMeeting = { ...plan, state: "running", ...(plan.state === "done" ? { rounds: plan.rounds + extra } : {}) };
         delete next.note;
         delete next.pending;
@@ -585,6 +604,8 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     delete next.pendings;
     delete next.failed;
     if (action === "resume") {
+      requireAgent(plan);
+      if (plan.auto?.direct && seatOf(plan, plan.auto.direct)?.off) throw new ChatError(409, t("error.seatAgain"));
       if (plan.state !== "stopped" && plan.state !== "error") throw wrongState(t("state.only.stopped"));
     } else if (action === "next") {
       if (plan.state !== "waiting") throw wrongState(t("state.only.myTurn"));
@@ -595,6 +616,12 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
       const extra = raw.rounds === undefined || raw.rounds === null ? 1 : parseRounds(raw.rounds, t("field.extraRounds"));
       const capped = !plan.open && plan.mode !== "pipeline" && !plan.auto;
       if (capped && plan.rounds + extra > MEETING_LIMITS.maxRounds) throw new ChatError(400, t("error.roundsTotal", { max: MEETING_LIMITS.maxRounds }));
+      if (plan.auto) {
+        requireAgent(plan);
+        if (plan.state !== "done") throw wrongState(t("state.only.notRunning"));
+        writeMeeting(db, conversationId, beginAgentCycle(plan, plan.rounds));
+        return;
+      }
       next.rounds = plan.rounds + extra;
     } else if (action === "conclude") {
       if (plan.mode === "pipeline") throw new ChatError(400, t("error.pipelineNoConclude"));

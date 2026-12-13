@@ -501,10 +501,9 @@ export function MeetingSeatStrip({
         const breakdown = usageBreakdown(usage);
         // 그 자리가 보낼 모델 · 생각 수준 · context length. 640px 이상에서만 이름 아래 한 줄로 보이고, 좁은 화면에서는 풀이 글(title·읽어 주는 글)에만 있다 — 자리 줄이 높아지지 않게.
         const model = pickDetail(seatEdit?.targets.find((target) => target.id === seat.target), { model: seat.model, effort: seat.effort });
-        const detail = [pipeline ? t("run.step", { step: index + 1 }) : null, seat.name, facilitator ? (seat === writerSeat ? t("writer.who") : t("meeting.facilitator")) : null, seat.targetLabel ?? naming.label(seat.target), model.text, seat.role, !facilitator && seat.off ? t("seat.off") : null, AGENT_STATE_LABEL[state], breakdown].filter(Boolean).join(" · ");
-        // 참석자 자리만 켜고 끈다. 간사 자리는 버튼이 아니다.
-        const toggle = facilitator ? undefined : onToggleSeat;
-        const off = !facilitator && seat.off === true;
+        const detail = [pipeline ? t("run.step", { step: index + 1 }) : null, seat.name, facilitator ? (seat === writerSeat ? t("writer.who") : t("meeting.facilitator")) : null, seat.targetLabel ?? naming.label(seat.target), model.text, seat.role, seat.off ? t("seat.off") : null, AGENT_STATE_LABEL[state], breakdown].filter(Boolean).join(" · ");
+        const toggle = !facilitator || (meeting.auto && seat === facilitatorSeat) ? onToggleSeat : undefined;
+        const off = seat.off === true;
         const pending = pendingSeats?.has(seat.id) ?? false;
         const dim = off ? "opacity-40" : "";
         // t("seat.off")은 토큰 숫자 한 줄보다 높지 않게 둔다(leading-none) — 자리를 꺼도 토큰이 보이는 자리 줄이 높아지지 않는다.
@@ -545,7 +544,7 @@ export function MeetingSeatStrip({
               <button
                 type="button"
                 aria-pressed={!off}
-                aria-label={t(off ? "seat.offOf" : "seat.onOf", { name: seat.name })}
+                aria-label={t(off ? "seat.offOf" : "seat.onOf", { name: facilitator ? t("meeting.facilitator.seat", { name: seat.name }) : seat.name })}
                 aria-busy={pending || undefined}
                 disabled={pending}
                 onClick={() => toggle(seat.id, off)}
@@ -798,6 +797,9 @@ export function MeetingBar({
   text,
   onTextChange,
   onRemark,
+  facilitatorOnly,
+  onFacilitatorOnly,
+  changingSeats,
   sending,
   retrying,
   busy,
@@ -823,6 +825,9 @@ export function MeetingBar({
   onTextChange: (value: string) => void;
   /** 내 글 보내기. rounds 는 바퀴를 정해 둔 옛 회의가 끝났을 때 이어 돌릴 바퀴 수(열린 회의는 싣지 않는다). */
   onRemark: (rounds?: number) => void;
+  facilitatorOnly: boolean;
+  onFacilitatorOnly: (checked: boolean) => void;
+  changingSeats: boolean;
   sending: boolean;
   /** 네트워크 실패 뒤 같은 발언을 다시 보내는 상태. */
   retrying: boolean;
@@ -862,17 +867,22 @@ export function MeetingBar({
   const open = isOpenMeeting(meeting);
   // 자동 회의는 바퀴를 간사가 정한다 — 더 돌릴 바퀴 수를 고르지 않고 열린 회의와 같은 버튼을 쓴다.
   const auto = isAutoMeeting(meeting);
-  const locked = busy !== null || sending;
+  const locked = busy !== null || sending || changingSeats;
+  const chair = auto && meeting.facilitator.type === "seat" ? meeting.facilitator.seat : null;
+  const members = meeting.seats.filter((seat) => !seat.off);
+  const none = !!chair?.off && !members.length;
+  const directBusy = state === "running" && !!meeting.auto?.direct;
+  const directSeat = chair && !chair.off && (facilitatorOnly || !members.length) ? chair : chair?.off && members.length === 1 ? members[0] : null;
   const hasText = text.trim().length > 0;
   const uploading = attachments.some((item) => item.status === "uploading");
   const hasFiles = attachments.some((item) => item.status === "ready" && item.attachment);
   // 주제(과제)는 글이 있어야 한다. 그 뒤에는 자료만 보내도 된다.
-  const canRemark = (hasText || (hasFiles && !ready)) && !locked && !uploading;
+  const canRemark = (hasText || (hasFiles && !ready)) && !locked && !uploading && !none && !directBusy && !(facilitatorOnly && chair?.off);
   const remark = () => { if (canRemark) onRemark(open ? undefined : state === "done" ? (pipeline || auto ? 1 : extra) : undefined); };
   // 작성은 진행 중이 아닐 때 맡긴다(오류로 멈춘 뒤에도 — 작성자가 실패했으면 다른 작성자에게 다시 맡긴다). 단계 진행에는 없다(마지막 단계의 결과가 결론이다).
   // 자동 회의가 도는 중이거나 시작하기 전에는 결론을 쓸 작성자만 정해 둔다.
   const remember = isAutoRunning(meeting) && (ready || state === "running");
-  const canWrite = !pipeline && (remember || (!ready && state !== "running"));
+  const canWrite = !pipeline && !none && !(remember && (directSeat || chair?.off || directBusy)) && (remember || (!ready && state !== "running"));
   // 입력칸에 적는 것: 주제를 받기 전에는 주제(과제), 그 뒤에는 내 발언(지시). 열린 회의는 채팅처럼 "글".
   const kind = ready ? (pipeline ? "task" : "topic") : pipeline ? "instruction" : open ? "message" : "remark";
   const noun = t(`remark.noun.${kind}`);
@@ -903,6 +913,20 @@ export function MeetingBar({
             <button type="button" onClick={onDismissError} className={ICON_BUTTON} style={{ color: "var(--chat-text-muted)" }} aria-label={t("common.dismiss")}>
               <X size={12} aria-hidden="true" />
             </button>
+          </div>
+        )}
+        {chair && state !== "running" && (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs" style={{ color: "var(--chat-text-secondary)" }}>
+            {(facilitatorOnly || (!chair.off && members.length > 0)) && (
+              <label className="inline-flex min-h-9 cursor-pointer items-center gap-2">
+                <input type="checkbox" className="size-4 cursor-pointer transition-opacity duration-150 hover:opacity-80 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--chat-focus)]" checked={facilitatorOnly} disabled={locked || retrying}
+                  onChange={(event) => onFacilitatorOnly(event.target.checked)} style={{ accentColor: "var(--chat-accent)" }} />
+                {t("meeting.onlyChair")}
+              </label>
+            )}
+            <span role="status">{none ? t("error.noAgent") : facilitatorOnly && chair.off ? t("error.chairAsleep")
+              : directSeat ? t("meeting.directTo", { name: directSeat === chair ? t("meeting.facilitator.seat", { name: directSeat.name }) : directSeat.name })
+              : chair.off ? t("meeting.membersOnly") : null}</span>
           </div>
         )}
         {meeting.note && (
@@ -945,7 +969,7 @@ export function MeetingBar({
                   </InputIconButton>
                 )}
                 {(state === "stopped" || state === "error") && (
-                  <InputIconButton label={t("action.resume")} accent onClick={() => onAction({ action: "resume" })} disabled={locked}>
+                  <InputIconButton label={t("action.resume")} accent onClick={() => onAction({ action: "resume" })} disabled={locked || none}>
                     <Play size={18} aria-hidden="true" fill="currentColor" />
                   </InputIconButton>
                 )}
@@ -965,8 +989,8 @@ export function MeetingBar({
                     <Repeat size={18} aria-hidden="true" />
                   </InputIconButton>
                 )}
-                {state === "done" && auto && !open && (
-                  // 결론이 난 자동 회의: 참석자가 한 바퀴 더 돌고 간사가 결론을 다시 쓴다.
+                {state === "done" && auto && !open && !directSeat && !none && !facilitatorOnly && !meeting.auto?.direct && (
+                  // 간사가 새 회차의 역할을 다시 배분한다.
                   <InputIconButton label={t("action.onceMore")} hint={t("hint.onceMore")} className={tuck} onClick={() => onAction({ action: "more", rounds: 1 })} disabled={locked}>
                     <Repeat size={18} aria-hidden="true" />
                   </InputIconButton>
