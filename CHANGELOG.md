@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-14
+
 - In an existing agent meeting, send a request to the facilitator alone or let any seat rest. A new request after a meeting ends starts a fresh round of assignments with the original round limit. Existing rooms keep their history. No migration is required.
 
 - Updated both README previews and videos. The 64-second demos show how agents run a meeting, write a report and plan follow-up work. No app update or data migration is required.
