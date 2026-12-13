@@ -862,9 +862,10 @@ export const ko = {
 
   "tool.notInstalled": "설치 안 됨",
 
-  "transcript.hide": "발언록 접기",
-  "transcript.show": "발언록 펼치기",
-  "transcript.title": "발언록",
+  "transcript.round": "{n}차 논의",
+  "transcript.one": "발언 {n}개",
+  "transcript.many": "발언 {n}개",
+  "transcript.incomplete": "미완료 {n}개",
   "mascot.otherRuns": "다른 대화에서 {n}개 실행 중",
   "transcript.progress": "논의 경과 · 발언 발췌",
   "transcript.download": "회의록 내려받기",

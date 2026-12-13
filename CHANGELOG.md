@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Expand or collapse each discussion above the meeting conclusion. Each round shows its entry count. Live responses stay visible. Existing chats and settings are unchanged. No migration is required.
+
+### 한국어
+
+- 결론 위에서 차례별 논의와 발언 수를 확인하고 각각 펼치거나 접을 수 있습니다. 작성 중인 답변은 계속 표시됩니다. 기존 대화와 설정은 그대로 유지되며 별도 작업이 필요 없습니다.
+
 ## 0.2.1 — 2026-12-13
 
 - Hermes Agent badges now show the original portrait from Hermes Desktop. OpenClaw badges show the red lobster from its web app. Both icons are bundled for offline use. Chats and settings are unchanged. No migration is required.

@@ -28,6 +28,7 @@ import {
   outsideWriterSeat,
   meetingStripSeatCount,
   meetingTranscript,
+  groupMeetingDiscussions,
   movedSeatOrder,
   parseStoredMeetingSetup,
   parseStoredSelection,
@@ -1168,4 +1169,36 @@ test("작성자: 처음에 골라 둘 자리, 회의 밖 작성자의 이름·�
   assert.equal(autoMeetingResult(stateFromSnapshot(meetingSnapshot(0, [conclusion, deck], ended)))?.run.id, "c1");
   const minutes = run("c2", { status: "done", startedAt: at(3), meta: seatMeta("s1", 2, { part: "conclude", outputs: ["minutes", "docx"] }) });
   assert.equal(autoMeetingResult(stateFromSnapshot(meetingSnapshot(0, [conclusion, deck, minutes], ended)))?.run.id, "c2");
+});
+
+test("회의: 턴·바퀴별로 완료한 논의만 접고 동시 발언과 결론·실행 중인 답을 보존한다", () => {
+  const done = (id: string, round: number, meta: Partial<ChatRunMeta> = {}) =>
+    run(id, { status: "done", meta: seatMeta("s1", round, meta) });
+  const pair = [done("b", 1), done("c", 1)];
+  const blocks = groupMeetingDiscussions([
+    { type: "round", key: "r1", round: 1, label: "1" },
+    { type: "run", key: "a", run: done("a", 1, { part: "open" }) },
+    { type: "parallel", key: "p", runs: pair },
+    { type: "turn", key: "t", turn, first: false },
+    { type: "run", key: "d", run: done("d", 1) },
+    { type: "round", key: "r2", round: 2, label: "2" },
+    { type: "run", key: "e", run: done("e", 2) },
+    { type: "run", key: "f", run: done("f", 2, { part: "conclude" }) },
+    { type: "run", key: "g", run: run("g", { meta: seatMeta("s1", 2) }) },
+  ]);
+  assert.deepEqual(blocks.map((item) => item.type === "discussion" ? item.runs.map((r) => r.id) : item.key),
+    [["a", "b", "c"], "t", ["d"], ["e"], "f", "g"]);
+  assert.equal(blocks[0].type === "discussion" && blocks[0].items[1].type, "parallel");
+});
+
+test("회의: 병렬 재시도 이력과 이전 결론은 같은 차례에 남기고 파일 작성은 분리한다", () => {
+  const pair = [run("failed", { status: "error", meta: seatMeta("s1", 1) }),
+    run("retry", { status: "done", meta: seatMeta("s1", 1) })];
+  const blocks = groupMeetingDiscussions([
+    { type: "parallel", key: "pair", runs: pair },
+    { type: "run", key: "old", run: run("old", { status: "done", meta: seatMeta("f", 1, { part: "conclude" }) }) },
+    { type: "run", key: "file", run: run("file", { status: "done", meta: seatMeta("f", 1, { part: "conclude", outputs: ["pptx"] }) }) },
+  ], true);
+  assert.deepEqual(blocks.map((item) => item.type === "discussion" ? item.runs.map((r) => r.id) : item.key),
+    [["failed", "retry", "old"], "file"]);
 });

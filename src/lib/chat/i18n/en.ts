@@ -864,9 +864,10 @@ export const en: Record<MessageKey, string> = {
 
   "tool.notInstalled": "Not installed",
 
-  "transcript.hide": "Hide the transcript",
-  "transcript.show": "Show the transcript",
-  "transcript.title": "Transcript",
+  "transcript.round": "Round {n}",
+  "transcript.one": "{n} entry",
+  "transcript.many": "{n} entries",
+  "transcript.incomplete": "{n} incomplete",
   "mascot.otherRuns": "{n} runs in other conversations",
   "transcript.progress": "Discussion · excerpts",
   "transcript.download": "Download transcript",

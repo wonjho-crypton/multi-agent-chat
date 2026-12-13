@@ -628,8 +628,13 @@ function ChatScreen({
   // 사용자가 맨 아래 근처에 있을 때만 새 글을 따라 내려간다.
   useEffect(() => {
     const el = scrollRef.current;
-    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
-  }, [state, reconnecting]);
+    if (el && stickRef.current && !autoResult) el.scrollTop = el.scrollHeight;
+  }, [state, reconnecting, autoResult]);
+
+  // 긴 결론도 논의 단추와 첫 문장부터 읽는다. 다시 그릴 때 읽던 위치를 바꾸지 않는다.
+  useEffect(() => {
+    if (autoResult?.run.id && scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [autoResult?.run.id]);
 
   const onScroll = () => {
     const el = scrollRef.current;

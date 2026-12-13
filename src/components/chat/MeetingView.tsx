@@ -1,7 +1,7 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState, type RefObject } from "react";
-import { Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Download, Folder, ListChecks, Loader2, Play, Repeat, SendHorizontal, User, X } from "lucide-react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Check, ChevronRight, ChevronDown, Download, Folder, ListChecks, Loader2, Play, Repeat, SendHorizontal, User, X } from "lucide-react";
 import {
   CHAT_LIMITS,
   type ChatMeeting,
@@ -13,6 +13,8 @@ import {
   type MeetingState,
 } from "@/lib/chat/types";
 import {
+  groupMeetingDiscussions,
+  type MeetingDiscussion,
   isAutoMeeting,
   isAutoRunning,
   isMeetingReady,
@@ -588,6 +590,67 @@ export function MeetingSeatStrip({
   );
 }
 
+function Discussion({
+  group, finished, children,
+}: {
+  group: MeetingDiscussion;
+  finished: boolean;
+  children: ReactNode;
+}) {
+  const id = useId();
+  const [open, setOpen] = useState(!finished);
+  const round = group.runs[0].meta!.round;
+  const incomplete = group.runs.filter((run) => run.status !== "done").length;
+  const count = group.runs.length - incomplete;
+  const speeches = finished && open ? group.runs.filter((run) => run.status === "done" && run.meta?.part === "speak" && run.text.trim()) : [];
+  return (
+    <section className="min-w-0" data-discussion>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen((current) => !current)}
+        className="flex min-h-12 w-full min-w-0 items-center gap-2 rounded-lg border bg-[var(--chat-accent-soft)] px-3 py-2 text-left text-sm font-semibold transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-75 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)]"
+        style={{ borderColor: SOFT_ACCENT_BORDER, color: "var(--chat-text)" }}
+      >
+        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+          <span>{t("transcript.round", { n: round })}</span>
+          <span className="text-xs font-medium tabular-nums" style={{ color: "var(--chat-text-secondary)" }}>{t(count === 1 ? "transcript.one" : "transcript.many", { n: count })}</span>
+          {incomplete > 0 && <span className="text-xs font-semibold">{t("transcript.incomplete", { n: incomplete })}</span>}
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1 font-bold" style={{ color: "var(--chat-accent)" }}>
+          {open ? t("common.collapse") : t("common.expand")}
+          <ChevronDown size={20} aria-hidden="true" className={`transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
+        </span>
+      </button>
+      <div id={id} hidden={!open}>
+        {open && <div className="flex min-w-0 flex-col gap-4 pt-3">
+          {speeches.length > 0 && (
+            <section aria-label={t("transcript.progress")} className="flex min-w-0 flex-col gap-1">
+              <h3 className="text-xs font-semibold">{t("transcript.progress")}</h3>
+              {speeches.map((run) => {
+                const excerpt = run.text.trim().split(/\n\s*\n/)[0].replace(/\s+/g, " ");
+                return (
+                  <button key={run.id} type="button"
+                    className="min-w-0 rounded-md p-1 text-left text-xs leading-5 transition-colors duration-150 [overflow-wrap:anywhere] hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)]"
+                    onClick={() => {
+                      const target = document.getElementById(`meeting-run-${run.id}`);
+                      target?.focus({ preventScroll: true });
+                      target?.scrollIntoView({ block: "center" });
+                    }}>
+                    <strong>{run.meta?.seatName || run.target}</strong> · {excerpt.slice(0, 200)}{excerpt.length > 200 ? "…" : ""}
+                  </button>
+                );
+              })}
+            </section>
+          )}
+          {children}
+        </div>}
+      </div>
+    </section>
+  );
+}
+
 /**
  * 회의 발언록. 질문(주제·내 글) 뒤에 그 질문에 붙은 발언을 시작한 순서대로 세로로 놓는다 —
  * 보통 대화의 나란한 칸은 "같은 질문에 대한 여러 답"이라 순서가 없지만, 회의는 앞 발언을 읽고 말하므로 순서가 내용이다.
@@ -598,51 +661,55 @@ export function MeetingTranscript({
   targetInfo,
   now,
   pipeline = false,
+  finished = false,
 }: {
   items: MeetingTranscriptItem[];
   targetInfo: Partial<Record<ChatTargetId, ChatTargetInfo>>;
   now: number;
   /** 단계 진행이면 첫 질문은 "과제", 그 뒤 질문은 "내 지시"다. */
   pipeline?: boolean;
+  finished?: boolean;
 }) {
   const captions = pipeline ? { first: t("remark.noun.task"), later: t("remark.my.instruction") } : { first: t("remark.noun.topic"), later: t("remark.my.message") };
+  const renderItem = (item: MeetingTranscriptItem) => {
+    if (item.type === "turn") {
+      return <UserBubble key={item.key} turn={item.turn} caption={item.first ? captions.first : captions.later} showTargets={false} />;
+    }
+    if (item.type === "round") {
+      return (
+        <div key={item.key} role="separator" aria-label={item.label} className="flex min-w-0 items-center gap-2 text-[10px] font-semibold tabular-nums" style={{ color: "var(--chat-text-muted)" }}>
+          <span className="h-px min-w-0 flex-1" style={{ background: "var(--chat-border)" }} aria-hidden="true" />
+          {item.label}
+          <span className="h-px min-w-0 flex-1" style={{ background: "var(--chat-border)" }} aria-hidden="true" />
+        </div>
+      );
+    }
+    if (item.type === "parallel") {
+      return (
+        <div key={item.key} role="group" aria-label={t("meeting.parallelGroup")} data-parallel-turn className="chat-answer-grid grid min-w-0" style={answerGridStyle(item.runs.length)}>
+          {item.runs.map((run) => (
+            <div key={run.id} id={`meeting-run-${run.id}`} tabIndex={-1} className="chat-answer-cell min-w-0">
+              <RunPanel run={run} target={targetInfo[run.target]} now={now} />
+            </div>
+          ))}
+        </div>
+      );
+    }
+    return <div key={item.key} id={`meeting-run-${item.run.id}`} tabIndex={-1}><RunPanel run={item.run} target={targetInfo[item.run.target]} now={now} step={item.step} /></div>;
+  };
+  if (pipeline) return <>{items.map(renderItem)}</>;
   return (
     <>
-      {items.map((item) => {
-        if (item.type === "turn") {
-          return <UserBubble key={item.key} turn={item.turn} caption={item.first ? captions.first : captions.later} showTargets={false} />;
-        }
-        if (item.type === "round") {
-          return (
-            <div key={item.key} role="separator" aria-label={item.label} className="flex min-w-0 items-center gap-2 text-[10px] font-semibold tabular-nums" style={{ color: "var(--chat-text-muted)" }}>
-              <span className="h-px min-w-0 flex-1" style={{ background: "var(--chat-border)" }} aria-hidden="true" />
-              {item.label}
-              <span className="h-px min-w-0 flex-1" style={{ background: "var(--chat-border)" }} aria-hidden="true" />
-            </div>
-          );
-        }
-        if (item.type === "parallel") {
-          return (
-            <div key={item.key} role="group" aria-label={t("meeting.parallelGroup")} data-parallel-turn className="chat-answer-grid grid min-w-0" style={answerGridStyle(item.runs.length)}>
-              {item.runs.map((run) => (
-                <div key={run.id} id={`meeting-run-${run.id}`} className="chat-answer-cell min-w-0">
-                  <RunPanel run={run} target={targetInfo[run.target]} now={now} />
-                </div>
-              ))}
-            </div>
-          );
-        }
-        return <div key={item.key} id={`meeting-run-${item.run.id}`}><RunPanel run={item.run} target={targetInfo[item.run.target]} now={now} step={item.step} /></div>;
-      })}
+      {groupMeetingDiscussions(items, finished).map((item) => item.type === "discussion" ? (
+        <Discussion key={`${finished}:${item.key}`} group={item} finished={finished}>
+          {item.items.map(renderItem)}
+        </Discussion>
+      ) : renderItem(item))}
     </>
   );
 }
 
-/**
- * 회의실 본문. 보통은 발언록 그대로다. 자동 회의가 결론을 내고 끝났으면(result) 결과부터 보인다:
- * 한 줄(목표 · 걸린 바퀴 수 · 아는 만큼의 비용·토큰 · 발언록 펼치기 단추)과 결론, 발언록은 접어 둔다.
- * 펼치면 결론 아래에 발언록(결론 발언은 위에 이미 있으므로 뺀다)이 나온다. 글을 보내 다시 돌면 발언록으로 돌아간다.
- */
+/** 자동 회의가 끝나면 차례별 논의를 접고 마지막 결론은 아래에 한 번만 표시한다. */
 export function MeetingBody({
   items,
   result,
@@ -659,13 +726,10 @@ export function MeetingBody({
   now: number;
   pipeline?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
   if (!result) return <MeetingTranscript items={items} targetInfo={targetInfo} now={now} pipeline={pipeline} />;
   const headline = cost ? meetingCostHeadline(cost) : null;
   const tokens = cost ? formatTokens(sumKnown(cost.inputTokens, cost.outputTokens)) : null;
   const figures = [t(result.rounds === 1 ? "round.count.one" : "round.count.many", { n: result.rounds }), headline?.usd ?? null, tokens ? `${tokens} tok` : null].filter(Boolean).join(" · ");
-  const label = open ? t("transcript.hide") : t("transcript.show");
-  const speeches = items.flatMap((item) => item.type === "run" ? [item.run] : item.type === "parallel" ? item.runs : []).filter((run) => run.meta?.part === "speak" && run.text.trim());
   const exportTranscript = () => {
     const lines = items.flatMap((item) => {
       if (item.type === "round") return [`## ${item.label}`];
@@ -682,32 +746,20 @@ export function MeetingBody({
   };
   return (
     <>
-      <section aria-label={t("meeting.result")} data-meeting-result className="flex min-w-0 flex-col gap-1">
-        <div className="flex min-w-0 items-center gap-2">
-          <p className="min-w-0 flex-1 break-words text-[11px] leading-4 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-secondary)" }}>
-            <span className="font-semibold" style={{ color: "var(--chat-text)" }}>{t("meeting.goal")}</span> {result.goal}
-            <span className="whitespace-nowrap tabular-nums" style={{ color: "var(--chat-text-muted)" }}> · {figures}</span>
-          </p>
-          <button
-            type="button"
-            onClick={() => setOpen((current) => !current)}
-            aria-expanded={open}
-            aria-label={t("transcript.title")}
-            title={label}
-            className={ICON_BUTTON}
-            style={{ color: open ? "var(--chat-accent)" : "var(--chat-text-secondary)", background: open ? "var(--chat-accent-soft)" : undefined }}
-          >
-            {open ? <ChevronsDownUp size={16} aria-hidden="true" /> : <ChevronsUpDown size={16} aria-hidden="true" />}
-          </button>
-        </div>
+      <section aria-label={t("meeting.result")} data-meeting-result className="flex min-w-0 flex-col gap-3">
+        <p className="min-w-0 text-xs leading-5 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-secondary)" }}>
+          <span className="font-semibold" style={{ color: "var(--chat-text)" }}>{t("meeting.goal")}</span> {result.goal}
+          <span className="tabular-nums" style={{ color: "var(--chat-text-muted)" }}> · {figures}</span>
+        </p>
+        <MeetingTranscript
+          items={items.filter((item) => !(item.type === "run" && item.run.id === result.run.id))}
+          targetInfo={targetInfo} now={now} finished
+        />
         <RunPanel run={result.run} target={targetInfo[result.run.target]} now={now} />
-        <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => setOpen((current) => !current)} aria-expanded={open} className="inline-flex min-h-11 items-center gap-2 rounded-md px-2 text-xs font-semibold transition-colors hover:bg-[var(--chat-surface-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)]" style={{ color: "var(--chat-accent)" }}>{open ? <ChevronsDownUp size={16} /> : <ChevronsUpDown size={16} />}{label}</button>
-          <button type="button" onClick={exportTranscript} className="inline-flex min-h-11 items-center gap-2 rounded-md px-2 text-xs font-semibold transition-colors hover:bg-[var(--chat-surface-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)]" style={{ color: "var(--chat-text-secondary)" }}><Download size={16} />{t("transcript.download")}</button>
+        <div className="flex flex-wrap">
+          <button type="button" onClick={exportTranscript} className="inline-flex min-h-11 items-center gap-2 rounded-md px-2 text-xs font-semibold transition-colors duration-150 active:opacity-70 hover:bg-[var(--chat-surface-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)]" style={{ color: "var(--chat-text-secondary)" }}><Download size={16} />{t("transcript.download")}</button>
         </div>
-        {speeches.length > 0 && <section aria-label={t("transcript.progress")} className="flex min-w-0 flex-col gap-2"><h3 className="text-xs font-semibold">{t("transcript.progress")}</h3><ul className="flex flex-col gap-2">{speeches.map((run) => <li key={run.id} className="min-w-0 text-xs leading-5"><button type="button" className="text-left hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)]" onClick={() => { setOpen(true); setTimeout(() => document.getElementById(`meeting-run-${run.id}`)?.scrollIntoView({ block: "center" }), 0); }}><strong>{t("round.label", { n: run.meta?.round ?? 1 })} · {run.meta?.seatName || run.target}</strong> · {run.text.trim().split(/\n\s*\n/)[0].replace(/\s+/g, " ").slice(0, 200)}{run.text.trim().split(/\n\s*\n/)[0].length > 200 ? "…" : ""}</button></li>)}</ul></section>}
       </section>
-      {open && <MeetingTranscript items={items.filter((item) => !(item.type === "run" && item.run.id === result.run.id))} targetInfo={targetInfo} now={now} pipeline={pipeline} />}
     </>
   );
 }

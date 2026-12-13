@@ -810,6 +810,41 @@ export function meetingTranscript(state: ChatClientState): MeetingTranscriptItem
   return items.map((item) => (item.type === "parallel" && item.runs.length === 1 ? { type: "run", key: `run:${item.runs[0].id}`, run: item.runs[0] } : item));
 }
 
+/** 화면에서만 접는 묶음. 질문·차례가 바뀌면 구분하고 진행 중인 답과 파일 작성 결과는 밖에 둔다. */
+export interface MeetingDiscussion {
+  type: "discussion";
+  key: string;
+  items: MeetingTranscriptItem[];
+  runs: ChatRun[];
+}
+
+export function groupMeetingDiscussions(items: MeetingTranscriptItem[], finished = false): (MeetingTranscriptItem | MeetingDiscussion)[] {
+  const blocks: (MeetingTranscriptItem | MeetingDiscussion)[] = [];
+  let group: MeetingDiscussion | undefined;
+  for (const item of items) {
+    const runs = item.type === "parallel" ? item.runs : item.type === "run" ? [item.run] : [];
+    // 자동 회의의 최신 결론은 이미 분리했다. 앞선 결론은 당시 논의에 남긴다.
+    const separate = runs.some(({ meta, status }) =>
+      !meta || status === "running" ||
+      (meta.part === "conclude" && (!finished || status !== "done" || (meta.outputs && !meta.outputs.includes("minutes"))))
+    );
+    if (!runs.length || separate) {
+      group = undefined;
+      blocks.push(item);
+      continue;
+    }
+    if (!group || group.runs[0].meta?.round !== runs[0].meta?.round) {
+      // 기존 구분선의 차례 번호를 단추에 표시한다. 단계 진행은 이 함수를 거치지 않는다.
+      if (blocks.at(-1)?.type === "round") blocks.pop();
+      group = { type: "discussion", key: runs[0].id, items: [], runs: [] };
+      blocks.push(group);
+    }
+    group.items.push(item);
+    group.runs.push(...runs);
+  }
+  return blocks;
+}
+
 /**
  * 자동 회의에서 간사가 낸 발언(여는 말·정리)을 화면에 보일 모양으로: 기계가 읽는 결정 덩어리를 뺀 글과 "다음: 동시에 · 쟁점 …" 한 줄.
  * 한 줄은 발언이 끝난 뒤에만 붙인다(쓰는 중에는 아직 정하지 않았다). 간사의 결정 발언이 아니면 null.
@@ -829,7 +864,7 @@ export interface AutoMeetingResult {
 }
 
 /**
- * 끝난 자동 회의의 결과: 가장 최근의 결론 발언과 목표·걸린 바퀴 수. 화면은 이것을 발언록 앞에 먼저 보이고 발언록을 접어 둔다.
+ * 끝난 자동 회의의 결과: 가장 최근의 결론 발언과 목표·걸린 바퀴 수. 화면은 이 결론 위에 차례별 논의를 접어 둔다.
  * 자동 회의가 아직 돌거나, 끝난 뒤 보낸 글로 다시 도는 중이면 null(발언록을 그대로 보인다).
  */
 export function autoMeetingResult(state: ChatClientState): AutoMeetingResult | null {
