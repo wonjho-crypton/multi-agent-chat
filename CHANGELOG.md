@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+- Open attachments and generated files in a panel with a visible Close button. On iPhone, supported files can be opened or saved through the share sheet without leaving the chat. Existing files and settings need no migration.
+
 - Expand or collapse each discussion above the meeting conclusion. Each round shows its entry count. Live responses stay visible. Existing chats and settings are unchanged. No migration is required.
 
 ### 한국어
+
+- 첨부파일과 생성 자료를 닫기 버튼이 있는 창에서 엽니다. 아이폰에서 공유를 지원하는 파일은 대화를 유지한 채 다른 앱에서 열거나 저장할 수 있습니다. 기존 파일과 설정은 그대로 사용합니다.
 
 - 결론 위에서 차례별 논의와 발언 수를 확인하고 각각 펼치거나 접을 수 있습니다. 작성 중인 답변은 계속 표시됩니다. 기존 대화와 설정은 그대로 유지되며 별도 작업이 필요 없습니다.
 

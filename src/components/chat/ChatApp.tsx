@@ -224,7 +224,12 @@ function ChatScreen({
   const [targetsError, setTargetsError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(settingsOnMount);
   // 오른쪽 창에서 미리 보는 자료. 다른 대화로 가면 닫는다.
-  const [preview, setPreview] = useState<PreviewTarget | null>(null);
+  const [preview, setPreview] = useState<(PreviewTarget & { id: number }) | null>(null);
+  const previewId = useRef(0);
+  const openPreview = useCallback((target: PreviewTarget) => {
+    // A new version of the same path must never reuse the previous file's share action.
+    setPreview({ ...target, id: ++previewId.current });
+  }, []);
   const [selected, setSelected] = useState<ChatTargetId[]>([]);
   const [prefs, setPrefs] = useState<Partial<Record<ChatTargetId, TargetPreference>>>({});
   const [input, setInput] = useState("");
@@ -397,6 +402,7 @@ function ChatScreen({
   const [shownCid, setShownCid] = useState(cid);
   if (shownCid !== cid) {
     setShownCid(cid);
+    setPreview(null);
     setReconnecting(false);
     setLoadError(null);
   }
@@ -1191,10 +1197,16 @@ function ChatScreen({
   };
 
   const shownPreview = preview && preview.conversationId === cid ? preview : null;
+  const closePreview = () => {
+    setPreview(null);
+    requestAnimationFrame(() => {
+      if (shownPreview?.trigger.isConnected) shownPreview.trigger.focus({ preventScroll: true });
+    });
+  };
 
   return (
     <TargetNamesProvider value={targetNames}>
-    <FilePreviewProvider open={setPreview}>
+    <FilePreviewProvider open={openPreview}>
     <div className="flex h-full min-h-0 min-w-0 max-w-full overflow-hidden" style={{ background: "var(--chat-bg)", color: "var(--chat-text)" }}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* relative: 회의 비용·자료 펼침이 이 줄 폭 안에 놓인다. group/head: 자료 단추가 있으면 좁은 화면에서 한도 표시가 자리를 내준다(MeetingView GAUGE_YIELDS). */}
@@ -1392,7 +1404,7 @@ function ChatScreen({
         </main>
       </div>
 
-      {shownPreview && <FilePreviewPanel key={shownPreview.url} target={shownPreview} onClose={() => setPreview(null)} />}
+      {shownPreview && <FilePreviewPanel key={shownPreview.id} target={shownPreview} onClose={closePreview} />}
 
       {asideCollapsed || shownPreview ? (
         <aside className="hidden w-10 shrink-0 flex-col items-center gap-1 border-l pt-2 md:flex" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }} aria-label={t("list.collapsed")}>

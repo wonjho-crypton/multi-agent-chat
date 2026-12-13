@@ -1,131 +1,221 @@
 "use client";
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Download, X } from "lucide-react";
-import type { ChatWorkFile } from "@/lib/chat/types";
-import { ICON_BUTTON, formatBytes } from "./agentVisual";
+import { Copy, Download, File as FileIcon, FileSpreadsheet, FileText, Presentation, Share, X } from "lucide-react";
+import { CHAT_LIMITS } from "@/lib/chat/types";
+import { previewKind, readPreviewFile, TEXT_LIMIT, type PreviewFile } from "@/lib/chat/filePreview";
+import { formatBytes } from "./agentVisual";
 import { renderMarkdown } from "./Markdown";
 import { t } from "@/lib/chat/i18n";
 
-/**
- * 작업 폴더의 자료를 오른쪽 창에서 미리 본다. 마크다운은 답과 같은 방식으로 그리고, 글 파일은 그대로,
- * PDF 는 브라우저의 PDF 보기로, 사진은 그림으로 보인다. HTML 은 이 주소에서 실행하지 않도록 미리 보지 않는다(내려받기만).
- */
-export type PreviewKind = "markdown" | "text" | "pdf" | "image";
-
-const KINDS: readonly [RegExp, PreviewKind][] = [
-  [/\.(md|markdown)$/i, "markdown"],
-  [/\.(txt|log|csv|tsv|json|ya?ml|toml|ini|py|m?js|cjs|ts|tsx|jsx|sh|rb|sql|css|xml)$/i, "text"],
-  [/\.pdf$/i, "pdf"],
-  [/\.(png|jpe?g|gif|webp|svg)$/i, "image"],
-];
-
-export function previewKind(name: string): PreviewKind | null {
-  return KINDS.find(([pattern]) => pattern.test(name))?.[1] ?? null;
-}
-
-/** 글을 읽어 보일 상한. 넘으면 앞부분만 보이고 잘렸다고 적는다(전체는 내려받기). */
-const TEXT_LIMIT = 400_000;
-
 export interface PreviewTarget {
   conversationId: string;
-  file: ChatWorkFile;
-  url: string;
+  file: PreviewFile;
+  url: string | null;
+  trigger: HTMLButtonElement;
 }
 
 const PreviewContext = createContext<((target: PreviewTarget) => void) | null>(null);
 
-/** 미리 보기를 여는 함수. 미리 보기 창이 없는 곳(위에 Provider 가 없음)에서는 null — 그때는 내려받기만 한다. */
-export function useFilePreview(): ((target: PreviewTarget) => void) | null {
-  return useContext(PreviewContext);
+export function useFilePreview() {
+  const open = useContext(PreviewContext);
+  if (!open) throw new Error("Missing FilePreviewProvider");
+  return open;
 }
 
 export function FilePreviewProvider({ open, children }: { open: (target: PreviewTarget) => void; children: ReactNode }) {
   return <PreviewContext.Provider value={open}>{children}</PreviewContext.Provider>;
 }
 
-type TextState = { status: "loading" } | { status: "ready"; text: string; cut: boolean } | { status: "error" };
-
-function useText(url: string, enabled: boolean): TextState {
-  const [state, setState] = useState<TextState>({ status: "loading" });
-  useEffect(() => {
-    if (!enabled) return;
-    // 창은 파일마다 새로 그려진다(key=url) — 처음 상태가 이미 "불러오는 중"이다.
-    const controller = new AbortController();
-    fetch(url, { cache: "no-store", signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(String(response.status));
-        const text = await response.text();
-        setState({ status: "ready", text: text.slice(0, TEXT_LIMIT), cut: text.length > TEXT_LIMIT });
-      })
-      .catch(() => { if (!controller.signal.aborted) setState({ status: "error" }); });
-    return () => controller.abort();
-  }, [url, enabled]);
-  return state;
+export function isAppleStandalone() {
+  return (navigator as Navigator & { standalone?: boolean }).standalone === true;
 }
 
-/**
- * 미리 보기 창. 넓은 화면에서는 본문 오른쪽에 붙는 칸, 좁은 화면에서는 화면 전체를 덮는 시트다.
- * Esc 나 닫기 단추로 닫고, 닫으면 연 단추로 초점을 돌려놓는 일은 부르는 쪽이 한다.
- */
+type Content = { share?: File; src?: string; text?: string; cut?: boolean; failed?: boolean };
+
+function useContent({ file, url }: PreviewTarget): Content | null {
+  const [content, setContent] = useState<Content | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    const kind = previewKind(file);
+    async function load(): Promise<Content> {
+      const supportsShare = typeof navigator.share === "function" && typeof navigator.canShare === "function";
+      if (kind === "file" && !supportsShare) return {};
+      let original: File | null;
+      if (file instanceof File) {
+        original = file;
+      } else {
+        if (!url) throw new Error("Missing file URL");
+        const skip = file.size > CHAT_LIMITS.maxFileBytes && kind !== "markdown" && kind !== "text";
+        const result = skip ? null : await readPreviewFile(
+          await fetch(url, { mode: "same-origin", cache: "no-store", signal: controller.signal }), file,
+        );
+        if (result && !(result instanceof File)) return result;
+        original = result;
+        if (!original) {
+          // Large generated PDFs and images already have streaming preview routes.
+          if (kind === "pdf" && file.path) return { src: url + "&inline=1" };
+          if (kind === "image") return { src: url };
+          return {};
+        }
+      }
+      if (controller.signal.aborted) return {};
+      let share: File | undefined;
+      try {
+        if (supportsShare && navigator.canShare({ files: [original] })) share = original;
+      } catch {
+        // A blocked share sheet must not disable the preview or the download action.
+      }
+      if (kind === "pdf" || kind === "image") {
+        objectUrl = URL.createObjectURL(original);
+        return { src: objectUrl, share };
+      }
+      if (kind === "text" || kind === "markdown") {
+        const bytes = original.slice(0, TEXT_LIMIT * 4);
+        const text = await bytes.text();
+        return { text: text.slice(0, TEXT_LIMIT), cut: original.size > bytes.size || text.length > TEXT_LIMIT, share };
+      }
+      return { share };
+    }
+    void load().then(
+      (value) => { if (!controller.signal.aborted) setContent(value); },
+      () => { if (!controller.signal.aborted) setContent({ failed: true }); },
+    );
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url, file]);
+  return content;
+}
+
+const ACTION = "inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-sm font-semibold transition-colors duration-150 hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)]";
+const PRIMARY = `${ACTION} bg-[var(--chat-accent-soft)] text-[var(--chat-accent)]`;
+
+function fileBadge(name: string) {
+  if (/\.ppt[xm]?$/i.test(name)) return { Icon: Presentation, color: "var(--chat-warn)" };
+  if (/\.doc[xm]?$/i.test(name)) return { Icon: FileText, color: "var(--chat-accent)" };
+  if (/\.xls[xm]?$/i.test(name)) return { Icon: FileSpreadsheet, color: "var(--chat-ok)" };
+  return { Icon: FileIcon, color: "var(--chat-text-secondary)" };
+}
+
+/** Keep the desktop side panel and use a modal above the conversation on narrow screens. */
 export function FilePreviewPanel({ target, onClose }: { target: PreviewTarget; onClose: () => void }) {
   const { file, url } = target;
-  const kind = previewKind(file.name);
-  const panelRef = useRef<HTMLElement>(null);
-  const textual = kind === "markdown" || kind === "text";
-  const text = useText(url, textual);
+  const kind = previewKind(file);
+  const panelRef = useRef<HTMLDialogElement>(null);
+  const content = useContent(target);
+  const [notice, setNotice] = useState("");
+  const [shareFailed, setShareFailed] = useState(false);
+  const standalone = isAppleStandalone();
+  const share = content?.share;
+  const { Icon, color } = fileBadge(file.name);
 
   useEffect(() => {
-    panelRef.current?.focus();
-  }, [url]);
+    const panel = panelRef.current!;
+    const wide = window.matchMedia("(min-width: 48rem)");
+    const show = () => {
+      if (panel.open) panel.close();
+      if (wide.matches) panel.show();
+      else panel.showModal();
+      panel.querySelector("button")?.focus({ preventScroll: true });
+    };
+    show();
+    wide.addEventListener("change", show);
+    return () => { wide.removeEventListener("change", show); panel.close(); };
+  }, []);
+
+  async function openShare() {
+    if (!share) return;
+    try {
+      await navigator.share({ files: [share] });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      setShareFailed(true);
+      setNotice(t("preview.shareFailed"));
+    }
+  }
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(file instanceof File ? await file.text() : window.location.href);
+      setNotice(t(url ? "preview.linkCopied" : "common.copied"));
+    } catch {
+      setNotice(t("common.copyFailed"));
+    }
+  }
+
+  const actions = (full: boolean) => (
+    <>
+      {share && (
+        <button type="button" className={PRIMARY} onClick={openShare} aria-label={full ? undefined : t("preview.share")} title={t("preview.share")}>
+          <Share size={18} aria-hidden="true" />{full && t(standalone ? "preview.openSave" : "preview.openApp")}
+        </button>
+      )}
+      {!standalone && url && (
+        <a href={url} download={file.name} target="_blank" rel="noopener noreferrer" className={full && !share ? PRIMARY : ACTION} aria-label={t("preview.download", { name: file.name })} title={t("preview.download", { name: file.name })}>
+          <Download size={18} aria-hidden="true" />{full && t("common.save")}
+        </a>
+      )}
+      {standalone && content && (!share || shareFailed) && (
+        <button type="button" className={ACTION} onClick={copy} aria-label={t(url ? "preview.copyLink" : "preview.copyText")}>
+          <Copy size={18} aria-hidden="true" />{full && t(url ? "preview.copyLink" : "preview.copyText")}
+        </button>
+      )}
+    </>
+  );
+  const hint = standalone && content && !share && url ? t("preview.safari") : "";
 
   const body = (() => {
-    if (kind === "pdf") return <iframe src={`${url}&inline=1`} title={file.name} className="h-full w-full border-0" />;
-    if (kind === "image") {
+    if (!content) return <p className="p-4 text-sm" role="status">{t("preview.loading")}</p>;
+    if (content.src && kind === "pdf") return <iframe src={content.src} title={file.name} className="h-full w-full border-0" />;
+    if (content.src && kind === "image") {
+      // eslint-disable-next-line @next/next/no-img-element -- Blob URLs are local to this tab.
+      return <img src={content.src} alt={file.name} className="mx-auto max-h-full max-w-full object-contain p-4" onError={() => setNotice(t("preview.failed"))} />;
+    }
+    if (content.text !== undefined) {
       return (
-        // eslint-disable-next-line @next/next/no-img-element -- 작업 폴더의 파일이라 next/image 의 최적화를 거치지 않는다.
-        <img src={url} alt={file.name} className="mx-auto max-h-full max-w-full object-contain p-4" />
+        <div className="min-w-0 p-4">
+          {content.cut && <p className="mb-2 text-[11px]" style={{ color: "var(--chat-text-muted)" }}>{t("preview.cut")}</p>}
+          {kind === "markdown" ? (
+            <div className="min-w-0 max-w-full text-sm leading-6 [overflow-wrap:anywhere] [&_*]:min-w-0 [&_pre]:max-w-full [&_pre]:whitespace-pre-wrap [&_pre]:break-words">{renderMarkdown(content.text)}</div>
+          ) : (
+            <pre className="whitespace-pre-wrap break-words text-xs leading-5 [overflow-wrap:anywhere]" style={{ fontFamily: "var(--font-mono, ui-monospace, monospace)" }}>{content.text}</pre>
+          )}
+        </div>
       );
     }
-    if (!textual) return null;
-    if (text.status === "loading") return <p className="p-4 text-xs" style={{ color: "var(--chat-text-muted)" }}>{t("preview.loading")}</p>;
-    if (text.status === "error") return <p className="p-4 text-xs" style={{ color: "var(--chat-warn)" }}>{t("preview.failed")}</p>;
     return (
-      <div className="min-w-0 p-4">
-        {text.cut && <p className="mb-2 text-[11px]" style={{ color: "var(--chat-text-muted)" }}>{t("preview.cut")}</p>}
-        {kind === "markdown" ? (
-          <div className="min-w-0 max-w-full text-sm leading-6 [overflow-wrap:anywhere] [&_*]:min-w-0 [&_pre]:max-w-full [&_pre]:whitespace-pre-wrap [&_pre]:break-words">{renderMarkdown(text.text)}</div>
-        ) : (
-          <pre className="whitespace-pre-wrap break-words text-xs leading-5 [overflow-wrap:anywhere]" style={{ fontFamily: "var(--font-mono, ui-monospace, monospace)" }}>{text.text}</pre>
-        )}
+      <div className="m-auto flex w-full max-w-sm flex-col items-center gap-3 p-5 text-center">
+        <span className="grid size-16 place-items-center rounded-2xl" style={{ color, background: "color-mix(in srgb, currentColor 12%, transparent)" }}><Icon size={36} aria-hidden="true" /></span>
+        <strong className="max-w-full text-base [overflow-wrap:anywhere]">{file.name}</strong>
+        <span className="text-xs" style={{ color: "var(--chat-text-secondary)" }}>{formatBytes(file.size)}</span>
+        {content.failed && <p role="status" className="text-sm" style={{ color: "var(--chat-warn)" }}>{t("preview.failed")}</p>}
+        {kind === "file" && <div className="flex w-full flex-wrap justify-center gap-2 [&>*]:flex-1">{actions(true)}</div>}
       </div>
     );
   })();
 
   return (
-    <aside
+    <dialog
       ref={panelRef}
-      tabIndex={-1}
-      role="complementary"
       aria-label={t("preview.title", { name: file.name })}
       data-role="file-preview"
-      onKeyDown={(event) => { if (event.key === "Escape") onClose(); }}
-      className="fixed inset-0 z-50 flex min-w-0 flex-col pt-[env(safe-area-inset-top)] focus:outline-none md:static md:z-auto md:w-[clamp(20rem,38vw,44rem)] md:shrink-0 md:border-l md:pt-0"
+      onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } }}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      className="fixed inset-0 z-50 m-0 h-full max-h-none w-full min-w-0 max-w-none flex-col overflow-hidden p-0 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] open:flex md:static md:z-auto md:w-[clamp(20rem,38vw,44rem)] md:shrink-0 md:border-l md:pt-0"
       style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
     >
       <div className="flex min-h-12 shrink-0 items-center gap-1 border-b px-2" style={{ borderColor: "var(--chat-border)" }}>
-        <strong className="min-w-0 flex-1 truncate pl-1 text-xs font-semibold" title={file.path}>{file.name}</strong>
-        <span className="shrink-0 text-[10px] tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{formatBytes(file.size)}</span>
-        <a href={url} download={file.name} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("preview.download", { name: file.name })} title={t("preview.download", { name: file.name })}>
-          <Download size={14} aria-hidden="true" />
-        </a>
-        <button type="button" onClick={onClose} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("common.close")} title={t("common.close")}>
-          <X size={14} aria-hidden="true" />
-        </button>
+        <button type="button" onClick={onClose} className={PRIMARY}><X size={18} aria-hidden="true" />{t("common.close")}</button>
+        <strong className="min-w-0 flex-1 truncate px-1 text-xs font-semibold" title={file.path ?? file.name}>{file.name}</strong>
+        {kind !== "file" && actions(false)}
       </div>
-      <div className={`min-h-0 flex-1 ${kind === "pdf" ? "overflow-hidden" : "overflow-auto"}`} style={{ background: kind === "pdf" || kind === "image" ? "var(--chat-surface-muted)" : undefined }}>
+      {(notice || hint) && <p role="status" className="px-4 py-2 text-xs">{notice || hint}</p>}
+      <div className={`flex min-h-0 flex-1 flex-col ${kind === "pdf" && content?.src ? "overflow-hidden" : "overflow-auto"}`} style={{ background: kind === "pdf" || kind === "image" ? "var(--chat-surface-muted)" : undefined }}>
         {body}
       </div>
-    </aside>
+    </dialog>
   );
 }

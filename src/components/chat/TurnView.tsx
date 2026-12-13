@@ -1,16 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { FileText, Sparkles, X } from "lucide-react";
+import { useFilePreview } from "./FilePreview";
+import { FileText, Sparkles } from "lucide-react";
 import {
-  type ChatAttachment,
   type ChatRun,
   type ChatTargetId,
   type ChatTargetInfo,
   type ChatTurn,
 } from "@/lib/chat/types";
 import { RunPanel } from "./RunPanel";
-import { ICON_BUTTON, TargetLogo, formatBytes, useTargetNames } from "./agentVisual";
+import { TargetLogo, formatBytes, useTargetNames } from "./agentVisual";
 import { t } from "@/lib/chat/i18n";
 
 /**
@@ -31,16 +30,9 @@ function byTargetOrder(rank: (id: ChatTargetId) => number) {
   return (a: ChatRun, b: ChatRun): number => rank(a.target) - rank(b.target) || (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0);
 }
 
-function UserAttachments({ attachments }: { attachments: ChatAttachment[] }) {
-  const [open, setOpen] = useState<ChatAttachment | null>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    closeRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(null); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
+function UserAttachments({ turn }: { turn: ChatTurn }) {
+  const { attachments, conversationId } = turn;
+  const open = useFilePreview();
   const images = attachments.filter((item) => item.kind === "image");
   const files = attachments.filter((item) => item.kind !== "image");
   return (
@@ -51,7 +43,7 @@ function UserAttachments({ attachments }: { attachments: ChatAttachment[] }) {
             <button
               key={image.id}
               type="button"
-              onClick={() => setOpen(image)}
+              onClick={(event) => open({ conversationId, file: image, url: image.url, trigger: event.currentTarget })}
               className="block max-w-full overflow-hidden rounded border transition-opacity duration-150 hover:opacity-90 active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)]"
               style={{ borderColor: "var(--chat-user-border)" }}
               aria-label={t("image.enlargeOf", { name: image.name })}
@@ -65,42 +57,20 @@ function UserAttachments({ attachments }: { attachments: ChatAttachment[] }) {
         <ul className="mb-1 flex min-w-0 flex-col gap-0.5">
           {files.map((file) => (
             <li key={file.id} className="min-w-0">
-              <a
-                href={file.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 rounded text-xs underline-offset-2 transition-colors duration-150 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] sm:min-h-6"
+              <button
+                type="button"
+                onClick={(event) => open({ conversationId, file, url: file.url, trigger: event.currentTarget })}
+                data-role="file-preview-open"
+                className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 rounded text-xs underline-offset-2 transition-colors duration-150 hover:underline active:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--chat-focus)] sm:min-h-6"
                 style={{ color: "var(--chat-text)" }}
               >
                 <FileText size={12} aria-hidden="true" className="shrink-0" />
                 <span className="min-w-0 break-words [overflow-wrap:anywhere]">{file.name}</span>
                 <span className="shrink-0 text-[10px]" style={{ color: "var(--chat-text-muted)" }}>{formatBytes(file.size)}</span>
-              </a>
+              </button>
             </li>
           ))}
         </ul>
-      )}
-      {open && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center p-4"
-          style={{ background: "color-mix(in srgb, var(--chat-bg) 88%, transparent)" }}
-          role="dialog"
-          aria-modal="true"
-          aria-label={open.name}
-          onClick={() => setOpen(null)}
-        >
-          <img src={open.url} alt={open.name} className="max-h-full max-w-full rounded-lg object-contain shadow-[var(--chat-shadow)]" onClick={(event) => event.stopPropagation()} />
-          <button
-            ref={closeRef}
-            type="button"
-            onClick={() => setOpen(null)}
-            className={`${ICON_BUTTON} absolute right-3 top-3 border`}
-            style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
-            aria-label={t("image.enlargeClose")}
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
-        </div>
       )}
     </>
   );
@@ -186,7 +156,7 @@ export function UserBubble({ turn, caption, showTargets = true }: { turn: ChatTu
         className="min-w-0 max-w-[88%] rounded-[20px] rounded-br-md px-3.5 py-2 [overflow-wrap:anywhere] md:max-w-[75%]"
         style={{ background: "var(--chat-user-bg)", color: "var(--chat-text)" }}
       >
-        {attachments.length > 0 && <UserAttachments attachments={attachments} />}
+        {attachments.length > 0 && <UserAttachments turn={turn} />}
         {turn.text && <p className="whitespace-pre-wrap break-words text-[15px] leading-6 [overflow-wrap:anywhere]">{turn.text}</p>}
       </div>
       {showTargets && turn.targets.length > 0 && (
