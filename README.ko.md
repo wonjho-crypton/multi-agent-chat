@@ -7,6 +7,12 @@
 
 로컬 모델과 프론티어 모델을 한 창에 불러 같이 대화하는 앱입니다. 같은 질문을 여러 AI에게 보내 답을 나란히 보고, 한 주제로 회의를 열어 서로 의견을 주고받게 할 수 있습니다. 함께 고민하고 아이디어를 모으는 브레인스토밍에도 쓰고, 정리된 결과는 문서로 받습니다.
 
+[![여러 AI의 답변을 비교하고, 뉴욕행 비행편을 논의하고, 회의 결과를 작업으로 넘기는 모습](docs/demo/preview-ko.webp)](docs/demo/multi-agent-chat-ko.mp4?raw=1)
+
+[**한국어 전체 시연 · 48초 · MP4, 9.3 MB**](docs/demo/multi-agent-chat-ko.mp4?raw=1)
+
+뉴욕행 항공편 회의와 자동매매 규칙 검토를 예로 들었습니다.
+
 내 컴퓨터에 이미 설치하고 로그인해 둔 AI 도구를 그 로그인 그대로 불러 씁니다. 브라우저로 열어 쓰고 내 컴퓨터 안에서만 돕니다.
 
 지원하는 도구는 Claude Code, Codex, Antigravity, Grok Build, GitHub Copilot, Hermes Agent, OpenClaw이고, oMLX, Ollama, LM Studio, OpenRouter, Gemini API, Perplexity 같은 OpenAI 호환 모델 서비스도 붙일 수 있습니다.

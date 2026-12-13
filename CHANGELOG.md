@@ -2,11 +2,15 @@
 
 ## Unreleased
 
+- Both READMEs now include an animated preview and a 48-second demo of chat, meetings, Word minutes and follow-up tasks. No app or data migration is required.
+
 - Open attachments and generated files in a panel with a visible Close button. On iPhone, supported files can be opened or saved through the share sheet without leaving the chat. Existing files and settings need no migration.
 
 - Expand or collapse each discussion above the meeting conclusion. Each round shows its entry count. Live responses stay visible. Existing chats and settings are unchanged. No migration is required.
 
 ### 한국어
+
+- 한글과 영문 README에 움직이는 미리보기와 채팅, 회의, Word 회의록, 후속 작업을 보여주는 48초 시연 영상을 추가했습니다. 앱이나 데이터를 변경할 필요가 없습니다.
 
 - 첨부파일과 생성 자료를 닫기 버튼이 있는 창에서 엽니다. 아이폰에서 공유를 지원하는 파일은 대화를 유지한 채 다른 앱에서 열거나 저장할 수 있습니다. 기존 파일과 설정은 그대로 사용합니다.
 
