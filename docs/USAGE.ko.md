@@ -197,7 +197,7 @@ npm start
   - Antigravity: `agy -p <글> --output-format stream-json --mode auto --add-dir <작업 폴더>`
   - Grok Build: `grok -p <글> --output-format stream-json --permission-mode auto --cwd <작업 폴더>`
   - GitHub Copilot: `copilot -p <글> --output-format json --allow-all-tools --assisted-approval --no-ask-user --no-auto-update --add-dir <작업 폴더>`
-  - Hermes Agent: `hermes chat -q <글> --format stream-json --in <작업 폴더> --source multi-agent-chat`
+  - Hermes Agent: `hermes chat -q <글> --format stream-json --in <작업 폴더> --source tool`
   - OpenClaw: `openclaw agent exec --cwd <작업 폴더> --json [--model <모델>] [--thinking <강도>] -- <글>`
 - 일반 채팅의 작업 폴더는 기본이 `~/.multi-agent-chat/work/chat` 입니다. `MMC_CWD` 로 다른 폴더를 주면 도구가 그 폴더의 파일을 고칠 수 있습니다.
 - 회의와 단계 진행에서는 도구가 그 대화의 작업 폴더(`work/<대화 ID 앞 8자>`)를 현재 폴더로 해서 실행되고, Codex 에는 `-c sandbox_workspace_write.network_access=true` 가 더 붙어 네트워크를 쓸 수 있습니다.

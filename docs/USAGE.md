@@ -197,7 +197,7 @@ To delete everything, stop the server and delete this folder.
   - Antigravity: `agy -p <text> --output-format stream-json --mode auto --add-dir <work folder>`
   - Grok Build: `grok -p <text> --output-format stream-json --permission-mode auto --cwd <work folder>`
   - GitHub Copilot: `copilot -p <text> --output-format json --allow-all-tools --assisted-approval --no-ask-user --no-auto-update --add-dir <work folder>`
-  - Hermes Agent: `hermes chat -q <text> --format stream-json --in <work folder> --source multi-agent-chat`
+  - Hermes Agent: `hermes chat -q <text> --format stream-json --in <work folder> --source tool`
   - OpenClaw: `openclaw agent exec --cwd <work folder> --json [--model <model>] [--thinking <level>] -- <text>`
 - The work folder for chat is `~/.multi-agent-chat/work/chat` by default. If you give another folder with `MMC_CWD`, the tools can change files in that folder.
 - In meetings and steps runs, a tool runs with that chat's work folder (`work/<first 8 characters of the chat ID>`) as its current folder, and Codex also gets `-c sandbox_workspace_write.network_access=true`, so it can use the network.
