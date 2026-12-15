@@ -1698,6 +1698,37 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     assert.equal(finishTeam(retry, reject, [file]).state, "error");
   });
 
+  it("검수 보고서를 쓴 모델 대신 보완할 파일의 제작자에게 돌려주고 중복 간사도 쉰다", async () => {
+    const { beginTeam, finishTeam, recoverAgent } = await import("../src/lib/chat/teamRelay.ts");
+    const opened = await meetings.createMeeting({
+      seats: [{ target: "codex" }, { target: "claude" }],
+      facilitator: { type: "seat", seat: { target: "codex" } },
+      auto: { goal: "제작", execute: true }, clientRequestId: rid(),
+    });
+    const plan = beginTeam(db.getMeetingPlan(db.chatDb(), opened.conversation.id)!, "제작 결정");
+    const run = (data: unknown) => ({ id: rid(), status: "done" as const, text: JSON.stringify(data) });
+    const work = finishTeam(plan, run({ steps: [
+      { seatId: "s1", task: "영상", produce: true }, { seatId: "s2", task: "검수", produce: true },
+    ] }), []);
+    const files = ["final/video.mp4", "report.md"].map(path => ({ path, name: path, size: 1, mtime: 1 }));
+    const review = files.reduce((state, file, i) => finishTeam(state, { ...run("ok"),
+      meta: { seatId: state.seats[i].id, seatName: "담당", part: "speak", round: 0, files: [file] },
+    }, files), work);
+    const reject = (fixFile: string) => finishTeam(review, run({ approved: false, evidence: "보완", fixFile }), files);
+    const fix = reject(files[0].path);
+    assert.equal(fix.team!.steps[2].seatId, "s1");
+    assert.match(fix.team!.steps[2].task, /final\/video.mp4/);
+    assert.equal(reject("other.mp4").state, "error");
+    const next = recoverAgent(fix, fix.seats[0], "token limit", { ...run("partial"), status: "error" });
+    assert.equal(next.seats[0].off, true);
+    assert.equal(next.facilitator.type === "seat" && next.facilitator.seat.target, "claude");
+    assert.equal(next.team?.phase, "reassign");
+    const resumed = finishTeam(next, run({ seatId: "s2", reason: "대행" }), files);
+    assert.equal(resumed.team!.index, 2);
+    assert.equal(resumed.team!.steps[2].seatId, "s2");
+    assert.deepEqual(resumed.team!.steps.slice(0, 2), review.team!.steps);
+  });
+
   it("팀장은 결정이 부족하면 멈추고 보충 지시를 받으면 배정부터 계속한다", async () => {
     setMode("team");
     decide(1, "안건 선택", { next: "continue", mode: "sequential", speakers: ["s1", "s2"] });

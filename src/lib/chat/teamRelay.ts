@@ -46,7 +46,7 @@ export function teamPrompt(plan: StoredMeeting, runs: Run[], inputs: string, fil
     team.recovery ? t("team.partial") : "",
     team.phase === "reassign" ? t("team.handoff")
       : team.phase === "plan" ? t("team.workChoice") + "\n" + t("team.planPrompt") + '\n{"steps":[{"seatId":"s1","task":"...","produce":true},{"seatId":"s2","task":"...","produce":false}]}'
-      : team.phase === "review" ? t("team.reviewPrompt") + '\n{"approved":true,"evidence":"...","files":["..."]}'
+      : team.phase === "review" ? t("team.reviewPrompt") + '\n{"approved":true,"evidence":"...","files":["..."]}\n{"approved":false,"evidence":"...","fixFile":"..."}'
       : t("team.workPrompt") + "\n" + JSON.stringify(current),
   ].join("\n\n");
 }
@@ -105,11 +105,16 @@ export function finishTeam(input: StoredMeeting, run: Run, files: ChatWorkFile[]
   if (typeof review.approved !== "boolean" || typeof review.evidence !== "string" || !review.evidence.trim()) return stop(t("team.badReview"));
   const evidence = review.evidence.trim().slice(0, 2000);
   if (!review.approved) {
-    const fix = team.steps.findLast(s => s.produce);
-    if (!fix || team.feedback) return stop(t("team.rejected") + " " + evidence);
+    if (team.feedback) return stop(t("team.rejected") + " " + evidence);
+    // The last writer may have prepared only a QA report. Send the actual artifact back to its producer.
+    const path = review.fixFile;
+    if (path != null && typeof path !== "string") return stop(t("team.badReview"));
+    const fix = team.steps.findLast(s => s.produce && (!path || s.written?.includes(path)));
+    if (!fix) return stop(t("team.badReview"));
     const fixer = roster(plan).find(s => s.seatId === fix.seatId) ?? roster(plan).find(s => s.files);
     if (!fixer) return stop(t("team.noStaff"));
-    const steps = [...team.steps, { seatId: fixer.seatId, name: fixer.name, produce: true, task: t("team.fix") + " " + evidence }];
+    const task = [t("team.fix"), path, evidence].filter(Boolean).join(" ");
+    const steps = [...team.steps, { seatId: fixer.seatId, name: fixer.name, produce: true, task }];
     return { ...plan, team: { ...team, steps, feedback: evidence, phase: "work", index: steps.length - 1 } };
   }
   const created = new Set(team.steps.filter(s => s.produce).flatMap(s => s.written ?? []));
@@ -130,18 +135,19 @@ export function recoverAgent(input: StoredMeeting, seat: MeetingSeat, message: s
   delete plan.pending;
   const exhausted = (): StoredMeeting => ({ ...plan, state: "error", note: t("team.noStaff") });
   const team = input.team;
-  if (seat.id === "f") {
+  // One model can hold both roles. A quota failure affects the chair even when it was working under another seat.
+  if (same(input.facilitator.seat)) {
     const candidates = [...plan.seats, ...(team ? plan.auto?.workers ?? [] : [])].filter(s => !s.off);
     const chair = candidates.find(canMake) ?? candidates[0];
     if (!chair) {
-      plan.facilitator = { type: "seat", seat: { ...seat, off: true } };
+      plan.facilitator = { type: "seat", seat: { ...input.facilitator.seat, off: true } };
       return exhausted();
     }
     plan.facilitator = { type: "seat", seat: { ...chair, id: "f" } };
     changes.push(t("team.leadSwap", { name: chair.name }));
   }
   if (!team) {
-    if (plan.conclude === seat.id) plan.conclude = "f";
+    if (plan.conclude === seat.id || plan.seats.some(s => s.id === plan.conclude && s.off)) plan.conclude = "f";
     return plan;
   }
   const active = roster(plan);
