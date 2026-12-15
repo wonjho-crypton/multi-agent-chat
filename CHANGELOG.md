@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Enable a relay when creating an agent meeting. The facilitator assigns work, reviews the files and may request one revision. Existing meetings keep their settings. No migration is required.
+
+- Sending a message mid-answer stops unfinished meeting responses and resumes the same seats with the correction. In open meetings, use the separate queue button to ask a later question. Queued questions survive stop and resume. Existing rooms need no migration.
+
+### 한국어
+
+- 에이전트 회의에서 릴레이 실행을 선택하면 간사가 팀장으로서 결론을 작업으로 나누고 결과 파일을 검토합니다. 보완은 한 번까지 자동으로 진행합니다. 기존 회의 설정과 기록은 유지됩니다.
+
+- 회의 중 지시를 보내면 작성 중인 답변을 멈추고 해당 참석자가 새 지시를 반영해 이어갑니다. 열린 회의에서 별도 질문은 답변 후 순서대로 보낼 수 있습니다. 대기 질문은 중단 후 재개해도 유지됩니다. 기존 회의는 별도 이전이 필요 없습니다.
+
 ## 0.3.0 — 2026-12-14
 
 - In an existing agent meeting, send a request to the facilitator alone or let any seat rest. A new request after a meeting ends starts a fresh round of assignments with the original round limit. Existing rooms keep their history. No migration is required.

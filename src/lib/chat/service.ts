@@ -1,3 +1,4 @@
+import { beginTeam, finishTeam, teamPrompt } from "./teamRelay.ts";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -650,10 +651,18 @@ async function launch(runId: string): Promise<void> {
       if (!run || run.status !== "running") return null;
       const turn = getTurn(db, run.turnId)!;
       const conversation = getConversation(db, run.conversationId)!;
-      const turns = listTurns(db, run.conversationId);
+      const plan = getMeetingPlan(db, run.conversationId);
+      const waiting = new Set(plan?.followUps?.map(q => q.seq));
+      const turns = listTurns(db, run.conversationId).filter(t => !run.meta || !waiting.has(t.seq));
+      // A correction may overtake a queued question. Put the active question last
+      // in the prompt, without changing the order of the stored conversation.
+      if (run.meta && turns.at(-1)?.id !== turn.id) {
+        const index = turns.findIndex(t => t.id === turn.id);
+        if (index > 0) turns.push(...turns.splice(index, 1));
+      }
       const stored = new Map<string, StoredAttachment | null>();
       for (const t of turns) for (const a of t.attachments) if (!stored.has(a.id)) stored.set(a.id, getStoredAttachment(db, a.id));
-      return { run, turn, conversation, turns, runs: listRuns(db, run.conversationId), stored, plan: getMeetingPlan(db, run.conversationId) };
+      return { run, turn, conversation, turns, runs: listRuns(db, run.conversationId), stored, plan };
     });
     if (!ctx) return;
     conversationId = ctx.run.conversationId;
@@ -744,7 +753,20 @@ async function launch(runId: string): Promise<void> {
         ? buildPipelinePrompt(asked)
         // 맡긴 작성: 만들 것과 추가 지시는 실행에 적어 둔 것을 쓴다.
         : buildMeetingPrompt({ ...asked, ...(mine.outputs || mine.note ? { write: { outputs: mine.outputs, note: mine.note } } : {}) });
-      carry = { prompt: built.prompt, carry: built.carry, carriedTurnIds: [], carriedRunIds: [] };
+      if (meeting.plan.team) {
+        const inputs = ctx.turns.map(t => [t.text, attachLines(t)].filter(Boolean).join("\n")).join("\n").slice(-8000);
+        built.prompt = teamPrompt(meeting.plan, ctx.runs, inputs,
+          meeting.plan.workDir ? listWorkFiles(meeting.plan.workDir).files : []);
+      }
+      const revision = meeting.plan.revisionTurns?.includes(ctx.turn.seq);
+      const previous = revision && ctx.runs.findLast(r => r.status === "interrupted" &&
+        r.meta?.seatId === mine.seatId && r.meta.round === mine.round && r.meta.part === mine.part);
+      const instruction = revision ? [
+        t("prompt.revise"),
+        previous && previous.text ? previous.text.slice(-1200) : "",
+        ctx.turn.text,
+      ].filter(Boolean).join("\n") : "";
+      carry = { prompt: instruction ? built.prompt + "\n\n" + instruction : built.prompt, carry: built.carry, carriedTurnIds: [], carriedRunIds: [] };
     } else {
       carry = await prepareCarry({
         turns: ctx.turns.map((t) => ({ id: t.id, seq: t.seq, text: carryText(t) })),
@@ -796,6 +818,7 @@ async function launch(runId: string): Promise<void> {
       // 회의·단계 진행의 자리는 그 회의의 작업 폴더에서 돈다 — 도구가 쓸 수 있는 범위(codex 의 쓰기 샌드박스, agy 의 --add-dir)가 그 폴더가 된다.
       // 폴더가 없으면(만들지 못했으면) 보통 대화의 폴더에서 돈다.
       const roomDir = meeting?.plan.workDir && isDirectory(meeting.plan.workDir) ? meeting.plan.workDir : null;
+      if (meeting?.plan.team && !roomDir) throw new Error(t("team.missing"));
       const cwd = roomDir ?? (session?.cwd || defaultChatCwd());
       if (!session?.cwd && !roomDir) saveTargetSession(db, cur.conversationId, cur.target, { cwd });
       const resume = cur.meta ? null : session?.sessionId ?? null;
@@ -858,6 +881,9 @@ function recordOnRun(db: ReturnType<typeof chatDb>, run: RunRow, text: string): 
  */
 export function applyFinishedStep(db: ReturnType<typeof chatDb>, conversationId: string, plan: StoredMeeting, step: MeetingStep, run: RunRow): StoredMeeting {
   // 그 발언을 쓰는 동안 새 글이 왔는지는 발언이 붙은 질문으로 안다(시작할 때의 마지막 질문).
+  if (plan.team && plan.team.phase !== "done") {
+    return finishTeam(plan, run, plan.workDir ? listWorkFiles(plan.workDir).files : []);
+  }
   const turns = listTurns(db, conversationId);
   const fresh = turns[turns.length - 1]?.id === run.turnId;
   if (plan.auto?.on && step.seatId === FACILITATOR_SEAT_ID && (step.part === "open" || step.part === "facilitate")) {
@@ -868,6 +894,7 @@ export function applyFinishedStep(db: ReturnType<typeof chatDb>, conversationId:
   if (plan.auto?.on && step.part === "conclude") {
     const result = afterAutoConclude(plan, step, fresh);
     if (result.redo) recordOnRun(db, run, t("meeting.note.concludeRedo"));
+    if (plan.auto.execute && !result.redo) return beginTeam(result.plan, run.text);
     return result.plan;
   }
   return afterStep(plan, step);
@@ -879,6 +906,7 @@ export function applyFinishedStep(db: ReturnType<typeof chatDb>, conversationId:
  * 바퀴 번호는 회의 안에서 다시 쓰이지 않으므로 지금 바퀴 번호의 발언만 본다. 지금 도는 발언(pending)이 없을 때 부른다.
  */
 export function withFinishedSpeeches(db: ReturnType<typeof chatDb>, conversationId: string, plan: StoredMeeting): StoredMeeting {
+  if (plan.team) return plan;
   let next = plan;
   for (const run of listRuns(db, conversationId)) {
     const meta = run.meta;
@@ -924,6 +952,19 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
     // 단계 진행은 넘기지 않고 멈춘다 — 빠진 단계의 결과 없이 다음 단계를 돌리지 않는다.
     const gone = (run: RunRow | null | undefined) => run?.status === "error" && !pipeline && isServiceId(run.target) && !findService(run.target);
     let dirty = false;
+    if (plan.replacing?.length) {
+      if (plan.replacing.some(id => live.has(id))) return [];
+      const uncertain = plan.replacing.some(id => {
+        const run = getRun(db, id);
+        return !run || run.status !== "interrupted" || !!run.errorText;
+      });
+      delete plan.replacing;
+      if (uncertain) {
+        save({ ...plan, state: "stopped", note: t("send.checkStop") });
+        return [];
+      }
+      dirty = true;
+    }
 
     if (plan.pending) {
       if (live.has(plan.pending.runId)) return [];
@@ -963,6 +1004,10 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
       }
       plan = { ...plan, pendings: keep, failed };
     }
+    if (plan.team && plan.state !== "running") {
+      save(plan);
+      return [];
+    }
     const flying = plan.pendings ?? [];
     const failed = plan.failed ?? [];
     // 동시 차례의 답이 아직 돈다(또는 이 회의가 모르는 실행이 돌고 있다): 끝날 때까지 기다린다.
@@ -987,12 +1032,27 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
       plan = known;
       dirty = true;
     }
-    const reflected = plan;
-    const settled = settleSteps(plan);
+    let reflected = plan;
+    let settled = settleSteps(plan);
+    if (settled.plan.state === "done" && plan.followUps?.length) {
+      const [next, ...rest] = plan.followUps;
+      if (!plan.seats.some(seat => !seat.off)) {
+        save({ ...plan, state: "stopped", note: t("error.noAgent") });
+        return [];
+      }
+      reflected = {
+        ...settled.plan, state: "running", rounds: plan.rounds + 1,
+        cursor: { round: plan.rounds + 1, index: 0 }, passed: [],
+        activeSeq: next.seq, speak: next.speak, followUps: rest.length ? rest : undefined,
+      };
+      delete reflected.roundPlan;
+      dirty = true;
+      settled = settleSteps(reflected);
+    }
     plan = settled.plan;
     const steps = settled.steps;
     if (!steps.length) {
-      delete plan.note;
+      if (plan.state !== "error") delete plan.note;
       save(plan);
       return [];
     }
@@ -1006,7 +1066,9 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
       return [];
     }
     const turns = listTurns(db, conversationId);
-    const turn = turns[turns.length - 1];
+    const activeSeq = plan.activeSeq;
+    const waiting = new Set(plan.followUps?.map(q => q.seq));
+    const turn = activeSeq ? turns.find(t => t.seq === activeSeq) : turns.findLast(t => !waiting.has(t.seq));
     if (!turn) return [];
     const runs: RunRow[] = [];
     const pendings: NonNullable<StoredMeeting["pendings"]> = [];
@@ -1018,6 +1080,8 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
         seatName: seat.name,
         ...(plan.mode === "pipeline" ? { stepNumber: plan.seats.findIndex((entry) => entry.id === seat.id) + 1 } : {}),
         ...(seat.role ? { role: seat.role } : {}),
+        ...(plan.team ? { phase: plan.team.phase,
+          ...(plan.team.phase === "work" ? { stepNumber: plan.team.index + 1, role: plan.team.steps[plan.team.index].task } : {}) } : {}),
         round: step.round,
         part: step.part,
         ...(step.parallel ? { parallel: true, slot: step.slot ?? 0 } : {}),

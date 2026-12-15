@@ -1,3 +1,4 @@
+import { teamSeat } from "./teamRelay.ts";
 import {
   isServiceId,
   targetLabel,
@@ -48,6 +49,12 @@ export interface MeetingStep {
 
 /** DB 에 저장하는 회의 상태. 화면에는 publicMeeting 으로 줄여 보낸다. */
 export interface StoredMeeting {
+  team?: ChatMeeting["team"];
+  /** Only unfinished seats restart. Keep the current instruction separate from later queued questions. */
+  replacing?: string[];
+  revisionTurns?: number[];
+  activeSeq?: number;
+  followUps?: { seq: number; speak?: MeetingSpeak }[];
   /** 열린 회의: 바퀴 수를 미리 정하지 않는다. 사용자 글마다 켜진 자리가 한 번씩 답한다(types.ts ChatMeeting.open). */
   open?: boolean;
   /** 주제 없이 방만 열 때의 접수 번호 — 같은 요청이 두 번 와도 방을 하나만 만든다(이때는 접수 번호를 걸 질문이 없다). */
@@ -113,9 +120,10 @@ export function beginAgentCycle(plan: StoredMeeting, offset: number, facilitator
   const next: StoredMeeting = {
     ...plan, state: "running", rounds: offset + (on ? maxRounds : 1),
     cursor: { round: offset + 1, index: 0 },
-    auto: { goal, ...(rules ? { rules } : {}), maxRounds, on, ...(offset ? { offset } : {}),
+    auto: { goal, ...(plan.auto.execute && !offset && on ? { execute: true } : {}), ...(rules ? { rules } : {}), maxRounds, on, ...(offset ? { offset } : {}),
       ...(active.length === 1 ? { direct: active[0].id } : {}) },
   };
+  delete next.team;
   delete next.passed;
   delete next.roundPlan;
   delete next.conclude;
@@ -132,6 +140,13 @@ export function beginAgentCycle(plan: StoredMeeting, offset: number, facilitator
  * 실행할 발언이 없으면 step 은 null 이고 plan.state 가 waiting 또는 done 으로 바뀌어 있다.
  */
 export function settle(input: StoredMeeting): { plan: StoredMeeting; step: MeetingStep | null } {
+  if (input.team) {
+    if (input.team.phase === "done" || input.state !== "running") return { plan: input, step: null };
+    const seatId = teamSeat(input.team);
+    const seat = seatOf(input, seatId);
+    if (!seat || seat.off) return { plan: { ...input, state: "error", note: t("team.badPlan") }, step: null };
+    return { plan: input, step: { seatId, part: input.team.phase === "review" ? "conclude" : "speak", round: input.rounds } };
+  }
   const plan: StoredMeeting = { ...input, cursor: { ...input.cursor } };
   // 진행 중 간사를 쉬게 하면 이미 시작한 발언까지만 마치고 남은 참석자가 한 번씩 답한다.
   if (plan.auto?.on && plan.facilitator.type === "seat" && plan.facilitator.seat.off) {
@@ -272,7 +287,7 @@ export function settleSteps(input: StoredMeeting): { plan: StoredMeeting; steps:
   const step = settled.step;
   let plan = settled.plan;
   if (!step) return { plan, steps: [] };
-  if (step.part !== "speak" || plan.mode === "pipeline" || plan.auto?.direct) return { plan, steps: [step] };
+  if (plan.team || step.part !== "speak" || plan.mode === "pipeline" || plan.auto?.direct) return { plan, steps: [step] };
   if (plan.roundPlan?.round !== step.round) {
     const mode: MeetingSpeak = (plan.auto?.on ? plan.auto.next?.mode : plan.speak) === "parallel" ? "parallel" : "sequential";
     const passed = passedSeatIds(plan);
@@ -487,6 +502,10 @@ export function publicMeeting(plan: StoredMeeting): ChatMeeting {
     rounds: plan.rounds,
     round: Math.max(1, Math.min(active, plan.rounds)),
     state: plan.state,
+    ...(plan.team ? { team: plan.team } : {}),
+    ...(plan.revisionTurns?.length ? { revisionTurns: plan.revisionTurns } : {}),
+    ...(plan.replacing?.length ? { replacing: true } : {}),
+    ...(plan.followUps?.length ? { waitingTurns: plan.followUps.map(t => t.seq) } : {}),
   };
   if (plan.state !== "done" && plan.state !== "ready") {
     const flying = [...(plan.pendings ?? [])].sort((a, b) => (a.step.slot ?? 0) - (b.step.slot ?? 0));
@@ -725,6 +744,7 @@ function meetingPrompt(input: {
       t("prompt.length", { limit }),
       ...(running && (step.part === "open" || step.part === "facilitate")
         ? [t("prompt.auto.coordinate")]
+        : running?.execute ? [t("team.discuss")]
         : workRules(step, tools, making)),
     ].filter(Boolean).join("\n")
   );

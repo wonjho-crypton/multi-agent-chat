@@ -28,6 +28,10 @@ const last = lastArgAfter("-o");
 const mode = read(path.join(D, "mode")).trim();
 const go = (name) => waitFile(path.join(D, name));
 const fail = (msg) => { err(msg + "\n"); process.exit(3); };
+if (mode === "team") {
+  if (n === 5 || n === 8) k = String(n);
+  if (n === 6) go("go");
+}
 switch (mode) {
   case "fail": fail("boom: 실패했습니다"); break;
   case "fail-claude": if (tool === "claude") fail("boom: 한도를 다 썼습니다"); break;

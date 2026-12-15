@@ -1,5 +1,7 @@
 "use client";
 
+import { workFileUrl } from "./WorkFiles";
+
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Check, ChevronRight, ChevronDown, Download, Folder, ListChecks, Loader2, Play, Repeat, SendHorizontal, User, X } from "lucide-react";
 import {
@@ -673,7 +675,7 @@ export function MeetingTranscript({
   const captions = pipeline ? { first: t("remark.noun.task"), later: t("remark.my.instruction") } : { first: t("remark.noun.topic"), later: t("remark.my.message") };
   const renderItem = (item: MeetingTranscriptItem) => {
     if (item.type === "turn") {
-      return <UserBubble key={item.key} turn={item.turn} caption={item.first ? captions.first : captions.later} showTargets={false} />;
+      return <UserBubble key={item.key} turn={item.turn} caption={item.revised ? t("send.corrected") : item.waiting ? t("send.waiting") : item.first ? captions.first : captions.later} showTargets={false} />;
     }
     if (item.type === "round") {
       return (
@@ -793,6 +795,7 @@ export type MeetingControlRequest =
  * 좁은 화면(640px 미만)에서는 글을 적는 동안 t("action.onceMore")·"작성 맡기기"를 감춰 입력칸을 넓힌다. "멈춤"·"이어서"는 늘 보인다.
  */
 export function MeetingBar({
+  conversationId,
   meeting,
   text,
   onTextChange,
@@ -814,6 +817,7 @@ export function MeetingBar({
   onRelay,
   relayBusy = false,
 }: {
+  conversationId: string;
   meeting: ChatMeeting;
   /** Hand a meeting or agent meeting off to a relay (drafts the steps, then opens the relay setup). Not given in a relay. */
   onRelay?: () => void;
@@ -824,7 +828,7 @@ export function MeetingBar({
   text: string;
   onTextChange: (value: string) => void;
   /** 내 글 보내기. rounds 는 바퀴를 정해 둔 옛 회의가 끝났을 때 이어 돌릴 바퀴 수(열린 회의는 싣지 않는다). */
-  onRemark: (rounds?: number) => void;
+  onRemark: (rounds?: number, interrupt?: boolean) => void;
   facilitatorOnly: boolean;
   onFacilitatorOnly: (checked: boolean) => void;
   changingSeats: boolean;
@@ -877,17 +881,19 @@ export function MeetingBar({
   const uploading = attachments.some((item) => item.status === "uploading");
   const hasFiles = attachments.some((item) => item.status === "ready" && item.attachment);
   // 주제(과제)는 글이 있어야 한다. 그 뒤에는 자료만 보내도 된다.
-  const canRemark = (hasText || (hasFiles && !ready)) && !locked && !uploading && !none && !directBusy && !(facilitatorOnly && chair?.off);
-  const remark = () => { if (canRemark) onRemark(open ? undefined : state === "done" ? (pipeline || auto ? 1 : extra) : undefined); };
+  const canRemark = (hasText || (hasFiles && !ready)) && !locked && !uploading && !none && !meeting.replacing && !(facilitatorOnly && chair?.off);
+  const continuingTeam = meeting.team && meeting.team.phase !== "done";
+  const intervene = state === "running";
+  const remark = () => { if (canRemark) onRemark(open ? undefined : state === "done" ? (pipeline || auto ? 1 : extra) : undefined, intervene); };
   // 작성은 진행 중이 아닐 때 맡긴다(오류로 멈춘 뒤에도 — 작성자가 실패했으면 다른 작성자에게 다시 맡긴다). 단계 진행에는 없다(마지막 단계의 결과가 결론이다).
   // 자동 회의가 도는 중이거나 시작하기 전에는 결론을 쓸 작성자만 정해 둔다.
   const remember = isAutoRunning(meeting) && (ready || state === "running");
-  const canWrite = !pipeline && !none && !(remember && (directSeat || chair?.off || directBusy)) && (remember || (!ready && state !== "running"));
+  const canWrite = !continuingTeam && !meeting.auto?.execute && !pipeline && !none && !(remember && (directSeat || chair?.off || directBusy)) && (remember || (!ready && state !== "running"));
   // 입력칸에 적는 것: 주제를 받기 전에는 주제(과제), 그 뒤에는 내 발언(지시). 열린 회의는 채팅처럼 "글".
   const kind = ready ? (pipeline ? "task" : "topic") : pipeline ? "instruction" : open ? "message" : "remark";
   const noun = t(`remark.noun.${kind}`);
-  const sendLabel = sending ? t("send.sending") : retrying ? t("send.retry") : ready ? t("send.start") : open ? t("send.send") : noun;
-  const sendTitle = retrying ? t(`remark.retry.${kind}`) : ready ? t(`remark.start.${kind}`) : open ? t("send.send") : t(`remark.send.${kind}`);
+  const sendLabel = sending ? t("send.sending") : retrying ? t("send.retry") : ready ? t("send.start") : intervene ? t("send.correct") : open ? t("send.send") : noun;
+  const sendTitle = retrying ? t(`remark.retry.${kind}`) : ready ? t(`remark.start.${kind}`) : intervene ? t("send.correct") : open ? t("send.send") : t(`remark.send.${kind}`);
   // 글을 적는 동안 좁은 화면에서 감추는 버튼(글 없이 돌리기·결론 맡기기). 멈춤·이어서에는 붙이지 않는다.
   const tuck = hasText ? "max-sm:hidden" : "";
   const moreLabel = extra === 1 ? t("meeting.more.one") : t("meeting.more.many", { n: extra });
@@ -915,7 +921,7 @@ export function MeetingBar({
             </button>
           </div>
         )}
-        {chair && state !== "running" && (
+        {chair && !continuingTeam && state !== "running" && (
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs" style={{ color: "var(--chat-text-secondary)" }}>
             {(facilitatorOnly || (!chair.off && members.length > 0)) && (
               <label className="inline-flex min-h-9 cursor-pointer items-center gap-2">
@@ -927,6 +933,39 @@ export function MeetingBar({
             <span role="status">{none ? t("error.noAgent") : facilitatorOnly && chair.off ? t("error.chairAsleep")
               : directSeat ? t("meeting.directTo", { name: directSeat === chair ? t("meeting.facilitator.seat", { name: directSeat.name }) : directSeat.name })
               : chair.off ? t("meeting.membersOnly") : null}</span>
+          </div>
+        )}
+        {meeting.team && (
+          <details className="max-h-[22dvh] overflow-y-auto rounded-lg px-2 text-xs leading-5 [overflow-wrap:anywhere]" style={{ background: "var(--chat-surface-muted)" }}>
+            <summary className="cursor-pointer py-2 font-medium transition-opacity hover:opacity-80 active:opacity-70 focus-visible:outline-2">
+              {meeting.team.phase === "plan" ? t("team.plan") : meeting.team.phase === "review" ? t("team.review") :
+                meeting.team.phase === "done" ? t("team.done") : t("team.work") + " " + (meeting.team.index + 1) + "/" + meeting.team.steps.length + " · " + meeting.team.steps[meeting.team.index]?.name}
+            </summary>
+            <ol className="pb-2">
+              {meeting.team.steps.map((step, i) => <li key={i} className="py-1">
+                {step.runId ? "✓ " : i === meeting.team?.index ? "→ " : ""}{i + 1}. {step.name} · {step.task}
+              </li>)}
+            </ol>
+            {meeting.team.evidence && <p>{meeting.team.evidence}</p>}
+            {meeting.team.files?.map(f => (
+              <a key={f} href={workFileUrl(conversationId, f)} download
+                className="block rounded py-2 font-medium underline underline-offset-4 transition-opacity hover:opacity-80 active:opacity-70 focus-visible:outline-2">
+                <span aria-hidden>↓ </span>{f}
+              </a>
+            ))}
+          </details>
+        )}
+        {intervene && (hasText || attachments.length > 0 || !!meeting.waitingTurns?.length || meeting.replacing) && (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs leading-5" style={{ color: "var(--chat-text-secondary)" }}>
+            <span role="status">{meeting.replacing ? t("send.revising") : t("send.correctHint")}</span>
+            {open && !auto && !retrying && (
+              <button type="button" disabled={!canRemark} onClick={() => onRemark(undefined, false)}
+                className="min-h-10 rounded px-1 font-medium underline underline-offset-4 transition-opacity hover:opacity-80 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+                style={{ color: "var(--chat-accent)" }}>
+                {t("send.later")}
+              </button>
+            )}
+            {!!meeting.waitingTurns?.length && <span>{t("send.waiting")} · {meeting.waitingTurns.length}</span>}
           </div>
         )}
         {meeting.note && (

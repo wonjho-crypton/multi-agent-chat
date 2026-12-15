@@ -354,6 +354,7 @@ export function MeetingSetup({
     return { target: first.id, ...sanitizePreference(first, prefs[first.id]) };
   });
   const [goal, setGoal] = useState("");
+  const [execute, setExecute] = useState(false);
   const [rules, setRules] = useState("");
   const [maxRounds, setMaxRounds] = useState<number>(MEETING_LIMITS.autoDefaultRounds);
   // 시작을 눌렀는데 목표가 비어 있었다 — 그때부터 칸 아래에 알린다.
@@ -469,7 +470,7 @@ export function MeetingSetup({
       onStart({
         seats: seatInputs,
         facilitator: { type: "seat", seat: toMeetingSeatInput(infoOf(facilitator.target), facilitator) },
-        auto: { goal: goal.trim(), ...(rulesText ? { rules: rulesText } : {}), maxRounds },
+        auto: { goal: goal.trim(), ...(execute ? { execute: true } : {}), ...(rulesText ? { rules: rulesText } : {}), maxRounds },
       });
       return;
     }
@@ -700,6 +701,12 @@ export function MeetingSetup({
             <span className={`${LABEL_CLASS} shrink-0`} style={{ color: "var(--chat-text-secondary)" }} aria-hidden="true">{t("setup.maxRounds")}</span>
             <RoundStepper value={maxRounds} min={1} max={MEETING_LIMITS.autoMaxRounds} onChange={setMaxRounds} label={t("setup.maxRounds")} />
           </div>
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm font-medium transition-colors hover:bg-[var(--chat-surface-muted)] active:opacity-80">
+            <input type="checkbox" checked={execute} onChange={e => setExecute(e.target.checked)} disabled={starting}
+              className="size-4 shrink-0 accent-[var(--chat-accent)] focus-visible:outline-2 focus-visible:outline-offset-2" />
+            {t("team.enable")}
+          </label>
+          {execute && <p className="text-xs leading-5" style={{ color: "var(--chat-text-secondary)" }}>{t("team.hint")}</p>}
           <input
             ref={goalRef}
             value={goal}

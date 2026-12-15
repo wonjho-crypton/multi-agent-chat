@@ -255,7 +255,7 @@ function ChatScreen({
   }, []);
   const [remarkSending, setRemarkSending] = useState(false);
   const [remarkRetrying, setRemarkRetrying] = useState(false);
-  const remarkPendingRef = useRef<{ sig: string; clientRequestId: string } | null>(null);
+  const remarkPendingRef = useRef<{ sig: string; clientRequestId: string; interrupt: boolean } | null>(null);
   const [directFor, setDirectFor] = useState<string | null>(null);
   const [meetingBusy, setMeetingBusy] = useState<MeetingActionRequest["action"] | null>(null);
   const [meetingStarting, setMeetingStarting] = useState(false);
@@ -1051,7 +1051,7 @@ function ChatScreen({
   const setSpeak = (mode: MeetingSpeak) =>
     editSeats((current) => withMeetingSpeak(current, mode), { action: "speak", mode }, t("error.speakModeUnknown"));
 
-  const sendRemark = async (rounds?: number) => {
+  const sendRemark = async (rounds?: number, interrupt = false) => {
     const convId = cidRef.current;
     const text = remarkText.trim();
     const attached = convId ? scopeAttachments(convId) : NO_ATTACHMENTS;
@@ -1067,12 +1067,12 @@ function ChatScreen({
     const speak = speakNow && !speakNow.locked ? speakNow.mode : undefined;
     const sig = JSON.stringify([convId, text, rounds ?? null, attachmentIds, speak ?? null, facilitatorOnly]);
     let pending = remarkPendingRef.current;
-    if (!pending || pending.sig !== sig) pending = { sig, clientRequestId: newId() };
+    if (!pending || pending.sig !== sig) pending = { sig, clientRequestId: newId(), interrupt };
     remarkPendingRef.current = pending;
     setRemarkSending(true);
     setSendError(null);
     try {
-      await postMeeting(convId, { action: "remark", text, clientRequestId: pending.clientRequestId, ...(facilitatorOnly ? { facilitatorOnly } : {}), ...(rounds ? { rounds } : {}), ...(attachmentIds.length > 0 ? { attachmentIds } : {}), ...(speak ? { speak } : {}) });
+      await postMeeting(convId, { action: "remark", interrupt: pending.interrupt, text, clientRequestId: pending.clientRequestId, ...(facilitatorOnly ? { facilitatorOnly } : {}), ...(rounds ? { rounds } : {}), ...(attachmentIds.length > 0 ? { attachmentIds } : {}), ...(speak ? { speak } : {}) });
       remarkPendingRef.current = null;
       setRemarkRetrying(false);
       setDirectFor((id) => id === convId ? null : id);
@@ -1355,13 +1355,14 @@ function ChatScreen({
               ))}
             </div>
           </div>
-          {isMeeting && meeting && (
+          {isMeeting && meeting && cid && (
             <MeetingBar
+              conversationId={cid}
               key={`bar:${cid}`}
               meeting={meeting}
               text={remarkText}
               onTextChange={(value) => { if (cid) setRemarkDraft(cid, value); }}
-              onRemark={(rounds) => void sendRemark(rounds)}
+              onRemark={(rounds, interrupt) => void sendRemark(rounds, interrupt)}
               facilitatorOnly={directFor === cid}
               onFacilitatorOnly={(checked) => setDirectFor(checked ? cid : null)}
               changingSeats={pendingSeats.size > 0}

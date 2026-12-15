@@ -1668,6 +1668,141 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     }
   };
   const decisions = () => Number(fs.existsSync(path.join(fakeDir, "dcount")) ? fs.readFileSync(path.join(fakeDir, "dcount"), "utf8") : 0);
+  it("팀장 릴레이는 미참석자 배정과 파일 없는 완료를 차단하고 검토 반려 시 한 번만 보완한다", async () => {
+    const { beginTeam, finishTeam } = await import("../src/lib/chat/teamRelay.ts");
+    const opened = await meetings.createMeeting({
+      seats: [{ target: "codex" }, { target: "codex" }],
+      facilitator: { type: "seat", seat: { target: "codex" } },
+      auto: { goal: "개발", execute: true }, clientRequestId: rid(),
+    });
+    const plan = beginTeam(db.getMeetingPlan(db.chatDb(), opened.conversation.id)!, "결정");
+    const file = { name: "app.html", path: "app.html", size: 10, mtime: 1 };
+    const result = (body: unknown, written = false) => ({
+      id: rid(), status: "done" as const, text: JSON.stringify(body),
+      meta: { seatId: "s1", seatName: "개발", part: "speak" as const, round: 1, files: written ? [file] : [] },
+    });
+    const assign = (seatId: string) => finishTeam(plan, result({ steps: [
+      { seatId, task: "개발", produce: true }, { seatId: "s2", task: "검토", produce: false },
+    ] }), []);
+    assert.equal(assign("other").state, "error");
+    const start = assign("s1");
+    assert.equal(finishTeam(start, result("file claimed"), []).state, "error");
+    const check = finishTeam(finishTeam(start, result("built", true), [file]), result("checked"), [file]);
+    const valid = result({ approved: true, evidence: "tested", files: [file.path] });
+    assert.equal(finishTeam(check, valid, []).state, "error");
+    assert.equal(finishTeam(check, valid, [file]).state, "done");
+    const reject = result({ approved: false, evidence: "fix" });
+    const repair = finishTeam(check, reject, [file]);
+    assert.equal(repair.team?.phase, "work");
+    const retry = finishTeam(repair, result("fixed", true), [file]);
+    assert.equal(finishTeam(retry, reject, [file]).state, "error");
+  });
+
+  it("팀장은 결정이 부족하면 멈추고 보충 지시를 받으면 배정부터 계속한다", async () => {
+    setMode("team");
+    decide(1, "안건 선택", { next: "continue", mode: "sequential", speakers: ["s1", "s2"] });
+    decide(5, JSON.stringify({ blocked: "필요한 형식을 알려 주세요." }));
+    const opened = await meetings.createMeeting({
+      seats: [{ target: "codex" }, { target: "codex" }],
+      facilitator: { type: "seat", seat: { target: "codex" } },
+      auto: { goal: "완성", maxRounds: 1, execute: true }, clientRequestId: rid(),
+    });
+    const id = opened.conversation.id;
+    await meetings.meetingAction(id, { action: "remark", text: "주제 선정과 실행", clientRequestId: rid() });
+    const blocked = await waitState(id, "error");
+    assert.match(blocked.meeting!.note!, /필요한 형식/);
+    assert.equal(calls().length, 5);
+    assert.match(calls()[1].join(" "), /제작은 회의 후/);
+    assert.match(calls()[3].join(" "), /최종 산출물과 확인 방법/);
+    await meetings.meetingAction(id, { action: "remark", text: "HTML로 만들어", clientRequestId: rid() });
+    await waitCalls(6);
+    assert.match(calls()[5].join(" "), /HTML로 만들어/);
+    assert.equal((await service.getSnapshot(id)).meeting?.team?.phase, "plan");
+    await meetings.meetingAction(id, { action: "stop" });
+  });
+
+  it("팀장 릴레이: 회의 → 배정 → 제작 파일 → 검토 → 팀장 확인, 재지시는 새 회의", async () => {
+    setMode("team");
+    decide(1, "안건 선택", { next: "continue", mode: "sequential", speakers: ["s1", "s2"] });
+    decide(5, JSON.stringify({ steps: [
+      { seatId: "s2", task: "선정된 안건 제작", produce: true },
+      { seatId: "s1", task: "결과 파일 검토", produce: false },
+    ] }));
+    decide(8, JSON.stringify({ approved: true, evidence: "검사 기록", files: ["result.txt"] }));
+    const opened = await meetings.createMeeting({
+      seats: [{ target: "codex", name: "기획" }, { target: "codex", name: "개발" }],
+      facilitator: { type: "seat", seat: { target: "codex", name: "팀장" } },
+      auto: { goal: "파일 완성", maxRounds: 1, execute: true },
+      clientRequestId: rid(),
+    });
+    const id = opened.conversation.id;
+    await meetings.meetingAction(id, { action: "remark", text: "주제 선정과 실행", clientRequestId: rid() });
+    await waitCalls(6);
+    assert.equal((await service.getSnapshot(id)).meeting?.team?.phase, "work");
+    fs.writeFileSync(path.join(opened.meeting.workDir!, "result.txt"), "test output");
+    fs.writeFileSync(path.join(fakeDir, "go"), "");
+    const snap = await waitState(id, "done");
+    assert.deepEqual(snap.runs.slice(4).map(r => [r.meta?.seatId, r.meta?.phase]), [["f", "plan"], ["s2", "work"], ["s1", "work"], ["f", "review"]]);
+    assert.equal(snap.meeting?.team?.phase, "done");
+    assert.deepEqual(snap.meeting?.team?.files, ["result.txt"]);
+    assert.match(calls()[6].join(" "), /result.txt/);
+    assert.match(calls()[7].join(" "), /검토/);
+    await meetings.meetingAction(id, { action: "remark", text: "다음 질문", facilitatorOnly: true, clientRequestId: rid() });
+    const next = await waitState(id, "done");
+    assert.equal(next.meeting?.team, undefined);
+    assert.equal(next.runs.length, 9);
+  });
+
+  it("중간 개입은 실행 중인 답을 끊고 같은 자리로 돌아간다. 대기 글은 먼저 읽지 않는다", async () => {
+    setMode("hold");
+    const { conversation: { id } } = await meetings.createMeeting({
+      seats: [{ target: "codex" }, { target: "codex" }], clientRequestId: rid(),
+    });
+    await meetings.meetingAction(id, { action: "seat", seatId: "s2", active: false });
+    const send = (text: string, interrupt = false, clientRequestId = rid()) =>
+      meetings.meetingAction(id, { action: "remark", text, clientRequestId, interrupt });
+    await send("처음 질문");
+    await waitCalls(1);
+    await send("따로 묻기");
+    const key = rid();
+    await send("기준을 바꿔", true, key);
+    await send("기준을 바꿔", true, key);
+    await waitCalls(2);
+    const changed = await waitLive(id, 1);
+    assert.deepEqual(speakers(changed), ["1:s1:speak:interrupted", "1:s1:speak:running"]);
+    assert.equal(changed.runs[1].turnId, changed.turns[2].id);
+    assert.deepEqual(changed.meeting?.waitingTurns, [2]);
+    assert.deepEqual(changed.meeting?.revisionTurns, [3]);
+    assert.match(prompts()[1], /기준을 바꿔/);
+    assert.doesNotMatch(prompts()[1], /따로 묻기/);
+    await meetings.meetingAction(id, { action: "stop" });
+    release();
+    await meetings.meetingAction(id, { action: "resume" });
+    const snap = await waitState(id, "done");
+    assert.deepEqual(snap.runs.filter(r => r.status === "done").map(r => r.turnId), [snap.turns[2].id, snap.turns[1].id]);
+    assert.equal(snap.meeting?.seats[1].off, true);
+    assert.match(prompts().at(-1)!, /따로 묻기/);
+    assert.equal(snap.meeting?.waitingTurns, undefined);
+  });
+
+  it("동시 개입은 완료된 자리를 다시 부르지 않는다", async () => {
+    setMode("hold-codex");
+    const { conversation: { id } } = await meetings.createMeeting({
+      seats: [{ target: "codex" }, { target: "claude" }, { target: "codex" }], speak: "parallel", clientRequestId: rid(),
+    });
+    await meetings.meetingAction(id, { action: "remark", text: "동시 질문", clientRequestId: rid() });
+    await waitState(id, (_m, s) => s.runs.length === 3 && s.runs[1].status === "done");
+    await waitCalls(3);
+    await meetings.meetingAction(id, { action: "remark", text: "추가 조건", interrupt: true, clientRequestId: rid() });
+    await waitCalls(5);
+    release();
+    const snap = await waitState(id, "done");
+    assert.equal(snap.runs.length, 5);
+    assert.equal(snap.runs.filter(r => r.status === "interrupted").length, 2);
+    assert.deepEqual(snap.runs.filter(r => r.turnId === snap.turns[1].id).map(r => r.meta?.seatId).sort(), ["s1", "s3"]);
+    for (const prompt of prompts().slice(-2)) assert.match(prompt, /추가 조건/);
+  });
+
   const go = (name: string) => fs.writeFileSync(path.join(fakeDir, name), "");
   const stepTexts = (run: ChatSnapshot["runs"][number]) => run.steps.map((step) => step.text).join(" ");
 

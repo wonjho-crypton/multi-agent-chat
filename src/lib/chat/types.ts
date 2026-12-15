@@ -527,6 +527,7 @@ export type MeetingSpeak = "parallel" | "sequential";
 
 /** 자동 회의: 모델 간사가 목표와 규칙에 따라 바퀴마다 다음을 정하고(계속·결론) 끝까지 이끈다. */
 export interface MeetingAuto {
+  execute?: boolean;
   /** 이 회의가 내야 할 결론(한두 줄). */
   goal: string;
   /** 회의 규칙(자유 글). */
@@ -547,6 +548,7 @@ export interface MeetingAuto {
 
 /** 회의를 만들 때의 자동 회의 설정. 간사가 모델 자리(facilitator.type "seat")일 때만 받는다. */
 export interface MeetingAutoInput {
+  execute?: boolean;
   goal: string;
   rules?: string;
   /** 없으면 MEETING_LIMITS.autoDefaultRounds. */
@@ -579,7 +581,21 @@ export interface MeetingWriter {
   seat?: MeetingSeat;
 }
 
+export interface TeamRelay {
+  phase: "plan" | "work" | "review" | "done";
+  decision: string;
+  steps: { seatId: string; name: string; task: string; produce: boolean; runId?: string; written?: string[] }[];
+  index: number;
+  feedback?: string;
+  evidence?: string;
+  files?: string[];
+}
+
 export interface ChatMeeting {
+  team?: TeamRelay;
+  revisionTurns?: number[];
+  replacing?: boolean;
+  waitingTurns?: number[];
   /** 없으면 meeting. */
   mode?: MeetingMode;
   /** pipeline 에서 단계들이 함께 쓰는 작업 폴더(절대 경로). */
@@ -621,6 +637,7 @@ export interface ChatMeeting {
 
 /** 회의 발언인 실행에만 붙는다. */
 export interface ChatRunMeta {
+  phase?: TeamRelay["phase"];
   seatId: string;
   seatName: string;
   /** 릴레이 실행을 시작한 당시의 단계 번호. */
@@ -746,7 +763,7 @@ export type MeetingActionRequest =
   | { action: "resume" }
   | { action: "next" }
   | { action: "more"; rounds?: number }
-  | { action: "remark"; facilitatorOnly?: boolean; text: string; clientRequestId: string; rounds?: number; attachmentIds?: string[]; speak?: MeetingSpeak }
+  | { action: "remark"; interrupt?: boolean; facilitatorOnly?: boolean; text: string; clientRequestId: string; rounds?: number; attachmentIds?: string[]; speak?: MeetingSpeak }
   | { action: "speak"; mode: MeetingSpeak }
   | ({ action: "conclude"; outputs?: MeetingOutput[]; note?: string } & MeetingWriterInput)
   | ({ action: "writer" } & MeetingWriterInput)

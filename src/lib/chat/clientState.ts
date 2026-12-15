@@ -753,7 +753,7 @@ export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<Meet
 }
 
 export type MeetingTranscriptItem =
-  | { type: "turn"; key: string; turn: ChatTurn; first: boolean }
+  | { type: "turn"; key: string; turn: ChatTurn; first: boolean; waiting?: boolean; revised?: boolean }
   /** label: 구분선에 쓰는 글("2바퀴", 단계 진행은 "2회차", 열린 회의는 "이어서"). */
   | { type: "round"; key: string; round: number; label: string }
   /** step: 단계 진행에서 이 발언의 단계 번호(1부터). 회의에서는 없다. */
@@ -775,7 +775,10 @@ export function meetingTranscript(state: ChatClientState): MeetingTranscriptItem
   const open = isOpenMeeting(state.meeting);
   let round = 0;
   state.turns.forEach((turn, index) => {
-    items.push({ type: "turn", key: `turn:${turn.id}`, turn, first: index === 0 });
+    items.push({ type: "turn", key: `turn:${turn.id}`, turn, first: index === 0,
+      ...(state.meeting?.waitingTurns?.includes(turn.seq) ? { waiting: true } : {}),
+      ...(state.meeting?.revisionTurns?.includes(turn.seq) ? { revised: true } : {}),
+    });
     // 이 질문 아래에서 이미 발언이 나온 차례. 질문 바로 뒤의 첫 차례에는 구분선이 필요 없다.
     let roundInTurn: number | undefined;
     let group: Extract<MeetingTranscriptItem, { type: "parallel" }> | null = null;
@@ -803,7 +806,7 @@ export function meetingTranscript(state: ChatClientState): MeetingTranscriptItem
         items.push(group);
         continue;
       }
-      const step = pipeline ? (run.meta?.stepNumber ?? pipeline.stepNumbers?.[run.id] ?? pipelineStepNumber(pipeline, run.meta?.seatId)) : 0;
+      const step = run.meta?.phase === "work" ? run.meta.stepNumber ?? 0 : pipeline ? (run.meta?.stepNumber ?? pipeline.stepNumbers?.[run.id] ?? pipelineStepNumber(pipeline, run.meta?.seatId)) : 0;
       items.push({ type: "run", key: `run:${run.id}`, run, ...(step > 0 ? { step } : {}) });
     }
   });
@@ -851,6 +854,13 @@ export function groupMeetingDiscussions(items: MeetingTranscriptItem[], finished
  * 한 줄은 발언이 끝난 뒤에만 붙인다(쓰는 중에는 아직 정하지 않았다). 간사의 결정 발언이 아니면 null.
  */
 export function facilitatorDecisionView(run: Pick<ChatRun, "text" | "status" | "meta">): { text: string; next: string | null } | null {
+  if (run.meta?.phase && run.status === "done" && (run.meta.phase === "plan" || run.meta.phase === "review")) {
+    try {
+      const data = JSON.parse(run.text.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, ""));
+      if (Array.isArray(data.steps)) return { text: data.steps.map((s: { seatId: string; task: string }, i: number) => (i + 1) + ". " + s.seatId + " · " + s.task).join("\n"), next: null };
+      if (typeof data.evidence === "string") return { text: [data.evidence, ...(Array.isArray(data.files) ? data.files : [])].join("\n"), next: null };
+    } catch { /* Keep the original response visible when it cannot be parsed. */ }
+  }
   if (!run.meta?.auto) return null;
   const { decision, body } = parseFacilitatorDecision(run.text);
   return { text: body, next: run.status === "done" ? decisionLine(decision) : null };
