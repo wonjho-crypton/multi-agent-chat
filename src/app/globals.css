@@ -69,6 +69,54 @@ body {
   color: var(--chat-text);
 }
 
+/* A side status bar may be inside the viewport, or already excluded by the OS.
+   Fixed panels have their own viewport. Inline panels inherit the body's space. */
+.app-safe-frame {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.session-overlay {
+  background: color-mix(in srgb, var(--chat-text) 28%, transparent);
+}
+
+.session-overlay > nav {
+  width: 100%;
+}
+
+@media (min-width: 32rem) {
+  .session-overlay > nav {
+    max-width: 22rem;
+    box-shadow: var(--chat-shadow);
+  }
+}
+
+@media (pointer: coarse) {
+  .session-sidebar {
+    order: -1;
+    border-left-width: 0;
+    border-right-width: 1px;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .session-chevron {
+    transform: rotate(180deg);
+  }
+
+  .session-sidebar:has(> button) {
+    width: 3rem;
+  }
+
+  .session-sidebar > button,
+  .session-sidebar nav > div:first-child > button,
+  .session-overlay nav > div:first-child > button,
+  header > button {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+  }
+}
+
 /* 긴 주소·코드가 화면을 옆으로 밀지 않게 한다. */
 main :where(p, li, td, th, pre, code, a, span, strong) {
   overflow-wrap: anywhere;

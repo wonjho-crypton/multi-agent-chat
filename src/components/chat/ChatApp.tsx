@@ -1215,6 +1215,17 @@ function ChatScreen({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* relative: 회의 비용·자료 펼침이 이 줄 폭 안에 놓인다. group/head: 자료 단추가 있으면 좁은 화면에서 한도 표시가 자리를 내준다(MeetingView GAUGE_YIELDS). */}
         <header className="group/head relative flex min-h-12 min-w-0 items-center gap-2 border-b px-3 py-1 sm:min-h-14 sm:gap-3 sm:px-4" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
+          <button
+            type="button"
+            onClick={() => setListOpen(true)}
+            className={`${ICON_BUTTON} gap-1 text-xs font-semibold md:hidden`}
+            style={{ color: "var(--chat-accent)" }}
+            aria-label={t("list.open")}
+            title={t("list.open")}
+          >
+            <List size={18} aria-hidden="true" />
+            <span className="hidden sm:inline">{t("list.short")}</span>
+          </button>
           <Mascot runs={appStatus.runs} conversationId={cid} justFinished={!!cid && appStatus.finishedConversations.includes(cid)} onOpenConversation={(id) => goToConversation(id)} />
           {/* 회의실에서는 대상별 로고 줄을 쓰지 않는다 — 같은 대상이 여러 자리에 앉으므로 아래 자리 줄(MeetingSeatStrip)이 대신한다. */}
           {!setupOpen && !isMeeting && <AgentStrip ids={stripIds} latest={latest} now={now} />}
@@ -1282,18 +1293,6 @@ function ChatScreen({
           )}
           <button type="button" onClick={() => setSettingsOpen(true)} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("settings.title")} title={t("settings.title")}>
             <Settings size={16} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setListOpen(true)}
-            className={`${ICON_BUTTON} gap-1 px-2 text-[11px] font-semibold md:hidden`}
-            style={{ color: "var(--chat-accent)" }}
-            aria-label={t("list.open")}
-            title={t("list.open")}
-          >
-            <List size={14} aria-hidden="true" />
-            {/* 좁은 화면의 회의실은 자료·비용·설정 단추가 함께 놓인다 — 제목이 눌리지 않게 글자를 뺀다. */}
-            <span className={isMeeting ? "hidden sm:inline" : ""}>{t("list.short")}</span>
           </button>
         </header>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -1415,9 +1414,9 @@ function ChatScreen({
       {shownPreview && <FilePreviewPanel key={shownPreview.id} target={shownPreview} onClose={closePreview} />}
 
       {asideCollapsed || shownPreview ? (
-        <aside className="hidden w-10 shrink-0 flex-col items-center gap-1 border-l pt-2 md:flex" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }} aria-label={t("list.collapsed")}>
+        <aside className="session-sidebar hidden w-10 shrink-0 flex-col items-center gap-1 border-l pt-2 md:flex" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }} aria-label={t("list.collapsed")}>
           <button type="button" onClick={() => { setPreview(null); setCollapsed(false); }} className={ICON_BUTTON} style={{ color: "var(--chat-text-secondary)" }} aria-label={t("list.expand")} title={t("list.expand")}>
-            <ChevronsLeft aria-hidden="true" className="h-4 w-4" />
+            <ChevronsLeft aria-hidden="true" className="session-chevron h-4 w-4" />
           </button>
           <button type="button" onClick={startNewConversation} className={ICON_BUTTON} style={{ color: "var(--chat-accent)" }} aria-label={t("conversation.new")} title={t("conversation.new")}>
             <Plus aria-hidden="true" className="h-4 w-4" />
@@ -1428,7 +1427,7 @@ function ChatScreen({
           <span className="mt-1 text-[9px] tabular-nums" style={{ color: "var(--chat-text-muted)" }}>{conversations.length}</span>
         </aside>
       ) : (
-        <aside className="hidden w-60 shrink-0 border-l md:block lg:w-72" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
+        <aside className="session-sidebar hidden w-60 shrink-0 border-l md:block lg:w-72" style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)" }}>
           <ConversationList {...listProps} onSelect={(id) => goToConversation(id, "push")} onCollapse={() => setCollapsed(true)} />
         </aside>
       )}
@@ -1437,11 +1436,11 @@ function ChatScreen({
 
       {listOpen && (
         <div
-          className="fixed inset-0 z-50 flex flex-col pt-[env(safe-area-inset-top)] md:hidden"
+          className="app-safe-frame session-overlay fixed inset-0 z-50 flex pb-[env(safe-area-inset-bottom)] md:hidden"
           role="dialog"
           aria-modal="true"
           aria-label={t("list.title")}
-          style={{ background: "var(--chat-surface)", color: "var(--chat-text)" }}
+          onClick={(event) => { if (event.target === event.currentTarget) setListOpen(false); }}
           onKeyDown={(event) => { if (event.key === "Escape") setListOpen(false); }}
         >
           <ConversationList

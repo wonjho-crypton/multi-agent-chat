@@ -57,7 +57,7 @@ export function Mascot({ runs, conversationId, justFinished, onOpenConversation 
   }, [open]);
 
   return (
-    <div ref={rootRef} className="relative -mx-1.5 shrink-0 sm:mx-0">
+    <div ref={rootRef} className="-mx-1.5 shrink-0 sm:mx-0">
       <button
         ref={buttonRef}
         type="button"
@@ -65,7 +65,7 @@ export function Mascot({ runs, conversationId, justFinished, onOpenConversation 
         aria-haspopup="dialog"
         aria-expanded={open}
         title={label}
-        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md transition-opacity duration-150 hover:opacity-80 active:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-10 sm:min-w-10"
+        className="relative inline-flex min-h-11 min-w-11 items-center justify-center rounded-md transition-opacity duration-150 hover:opacity-80 active:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--chat-focus)] sm:min-h-10 sm:min-w-10"
       >
         <span role="img" aria-label={label} data-mascot={state} data-pose={pose} className="relative block size-8 rounded-full sm:size-9" style={{ background: "var(--chat-surface-muted)", boxShadow: "inset 0 0 0 1px var(--chat-border)" }}>
           <span className="mascot-body">
@@ -93,7 +93,7 @@ export function Mascot({ runs, conversationId, justFinished, onOpenConversation 
         <div
           role="dialog"
           aria-label={t("mascot.runs")}
-          className="absolute left-0 top-full z-50 mt-1 max-h-[60dvh] w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto rounded-lg border p-1"
+          className="absolute left-2 top-full z-50 mt-1 max-h-[60dvh] w-[min(20rem,calc(100%-1rem))] overflow-y-auto rounded-lg border p-1"
           style={{ background: "var(--chat-surface)", borderColor: "var(--chat-border)", boxShadow: "var(--chat-shadow)" }}
         >
           {runs.length === 0 ? (

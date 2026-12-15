@@ -204,7 +204,7 @@ export function FilePreviewPanel({ target, onClose }: { target: PreviewTarget; o
       data-role="file-preview"
       onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } }}
       onCancel={(event) => { event.preventDefault(); onClose(); }}
-      className="fixed inset-0 z-50 m-0 h-full max-h-none w-full min-w-0 max-w-none flex-col overflow-hidden p-0 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] open:flex md:static md:z-auto md:w-[clamp(20rem,38vw,44rem)] md:shrink-0 md:border-l md:pt-0"
+      className="fixed inset-0 z-50 m-0 h-full max-h-none w-full min-w-0 max-w-none flex-col overflow-hidden p-0 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] open:flex md:static md:z-auto md:w-[clamp(20rem,38vw,44rem)] md:shrink-0 md:border-l md:px-0 md:pt-0"
       style={{ borderColor: "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
     >
       <div className="flex min-h-12 shrink-0 items-center gap-1 border-b px-2" style={{ borderColor: "var(--chat-border)" }}>

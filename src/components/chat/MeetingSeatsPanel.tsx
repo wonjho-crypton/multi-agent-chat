@@ -296,7 +296,7 @@ export function MeetingSeatsButton({
             role="dialog"
             aria-label={title}
             tabIndex={-1}
-            className="fixed inset-x-0 bottom-0 z-50 flex max-h-[75dvh] min-w-0 flex-col gap-1 rounded-t-xl border-t px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1 shadow-[var(--chat-shadow)] focus:outline-none sm:absolute sm:inset-x-auto sm:bottom-auto sm:right-3 sm:top-full sm:z-40 sm:mt-1 sm:max-h-[min(70vh,28rem)] sm:w-[min(26rem,calc(100%-1.5rem))] sm:rounded-lg sm:border sm:pb-2 md:right-5"
+            className="fixed left-[env(safe-area-inset-left)] right-[env(safe-area-inset-right)] bottom-0 z-50 flex max-h-[75dvh] min-w-0 flex-col gap-1 rounded-t-xl border-t px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1 shadow-[var(--chat-shadow)] focus:outline-none sm:absolute sm:inset-x-auto sm:bottom-auto sm:right-3 sm:top-full sm:z-40 sm:mt-1 sm:max-h-[min(70vh,28rem)] sm:w-[min(26rem,calc(100%-1.5rem))] sm:rounded-lg sm:border sm:pb-2 md:right-5"
             style={{ borderColor: editingSeat ? SOFT_ACCENT_BORDER : "var(--chat-border)", background: "var(--chat-surface)", color: "var(--chat-text)" }}
           >
             <div className="flex min-w-0 shrink-0 items-center gap-1">

@@ -223,7 +223,7 @@ export function ConversationList({
             </button>
             {onCollapse && (
               <button type="button" onClick={onCollapse} className={ICON_BUTTON} style={{ color: "var(--chat-text-muted)" }} aria-label={t("list.collapse")} title={t("list.collapseShort")}>
-                <ChevronsRight aria-hidden="true" className="h-3.5 w-3.5" />
+                <ChevronsRight aria-hidden="true" className="session-chevron h-3.5 w-3.5" />
               </button>
             )}
             {onClose && (

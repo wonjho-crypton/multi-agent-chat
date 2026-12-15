@@ -6,7 +6,11 @@ import { serverTheme } from "@/lib/chat/settings";
 import "./globals.css";
 
 export async function generateMetadata(): Promise<Metadata> {
-  return { title: APP_NAME, description: tIn(await pageLanguage(), "app.description") };
+  return {
+    title: APP_NAME,
+    description: tIn(await pageLanguage(), "app.description"),
+    appleWebApp: { capable: true, title: APP_NAME, statusBarStyle: "default" },
+  };
 }
 
 export const viewport: Viewport = {
@@ -23,7 +27,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   const theme = serverTheme();
   return (
     <html lang={lang} data-theme={theme}>
-      <body className="h-dvh overflow-hidden overscroll-none pt-[env(safe-area-inset-top)] font-sans antialiased">{children}</body>
+      <body className="h-dvh overflow-hidden overscroll-none app-safe-frame font-sans antialiased">{children}</body>
     </html>
   );
 }

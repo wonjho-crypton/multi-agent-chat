@@ -1295,7 +1295,7 @@ export function SettingsPanel({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex min-w-0 flex-col pt-[env(safe-area-inset-top)]"
+      className="app-safe-frame fixed inset-0 z-50 flex min-w-0 flex-col"
       role="dialog"
       aria-modal="true"
       aria-label={t("settings.title")}

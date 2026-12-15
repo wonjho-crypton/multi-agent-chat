@@ -51,9 +51,13 @@ The picture next to a tool name is a logo that points to that tool (Claude Code,
 - With two or more answers, you can pick one tool to synthesize them.
 - You can attach images and files (PDF, office documents, text files). Tools receive the file path; model services receive only the contents of text files.
 
+### Phones and touch screens
+
+Use the list button at the top left of a narrow screen to open conversations and meetings. On a wide touch screen, the arrows collapse and expand the conversation list on the left. On iPhone, use Safari’s Share menu to add the site to your Home Screen with the waving mascot icon. If the old icon persists, add the same address again.
+
 ### Meeting
 
-- In "Meeting room" in the list on the right, choose only the participants and open the room. The topic is the first message you send in the room.
+- In "Meeting room" in the conversation list, choose only the participants and open the room. The topic is the first message you send in the room.
 - Participants speak once each in seat order, and then it is your turn. Sending a message runs one more round.
 - Press a seat in the participant row to turn it off or on. A seat that is off does not speak in that round.
 - The small button at the end of the participant row changes the speaking order and each seat's tool and model, also during a meeting. The order changes from the seats that have not spoken yet once the current remark ends, and the model from that seat's next remark. When a remark fails because a limit is used up and the meeting stops, change that seat to another model and press "Resume" to run that turn again.
@@ -179,7 +183,7 @@ The default location is `~/.multi-agent-chat/` (if the old-name folder `~/.multi
 - `runs/`: output files of running tools
 - `settings.json`: values saved on the settings screen (file mode 0600). If you saved a service's API key, it is in this file as it is.
 
-To delete one chat, press the trash icon at the end of its row in the list on the right. That chat's records, files attached only to that chat, run output files and the work folder of a steps run are deleted. A meeting's work folder and the files in it are kept (only an empty folder is removed). When asking whether to delete, the row says how many files were made and whether they are kept or deleted too. A chat that is answering or a meeting that is running can be deleted after it is stopped. Files also attached to other chats, and session records the command-line tools keep on their own side, are not deleted.
+To delete one chat, press the trash icon at the end of its row in the conversation list. That chat's records, files attached only to that chat, run output files and the work folder of a steps run are deleted. A meeting's work folder and the files in it are kept (only an empty folder is removed). When asking whether to delete, the row says how many files were made and whether they are kept or deleted too. A chat that is answering or a meeting that is running can be deleted after it is stopped. Files also attached to other chats, and session records the command-line tools keep on their own side, are not deleted.
 
 To delete everything, stop the server and delete this folder.
 

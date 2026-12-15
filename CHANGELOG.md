@@ -2,11 +2,15 @@
 
 ## Unreleased
 
+- The Home Screen uses the waving mascot. Touch screens put conversations on the left and reserve space for side status bars. Re-add existing shortcuts if the previous icon persists. Chats and settings need no migration.
+
 - Enable a relay when creating an agent meeting. The facilitator assigns work, reviews the files and may request one revision. Existing meetings keep their settings. No migration is required.
 
 - Sending a message mid-answer stops unfinished meeting responses and resumes the same seats with the correction. In open meetings, use the separate queue button to ask a later question. Queued questions survive stop and resume. Existing rooms need no migration.
 
 ### 한국어
+
+- 홈 화면 아이콘에 손을 흔드는 캐릭터를 적용했습니다. 터치 화면에서 대화 목록을 왼쪽에 배치하고 상태 표시줄이 차지하는 공간을 비웠습니다. 이전 아이콘이 남으면 홈 화면에 다시 추가하세요. 대화와 설정은 그대로 유지됩니다.
 
 - 에이전트 회의에서 릴레이 실행을 선택하면 간사가 팀장으로서 결론을 작업으로 나누고 결과 파일을 검토합니다. 보완은 한 번까지 자동으로 진행합니다. 기존 회의 설정과 기록은 유지됩니다.
 
