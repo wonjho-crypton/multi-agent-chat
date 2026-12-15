@@ -890,7 +890,7 @@ export function MeetingBar({
   const remember = isAutoRunning(meeting) && (ready || state === "running");
   const canWrite = !continuingTeam && !meeting.auto?.execute && !pipeline && !none && !(remember && (directSeat || chair?.off || directBusy)) && (remember || (!ready && state !== "running"));
   // 입력칸에 적는 것: 주제를 받기 전에는 주제(과제), 그 뒤에는 내 발언(지시). 열린 회의는 채팅처럼 "글".
-  const kind = ready ? (pipeline ? "task" : "topic") : pipeline ? "instruction" : open ? "message" : "remark";
+  const kind = ready ? (pipeline ? "task" : "topic") : pipeline || continuingTeam ? "instruction" : open ? "message" : "remark";
   const noun = t(`remark.noun.${kind}`);
   const sendLabel = sending ? t("send.sending") : retrying ? t("send.retry") : ready ? t("send.start") : intervene ? t("send.correct") : open ? t("send.send") : noun;
   const sendTitle = retrying ? t(`remark.retry.${kind}`) : ready ? t(`remark.start.${kind}`) : intervene ? t("send.correct") : open ? t("send.send") : t(`remark.send.${kind}`);
@@ -935,10 +935,16 @@ export function MeetingBar({
               : chair.off ? t("meeting.membersOnly") : null}</span>
           </div>
         )}
+        {!!meeting.auto?.changes?.length && (
+          <details className="max-h-[16dvh] overflow-auto text-xs leading-5 [overflow-wrap:anywhere]" style={{ color: "var(--chat-text-secondary)" }}>
+            <summary className="cursor-pointer py-1 font-medium">{t("team.changes")} · {meeting.auto.changes.length}</summary>
+            {meeting.auto.changes.map((change, i) => <div key={i}>{change}</div>)}
+          </details>
+        )}
         {meeting.team && (
           <details className="max-h-[22dvh] overflow-y-auto rounded-lg px-2 text-xs leading-5 [overflow-wrap:anywhere]" style={{ background: "var(--chat-surface-muted)" }}>
             <summary className="cursor-pointer py-2 font-medium transition-opacity hover:opacity-80 active:opacity-70 focus-visible:outline-2">
-              {meeting.team.phase === "plan" ? t("team.plan") : meeting.team.phase === "review" ? t("team.review") :
+              {meeting.team.phase === "reassign" ? t("team.reassign") : meeting.team.phase === "plan" ? t("team.plan") : meeting.team.phase === "review" ? t("team.review") :
                 meeting.team.phase === "done" ? t("team.done") : t("team.work") + " " + (meeting.team.index + 1) + "/" + meeting.team.steps.length + " · " + meeting.team.steps[meeting.team.index]?.name}
             </summary>
             <ol className="pb-2">

@@ -597,7 +597,7 @@ export function buildCliCommand(
   }
   if (target === "hermes") {
     // 비대화형(-q + stream-json)은 답하고 끝난다. --source 는 Hermes 의 세션 목록에서 이 앱이 연 대화를 가린다.
-    const args = ["chat", "-q", prompt, "--format", "stream-json", "--in", cwd, "--source", "multi-agent-chat"];
+    const args = ["chat", "-q", prompt, "--format", "stream-json", "--in", cwd, "--source", "tool"];
     if (options.model) args.push("-m", options.model);
     if (options.effort) args.push("--reasoning", options.effort);
     if (resumeSessionId) args.push("--resume", resumeSessionId);

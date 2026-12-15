@@ -355,6 +355,7 @@ export function MeetingSetup({
   });
   const [goal, setGoal] = useState("");
   const [execute, setExecute] = useState(false);
+  const [workers, setWorkers] = useState<SeatDraft[]>([]);
   const [rules, setRules] = useState("");
   const [maxRounds, setMaxRounds] = useState<number>(MEETING_LIMITS.autoDefaultRounds);
   // 시작을 눌렀는데 목표가 비어 있었다 — 그때부터 칸 아래에 알린다.
@@ -385,7 +386,7 @@ export function MeetingSetup({
   const stepsReady = steps.length >= MEETING_LIMITS.minSeats && steps.length <= MEETING_LIMITS.maxSeats && steps.every((step) => infoOf(step.target)?.available);
   // 단계 진행은 맡을 일이 비어 있어도 버튼을 잠그지 않는다 — 누르면 빈 칸으로 데려간다.
   const autoOn = auto && !pipeline;
-  const goalMissing = goalCheck && !goal.trim();
+  const goalMissing = !execute && goalCheck && !goal.trim();
   // 자동 회의는 목표가 비어 있어도 버튼을 잠그지 않는다 — 누르면 목표 칸으로 데려간다. 간사 모델은 쓸 수 있어야 한다.
   const canStart = (pipeline ? stepsReady : seatsReady && (!autoOn || infoOf(facilitator.target)?.available === true)) && !starting;
   const choice: ModeChoice = pipeline ? "pipeline" : autoOn ? "auto" : "meeting";
@@ -456,7 +457,7 @@ export function MeetingSetup({
       onStart({ mode: "pipeline", seats: steps.map((step) => toMeetingSeatInput(infoOf(step.target), step)) }, lead || undefined);
       return;
     }
-    if (autoOn && !goal.trim()) {
+    if (autoOn && !execute && !goal.trim()) {
       setGoalCheck(true);
       goalRef.current?.focus();
       return;
@@ -470,7 +471,7 @@ export function MeetingSetup({
       onStart({
         seats: seatInputs,
         facilitator: { type: "seat", seat: toMeetingSeatInput(infoOf(facilitator.target), facilitator) },
-        auto: { goal: goal.trim(), ...(execute ? { execute: true } : {}), ...(rulesText ? { rules: rulesText } : {}), maxRounds },
+        auto: { goal: goal.trim(), ...(execute ? { execute: true, workers: workers.map(w => toMeetingSeatInput(infoOf(w.target), w)) } : {}), ...(rulesText ? { rules: rulesText } : {}), maxRounds },
       });
       return;
     }
@@ -712,9 +713,9 @@ export function MeetingSetup({
             value={goal}
             onChange={(event) => setGoal(event.target.value)}
             maxLength={MEETING_LIMITS.maxGoalChars}
-            placeholder={t("setup.goalExample")}
+            placeholder={t(execute ? "team.mission" : "setup.goalExample")}
             aria-label={t("meeting.goal")}
-            aria-required="true"
+            aria-required={!execute}
             aria-invalid={goalMissing || undefined}
             aria-describedby={goalMissing ? "mmc-auto-goal-error" : undefined}
             className={FIELD_CLASS}
@@ -835,6 +836,35 @@ export function MeetingSetup({
           </p>
         )}
       </div>
+      )}
+
+      {autoOn && execute && (
+        <section aria-label={t("team.workers")} className="flex min-w-0 flex-col gap-2 border-t pt-4" style={{ borderColor: "var(--chat-border)" }}>
+          <h2 className={LABEL_CLASS}>{t("team.workers")} · {workers.length}/{MEETING_LIMITS.maxSeats}</h2>
+          <p className="text-xs leading-5" style={{ color: "var(--chat-text-secondary)" }}>{t("team.workerGuide")}</p>
+          {workers.map((worker, i) => {
+            const label = t("team.roleNo", { n: i + 1 });
+            return (
+              <div key={worker.key} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+                <SeatModelPicker targets={targets} value={worker} prefs={prefs} onOpenModels={onOpenModels} label={label}
+                  onChange={next => setWorkers(rows => rows.map(w => w.key === worker.key ? withModel(w, next) : w))} />
+                <input className={FIELD_CLASS + " col-span-2 row-start-2 sm:col-span-1 sm:row-auto"} aria-label={label + " · " + t("setup.role")}
+                  value={worker.role ?? ""} maxLength={MEETING_LIMITS.maxRoleChars} placeholder={t("team.workerRole")}
+                  onChange={event => { const role = event.target.value; setWorkers(rows => rows.map(w => w.key === worker.key ? { ...w, role } : w)); }} />
+                <button type="button" className={ICON_BUTTON} aria-label={t("setup.removeOf", { name: label })}
+                  onClick={() => setWorkers(rows => rows.filter(w => w.key !== worker.key))}><X size={14} /></button>
+              </div>
+            );
+          })}
+          <div className="flex min-w-0 flex-wrap gap-1">
+            {targets.filter(target => target.available).map(target => (
+              <button key={target.id} type="button" className={ICON_BUTTON + " gap-1 px-2 text-xs"} disabled={starting || workers.length >= MEETING_LIMITS.maxSeats}
+                onClick={() => { const row = withKey({ target: target.id, ...sanitizePreference(target, prefs[target.id]) }); setWorkers(rows => [...rows, row]); }}>
+                <Plus size={12} /> {target.label}
+              </button>
+            ))}
+          </div>
+        </section>
       )}
 
       {errorText && <p role="alert" className="break-words text-xs leading-5 [overflow-wrap:anywhere]" style={{ color: "var(--chat-warn)" }}>{errorText}</p>}

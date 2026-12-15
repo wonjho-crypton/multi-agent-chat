@@ -527,6 +527,8 @@ export type MeetingSpeak = "parallel" | "sequential";
 
 /** 자동 회의: 모델 간사가 목표와 규칙에 따라 바퀴마다 다음을 정하고(계속·결론) 끝까지 이끈다. */
 export interface MeetingAuto {
+  workers?: MeetingSeat[];
+  changes?: string[];
   execute?: boolean;
   /** 이 회의가 내야 할 결론(한두 줄). */
   goal: string;
@@ -548,6 +550,7 @@ export interface MeetingAuto {
 
 /** 회의를 만들 때의 자동 회의 설정. 간사가 모델 자리(facilitator.type "seat")일 때만 받는다. */
 export interface MeetingAutoInput {
+  workers?: MeetingSeatInput[];
   execute?: boolean;
   goal: string;
   rules?: string;
@@ -582,7 +585,9 @@ export interface MeetingWriter {
 }
 
 export interface TeamRelay {
-  phase: "plan" | "work" | "review" | "done";
+  phase: "plan" | "work" | "review" | "done" | "reassign";
+  recovery?: { from: string; reason: string; partial?: string; files: string[] };
+  correction?: string;
   decision: string;
   steps: { seatId: string; name: string; task: string; produce: boolean; runId?: string; written?: string[] }[];
   index: number;

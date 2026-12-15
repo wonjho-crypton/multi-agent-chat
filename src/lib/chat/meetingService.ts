@@ -1,4 +1,5 @@
-import { canMake } from "./teamRelay.ts";
+import { canMake, finishTeam } from "./teamRelay.ts";
+import { inventory, recoveredOutputs } from "./workFiles.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { resolveAttachmentIds } from "./attachments.ts";
@@ -87,13 +88,13 @@ function parseAuto(value: unknown): MeetingAuto | null {
   const raw = asObject(value);
   if (!raw) throw new ChatError(400, t("error.autoFormat"));
   const goal = cleanText(raw.goal, MEETING_LIMITS.maxGoalChars, t("field.goal"));
-  if (!goal) throw new ChatError(400, t("error.autoGoal"));
+  if (!goal && raw.execute !== true) throw new ChatError(400, t("error.autoGoal"));
   const rules = cleanText(raw.rules, MEETING_LIMITS.maxRulesChars, t("field.rules"));
   const maxRounds = raw.maxRounds === undefined || raw.maxRounds === null ? MEETING_LIMITS.autoDefaultRounds : raw.maxRounds;
   if (typeof maxRounds !== "number" || !Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MEETING_LIMITS.autoMaxRounds) {
     throw new ChatError(400, t("error.autoMaxRounds", { max: MEETING_LIMITS.autoMaxRounds }));
   }
-  return { goal, ...(raw.execute === true ? { execute: true } : {}), ...(rules ? { rules } : {}), maxRounds, on: true };
+  return { goal: goal ?? "", ...(raw.execute === true ? { execute: true } : {}), ...(rules ? { rules } : {}), maxRounds, on: true };
 }
 
 /** 자리 하나를 확인하고, 실제로 실행할 모델·강도를 채운다(모델을 꼭 골라야 하는 도구는 기본 모델을 적어 둔다 — 회의 도중 기본값이 바뀌어도 같은 모델로 돈다). */
@@ -180,6 +181,7 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
   // 바퀴 수와 간사를 모두 비우면 열린 회의다 — 채팅처럼 사용자 글마다 한 번씩 돈다.
   const open = !pipeline && (raw.rounds === undefined || raw.rounds === null) && (raw.facilitator === undefined || raw.facilitator === null);
   const auto = parseAuto(raw.auto);
+  if (auto?.execute && !auto.goal && topic) auto.goal = topic.slice(0, MEETING_LIMITS.maxGoalChars);
   if (auto && pipeline) throw new ChatError(400, t("error.pipelineNoAuto"));
   if (auto && asObject(raw.facilitator)?.type !== "seat") throw new ChatError(400, t("error.autoNeedsFacilitator"));
   const speak = parseSpeak(raw.speak);
@@ -210,7 +212,17 @@ export async function createMeeting(body: unknown): Promise<CreateMeetingRespons
     facilitator = { type: "seat", seat: { ...rest, id: FACILITATOR_SEAT_ID, name: nameSeats([rest])[0] } };
   } else throw new ChatError(400, t("error.facilitatorFormat"));
 
-  if (auto?.execute && !seats.some(canMake) && !(facilitator.type === "seat" && canMake(facilitator.seat))) {
+  const workerInput = asObject(raw.auto)?.workers;
+  if (workerInput !== undefined) {
+    if (!auto?.execute || !Array.isArray(workerInput) || workerInput.length > MEETING_LIMITS.maxSeats) {
+      throw new ChatError(400, t("team.workerFormat"));
+    }
+    const workers = [];
+    for (const row of workerInput) workers.push(await resolveSeat(row, infos));
+    const names = nameSeats(workers);
+    auto.workers = workers.map((s, i) => ({ ...s, id: "r" + (i + 1), name: names[i] }));
+  }
+  if (auto?.execute && !auto.workers?.some(canMake) && !seats.some(canMake) && !(facilitator.type === "seat" && canMake(facilitator.seat))) {
     throw new ChatError(400, t("team.needTools"));
   }
   const conversationId = randomUUID();
@@ -297,6 +309,7 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
   const wrongState = (allowed: string) => new ChatError(409, t("error.wrongState", { allowed }));
 
   if (current.team && current.team.phase !== "done" &&
+      !(current.state !== "running" && (action === "seatModel" || action === "seat")) &&
       action !== "stop" && action !== "resume" && !(action === "remark" && (raw.interrupt === true || current.state !== "running"))) {
     throw new ChatError(409, t("team.locked"));
   }
@@ -335,7 +348,7 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
         let kept = plan;
         for (const pending of running.flying) {
           const run = getRun(db, pending.runId);
-          if (pending.step.round !== kept.cursor.round || run?.status !== "done" || !run.text.trim()) continue;
+          if ((!kept.team && pending.step.round !== kept.cursor.round) || run?.status !== "done" || !run.text.trim()) continue;
           kept = applyFinishedStep(db, conversationId, kept, pending.step, run);
         }
         // 방어: 그래도 계획이 모르는 끝난 발언이 있으면 지나간 자리로 적는다.
@@ -513,13 +526,16 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
       const { target: _target, targetLabel: _label, model: _model, effort: _effort, ...kept } = seat;
       void _target; void _label; void _model; void _effort;
       const changed: MeetingSeat = { ...kept, target: resolved.target, ...(resolved.targetLabel ? { targetLabel: resolved.targetLabel } : {}), ...(resolved.model ? { model: resolved.model } : {}), ...(resolved.effort ? { effort: resolved.effort } : {}) };
+      if (plan.auto && plan.state === "error") delete changed.off;
       // 대상이 바뀌면 자동으로 붙었던 이름("Codex", "Codex 2")만 새 대상 이름으로 바꾼다. 사용자가 적은 이름은 그대로 둔다.
       if (seat.target !== changed.target && isAutoSeatName(seat.name, seatTargetLabel(seat))) {
         const others = seatId === FACILITATOR_SEAT_ID ? [] : [...plan.seats.filter((s) => s.id !== seatId).map((s) => s.name), ...(plan.writer?.seat && seatId !== WRITER_SEAT_ID ? [plan.writer.seat.name] : [])];
         changed.name = autoSeatName(seatTargetLabel(changed), others);
       }
       const next: StoredMeeting =
-        seatId === FACILITATOR_SEAT_ID
+        plan.auto?.workers?.some(s => s.id === seatId)
+          ? { ...plan, auto: { ...plan.auto, workers: plan.auto.workers.map(s => s.id === seatId ? changed : s) } }
+          : seatId === FACILITATOR_SEAT_ID
           ? { ...plan, facilitator: { type: "seat", seat: changed } }
           : seatId === WRITER_SEAT_ID
             ? { ...plan, writer: { ...plan.writer!, seat: changed } }
@@ -567,6 +583,7 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
         if (!text) throw new ChatError(400, plan.mode === "pipeline" ? t("error.taskMissing") : t("error.topicMissing"));
         const created = insertRemark(db, conversationId, text, clientRequestId, attachments);
         const next: StoredMeeting = { ...plan, topic: text, state: "running", cursor: { round: 1, index: 0 } };
+        if (next.auto?.execute && !next.auto.goal) next.auto = { ...next.auto, goal: text.slice(0, MEETING_LIMITS.maxGoalChars) };
         delete next.passed;
         delete next.roundPlan;
         delete next.note;
@@ -640,6 +657,21 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
       requireAgent(plan);
       if (plan.auto?.direct && seatOf(plan, plan.auto.direct)?.off) throw new ChatError(409, t("error.seatAgain"));
       if (plan.state !== "stopped" && plan.state !== "error") throw wrongState(t("state.only.stopped"));
+      // Old builds stopped when the first 500 paths obscured the downloads. Do not replay a completed step.
+      if (plan.state === "error" && plan.team?.phase === "work" && plan.workDir) {
+        const last = listRuns(db, conversationId).at(-1);
+        if (last?.meta?.stepNumber === plan.team.index + 1 && last.meta.seatId === plan.team.steps[plan.team.index]?.seatId) {
+          const files = inventory(plan.workDir);
+          const recovered = recoveredOutputs(last, files);
+          if (recovered.length) {
+            const resumed = finishTeam(next, { ...last, meta: { ...last.meta, files: recovered } }, files);
+            if (resumed.state === "running") {
+              writeMeeting(db, conversationId, resumed);
+              return;
+            }
+          }
+        }
+      }
     } else if (action === "next") {
       if (plan.state !== "waiting") throw wrongState(t("state.only.myTurn"));
     } else if (action === "more") {

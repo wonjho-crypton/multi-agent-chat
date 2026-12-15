@@ -1712,8 +1712,8 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     const blocked = await waitState(id, "error");
     assert.match(blocked.meeting!.note!, /필요한 형식/);
     assert.equal(calls().length, 5);
-    assert.match(calls()[1].join(" "), /제작은 회의 후/);
-    assert.match(calls()[3].join(" "), /최종 산출물과 확인 방법/);
+    assert.match(calls()[1].join(" "), /다음 릴레이 단계/);
+    assert.match(calls()[3].join(" "), /최종 산출물·검증 기준/);
     await meetings.meetingAction(id, { action: "remark", text: "HTML로 만들어", clientRequestId: rid() });
     await waitCalls(6);
     assert.match(calls()[5].join(" "), /HTML로 만들어/);
@@ -1987,41 +1987,83 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     assert.equal((await meetings.createMeeting({ seats, facilitator: fac, auto: { goal: "목표", maxRounds: 12 }, clientRequestId: rid() })).meeting.rounds, 12);
   });
 
-  it("자동 회의: 어느 자리든 실패하면 멈춘다. 모델을 바꾸고 이어서 하면 그 지점부터 자동 회의가 이어진다", async () => {
+  for (const mode of ["parallel", "sequential"]) {
+    it("자동 회의 실패 모델 쉼 후 자동 진행 · " + mode, async () => {
+      setMode("fail-claude");
+      decide(1, "시작", { next: "continue", mode, speakers: ["s1", "s2"] });
+      const created = await meetings.createMeeting({
+        topic: "선정", seats: [{ target: "claude" }, { target: "codex" }],
+        facilitator: { type: "seat", seat: { target: "codex" } },
+        auto: { goal: "검토", maxRounds: 1 }, clientRequestId: rid(),
+      });
+      const snap = await waitState(created.conversation.id, "done");
+      assert.equal(snap.meeting!.seats[0].off, true);
+      assert.equal(snap.runs.filter(r => r.meta?.seatId === "s2").length, 1);
+      assert.equal(snap.runs.at(-1)?.meta?.part, "conclude");
+      assert.match(snap.meeting!.auto!.changes!.join(" "), /한도/);
+    });
+  }
+  it("간사 실패 시 대행으로 교체하고 같은 회의를 계속한다", async () => {
+    setMode("fail-claude");
+    const created = await meetings.createMeeting({
+      topic: "선정", seats: [{ target: "codex" }, { target: "claude" }],
+      facilitator: { type: "seat", seat: { target: "claude" } },
+      auto: { goal: "검토", maxRounds: 1 }, clientRequestId: rid(),
+    });
+    const snap = await waitState(created.conversation.id, "done");
+    assert.equal(snap.runs[0].status, "error");
+    assert.equal(snap.runs[1].target, "codex");
+    assert.equal(snap.runs.at(-1)?.meta?.part, "conclude");
+    assert.match(snap.meeting!.auto!.changes!.join(" "), /간사/);
+  });
+  it("모든 모델 실패 시 반복하지 않고 교체 후 재개한다", async () => {
     setMode("fail");
     const created = await meetings.createMeeting({
-      topic: "신제품 출시",
-      seats: [{ target: "codex", name: "기획" }, { target: "claude", name: "개발" }],
-      facilitator: { type: "seat", seat: { target: "claude", name: "간사" } },
-      auto: { goal: "출시 여부를 정한다", maxRounds: 2 },
-      clientRequestId: rid(),
+      topic: "선정", seats: [{ target: "codex" }, { target: "claude" }],
+      facilitator: { type: "seat", seat: { target: "claude" } },
+      auto: { goal: "검토", maxRounds: 1 }, clientRequestId: rid(),
     });
     const id = created.conversation.id;
-    // 간사 자신이 실패해도 같다: 그 자리에서 멈춘다.
-    let snap = await waitState(id, "error");
-    assert.deepEqual(speakers(snap), ["1:f:open:error"]);
-    assert.match(snap.meeting!.note ?? "", /^간사: boom/);
-    assert.deepEqual(snap.meeting!.next, { round: 1, seatId: "f", part: "open" });
-    assert.equal(snap.meeting!.auto?.on, true);
-    assert.equal(snap.conversation.concluded, undefined);
-    await assert.rejects(meetings.meetingAction(id, { action: "more" }), bad(409, /에이전트 회의가 도는 중에는 바퀴를 더하지/));
-    // 이어서: 간사(claude)는 되고 참석자 기획(codex)이 실패한다 — 간사가 연 뒤 그 자리에서 멈춘다.
-    setMode("fail-codex");
-    await meetings.meetingAction(id, { action: "resume" });
-    snap = await waitState(id, "error");
-    assert.deepEqual(speakers(snap).slice(1), ["1:f:open:done", "1:s1:speak:error"]);
-    assert.match(snap.meeting!.note ?? "", /^기획: boom/);
-    assert.deepEqual(snap.meeting!.next, { round: 1, seatId: "s1", part: "speak" });
-    assert.equal(snap.meeting!.auto?.on, true);
-    // 실패한 자리의 도구를 바꾸고 이어서: 기획부터 다시 돌고, 간사가 다음을 정해 결론까지 간다(여는 말을 다시 하지 않는다).
-    await meetings.meetingAction(id, { action: "seatModel", seatId: "s1", target: "claude" });
+    const snap = await waitState(id, "error");
+    assert.equal(snap.runs.length, 2);
+    assert.match(snap.meeting!.note!, /대신 맡을/);
     setMode("normal");
+    await meetings.meetingAction(id, { action: "seatModel", seatId: "f", target: "codex" });
     await meetings.meetingAction(id, { action: "resume" });
-    snap = await waitState(id, "done");
-    assert.deepEqual(speakers(snap).slice(3), ["1:s1:speak:done", "1:s2:speak:done", "1:f:facilitate:done", "2:s1:speak:done", "2:s2:speak:done", "2:f:conclude:done"]);
-    assert.equal(snap.runs[3].target, "claude");
-    assert.equal(snap.meeting!.auto?.on, false);
-    assert.equal(snap.conversation.concluded, true);
+    assert.equal((await waitState(id, "done")).runs.at(-1)?.status, "done");
+  });
+
+  it("별도 릴레이 인력과 역할, 제작 중 한도 실패 후 팀장이 재배정, 회의 바퀴와 분리", async () => {
+    setMode("team-reassign");
+    decide(1, "논의 시작", { next: "continue", mode: "sequential", speakers: ["s1", "s2"] });
+    decide(5, JSON.stringify({ steps: [
+      { seatId: "r1", task: "제작", produce: true },
+      { seatId: "s2", task: "검수", produce: false },
+    ] }));
+    decide(7, JSON.stringify({ seatId: "s1", reason: "제작을 대신 수행" }));
+    decide(10, JSON.stringify({ approved: true, evidence: "검수", files: ["finished.html"] }));
+    const opened = await meetings.createMeeting({
+      seats: [{ target: "codex", name: "개발" }, { target: "codex", name: "검토" }],
+      facilitator: { type: "seat", seat: { target: "codex" } },
+      auto: { execute: true, workers: [{ target: "claude", role: "디자인" }], maxRounds: 1 },
+      clientRequestId: rid(),
+    });
+    const id = opened.conversation.id;
+    await meetings.meetingAction(id, { action: "remark", text: "미션", clientRequestId: rid() });
+    await waitCalls(8);
+    fs.writeFileSync(path.join(opened.meeting.workDir!, "finished.html"), "content");
+    fs.writeFileSync(path.join(fakeDir, "go"), "");
+    const snap = await waitState(id, "done");
+    assert.equal(snap.meeting!.auto!.goal, "미션");
+    assert.equal(snap.meeting!.auto!.workers![0].off, true);
+    assert.equal(snap.meeting!.auto!.ended!.rounds, 1);
+    assert.equal(snap.meeting!.team!.steps[0].seatId, "s1");
+    assert.equal(snap.runs.filter(r => !r.meta?.phase && r.target === "claude").length, 0);
+    assert.deepEqual(snap.runs.slice(4).map(r => r.meta?.phase), ["plan", "work", "reassign", "work", "work", "review"]);
+    assert.ok(snap.runs.slice(4).every(r => r.meta?.round === 0));
+    assert.match(calls()[4].join(" "), /디자인/);
+    assert.match(calls()[6].join(" "), /token limit/);
+    assert.equal(snap.meeting?.team?.phase, "done");
   });
 
   it("자동 회의: 중간에 보낸 글은 발언록에 들어가 간사가 반영한다. 결론을 정하는 동안 온 글이면 간사가 다시 정한다. 멈춤·쉼도 그대로다", async () => {

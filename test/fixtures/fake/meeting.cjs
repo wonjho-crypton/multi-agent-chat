@@ -28,6 +28,11 @@ const last = lastArgAfter("-o");
 const mode = read(path.join(D, "mode")).trim();
 const go = (name) => waitFile(path.join(D, name));
 const fail = (msg) => { err(msg + "\n"); process.exit(3); };
+if (mode === "team-reassign") {
+  if ([5, 7, 10].includes(n)) k = String(n);
+  if (n === 6) fail("token limit");
+  if (n === 8) go("go");
+}
 if (mode === "team") {
   if (n === 5 || n === 8) k = String(n);
   if (n === 6) go("go");

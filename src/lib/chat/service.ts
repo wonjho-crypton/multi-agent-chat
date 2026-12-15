@@ -1,4 +1,4 @@
-import { beginTeam, finishTeam, teamPrompt } from "./teamRelay.ts";
+import { beginTeam, finishTeam, recoverAgent, teamPrompt } from "./teamRelay.ts";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -73,7 +73,7 @@ import {
   waitForConversationEvent,
 } from "./runner.ts";
 import type { CliTarget } from "./cliStream.ts";
-import { listWorkFiles, openWorkFile, workFileBaseline, workFileMime } from "./workFiles.ts";
+import { inventory, listWorkFiles, openWorkFile, workFileBaseline, workFileMime } from "./workFiles.ts";
 import { buildLocalMessages, localModels } from "./localTool.ts";
 import { workRoot } from "./paths.ts";
 import type { LocalModelList } from "./openaiCompat.ts";
@@ -760,7 +760,7 @@ async function launch(runId: string): Promise<void> {
       }
       const revision = meeting.plan.revisionTurns?.includes(ctx.turn.seq);
       const previous = revision && ctx.runs.findLast(r => r.status === "interrupted" &&
-        r.meta?.seatId === mine.seatId && r.meta.round === mine.round && r.meta.part === mine.part);
+        r.meta?.seatId === mine.seatId && r.meta.round === mine.round && r.meta.part === mine.part && r.meta.phase === mine.phase && r.meta.stepNumber === mine.stepNumber);
       const instruction = revision ? [
         t("prompt.revise"),
         previous && previous.text ? previous.text.slice(-1200) : "",
@@ -882,7 +882,13 @@ function recordOnRun(db: ReturnType<typeof chatDb>, run: RunRow, text: string): 
 export function applyFinishedStep(db: ReturnType<typeof chatDb>, conversationId: string, plan: StoredMeeting, step: MeetingStep, run: RunRow): StoredMeeting {
   // 그 발언을 쓰는 동안 새 글이 왔는지는 발언이 붙은 질문으로 안다(시작할 때의 마지막 질문).
   if (plan.team && plan.team.phase !== "done") {
-    return finishTeam(plan, run, plan.workDir ? listWorkFiles(plan.workDir).files : []);
+    const next = finishTeam(plan, run, plan.workDir ? inventory(plan.workDir) : []);
+    if (next.state !== "error" || !next.note || ![t("team.badPlan"), t("team.missing"), t("team.badReview")].includes(next.note)) return next;
+    // One correction for malformed output. A repeated failure goes to a different model.
+    recordOnRun(db, run, next.note);
+    if (!plan.team.correction) return { ...next, state: "running", team: { ...plan.team, correction: next.note } };
+    const seat = seatOf(plan, step.seatId);
+    return seat ? recoverAgent(plan, seat, next.note, run) : next;
   }
   const turns = listTurns(db, conversationId);
   const fresh = turns[turns.length - 1]?.id === run.turnId;
@@ -966,12 +972,26 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
       dirty = true;
     }
 
+    function recover(before: StoredMeeting, step: MeetingStep, run: RunRow | null | undefined) {
+      if (!run || (!before.auto?.on && !before.team) || before.auto?.direct || before.mode === "pipeline" ||
+          run.status === "running" || run.status === "interrupted") return null;
+      const seat = seatOf(before, step.seatId);
+      if (!seat) return null;
+      const next = recoverAgent(before, seat, run.errorText || t("meeting.note.noAnswer"), run);
+      recordOnRun(db, run, next.note ?? next.auto?.changes?.at(-1) ?? t("team.reassign"));
+      return next;
+    }
     if (plan.pending) {
       if (live.has(plan.pending.runId)) return [];
       const last = getRun(db, plan.pending.runId);
       const step = plan.pending.step;
       if (last?.status === "done" && last.text.trim()) {
         plan = applyFinishedStep(db, conversationId, plan, step, last);
+        dirty = true;
+      } else if (last && (plan.auto?.on || plan.team) && !plan.auto?.direct && last.status !== "interrupted") {
+        const recovered = recover(plan, step, last);
+        if (!recovered) { save({ ...plan, state: "error", note: t("error.seatMissing") }); return []; }
+        plan = recovered;
         dirty = true;
       } else if (gone(last)) {
         plan = afterStep(plan, step);
@@ -998,13 +1018,14 @@ export function advanceMeeting(conversationId: string, options: { launch?: boole
         }
         const run = getRun(db, pending.runId);
         if (run?.status === "done" && run.text.trim()) plan = applyFinishedStep(db, conversationId, plan, pending.step, run);
+        else if (run && plan.auto?.on && run.status !== "interrupted") plan = recover(plan, pending.step, run) ?? plan;
         else if (gone(run)) plan = afterStep(plan, pending.step);
         else failed.push({ seatId: pending.step.seatId, name: run?.meta?.seatName ?? t("meeting.seatFallback"), text: run?.errorText || t("meeting.note.noAnswer"), interrupted: run?.status === "interrupted" });
         dirty = true;
       }
       plan = { ...plan, pendings: keep, failed };
     }
-    if (plan.team && plan.state !== "running") {
+    if ((plan.team || plan.state === "error") && plan.state !== "running") {
       save(plan);
       return [];
     }

@@ -32,10 +32,12 @@ export function isScriptName(name: string): boolean {
 }
 
 /** 작업 폴더의 자료. 최근에 바뀐 것부터, 스크립트는 끝에. 폴더가 없으면 빈 목록. more: 한도를 넘어 다 싣지 못했다. */
-export function listWorkFiles(dir: string): { files: ChatWorkFile[]; more: boolean } {
+export function listWorkFiles(dir: string, limit = MAX_FILES): { files: ChatWorkFile[]; more: boolean } {
   const files: ChatWorkFile[] = [];
   let visits = 0;
   let more = false;
+  // Shallow files from every output folder precede deep build and cache trees.
+  const pending = [{ relative: "", depth: 0 }];
   const walk = (relative: string, depth: number) => {
     let entries: fs.Dirent[];
     try {
@@ -43,17 +45,17 @@ export function listWorkFiles(dir: string): { files: ChatWorkFile[]; more: boole
     } catch {
       return;
     }
-    entries.sort((a, b) => (a.name < b.name ? -1 : 1));
+    entries.sort((a, b) => Number(a.isDirectory()) - Number(b.isDirectory()) || (a.name < b.name ? -1 : 1));
     for (const entry of entries) {
       if (isHiddenName(entry.name)) continue;
       visits += 1;
-      if (files.length >= MAX_FILES || visits > MAX_VISITS) {
+      if (visits > MAX_VISITS) {
         more = true;
         return;
       }
       const at = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (depth < MAX_DEPTH) walk(at, depth + 1);
+        if (depth < MAX_DEPTH) pending.push({ relative: at, depth: depth + 1 });
         else more = true;
       } else if (entry.isFile()) {
         try {
@@ -65,8 +67,11 @@ export function listWorkFiles(dir: string): { files: ChatWorkFile[]; more: boole
       }
     }
   };
-  walk("", 0);
-  return { files: sortWorkFiles(files), more };
+  for (const { relative, depth } of pending) {
+    walk(relative, depth);
+    if (visits > MAX_VISITS) break;
+  }
+  return { files: sortWorkFiles(files).slice(0, limit), more: more || files.length > limit };
 }
 
 function sortWorkFiles(files: ChatWorkFile[]): ChatWorkFile[] {
@@ -80,8 +85,13 @@ export type WorkFileBaseline = Record<string, string>;
 
 const signature = (file: Pick<ChatWorkFile, "size" | "mtime">) => `${file.size}:${file.mtime}`;
 
+// Inventory and verification must not be truncated by the display limit.
+export function inventory(dir: string): ChatWorkFile[] {
+  return listWorkFiles(dir, MAX_VISITS).files;
+}
+
 export function workFileBaseline(dir: string): WorkFileBaseline {
-  return Object.fromEntries(listWorkFiles(dir).files.map((file) => [nfc(file.path), signature(file)]));
+  return Object.fromEntries(inventory(dir).map((file) => [nfc(file.path), signature(file)]));
 }
 
 /** 답 본문에 이 파일의 이름이 적혀 있는지. 더 긴 이름의 뒷부분("요약.xlsx" 안의 "약.xlsx")은 세지 않는다. 링크의 %EC… 표기도 풀어서 본다. */
@@ -117,7 +127,15 @@ export function filesOfRun(run: FileRun, current: readonly ChatWorkFile[], mates
   const base = run.runtime.workFiles;
   if (!base) return [];
   const changedSince = (from: WorkFileBaseline) => current.filter((file) => from[nfc(file.path)] !== signature(file));
-  if (!run.meta?.parallel) return canMake ? changedSince(base).slice(0, MAX_RUN_FILES) : [];
+  if (!run.meta?.parallel) {
+    if (!canMake) return [];
+    const changed = changedSince(base);
+    if (run.meta?.phase && changed.length > MAX_RUN_FILES) {
+      const named = new Set(changed.filter(f => mentionsFile(run.text, f.name)));
+      changed.sort((a, b) => Number(named.has(b)) - Number(named.has(a)));
+    }
+    return changed.slice(0, MAX_RUN_FILES);
+  }
   const mine = canMake ? changedSince(base).filter((file) => mentionsFile(run.text, file.name)) : [];
   if (mates.some((mate) => mate.status === "running")) return mine.slice(0, MAX_RUN_FILES);
   // 마지막으로 끝났다: 차례가 시작된 때(가장 먼저 시작한 실행의 기준)부터 바뀐 것 가운데 남은 파일을 맡는다.
@@ -128,6 +146,17 @@ export function filesOfRun(run: FileRun, current: readonly ChatWorkFile[], mates
     .filter((file) => !taken.has(`${nfc(file.path)}|${signature(file)}`))
     .map((file) => ({ ...file, shared: true }));
   return [...mine, ...rest].slice(0, MAX_RUN_FILES);
+}
+
+/** A legacy truncated snapshot cannot establish ownership by absence alone.
+ * Only recover files named by the finished worker and written during that exact call. */
+export function recoveredOutputs(run: FileRun & Pick<ChatRun, "finishedAt">, files: ChatWorkFile[]) {
+  const baseline = run.runtime.workFiles;
+  if (!baseline || Object.keys(baseline).length < MAX_FILES || run.meta?.files?.length ||
+      run.status !== "done" || run.meta?.phase !== "work" || !run.finishedAt) return [];
+  const start = Date.parse(run.startedAt), finish = Date.parse(run.finishedAt);
+  return files.filter(f => f.size > 0 && f.mtime >= start && f.mtime <= finish &&
+    baseline[nfc(f.path)] !== signature(f) && mentionsFile(run.text, f.path)).slice(0, MAX_RUN_FILES);
 }
 
 // ── 내려받기 ──────────────────────────────────────────────────────────

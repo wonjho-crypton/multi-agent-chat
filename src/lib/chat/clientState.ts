@@ -234,7 +234,7 @@ export function applyMeetingResponse(state: ChatClientState, response: MeetingAc
 export function meetingSeat(meeting: ChatMeeting, seatId: string): MeetingSeat | undefined {
   if (meeting.facilitator.type === "seat" && meeting.facilitator.seat.id === seatId) return meeting.facilitator.seat;
   if (meeting.writer?.seat?.id === seatId) return meeting.writer.seat;
-  return meeting.seats.find((seat) => seat.id === seatId);
+  return meeting.seats.find((seat) => seat.id === seatId) ?? meeting.auto?.workers?.find(s => s.id === seatId);
 }
 
 /**
@@ -449,6 +449,12 @@ function autoMeetingStatusText(meeting: ChatMeeting, maxRounds: number): string 
  * 바퀴를 정해 둔 옛 회의: "2/3바퀴 · Codex 발언 중", "2/3바퀴 · 내 차례". 주제를 받기 전에는 바퀴를 쓰지 않는다.
  */
 export function meetingStatusText(meeting: ChatMeeting): string {
+  if (meeting.team) {
+    const { phase, steps, index } = meeting.team;
+    const label = phase === "work" ? t("team.work") + " " + (index + 1) + "/" + steps.length + " · " + steps[index]?.name
+      : phase === "plan" ? t("team.plan") : phase === "review" ? t("team.review") : phase === "reassign" ? t("team.reassign") : t("team.done");
+    return ["stopped", "error"].includes(meeting.state) ? label + " · " + t("meeting.status.stopped") : label;
+  }
   if (meeting.state === "ready") return t("meeting.status.waitingTopic");
   if (isOpenMeeting(meeting)) return openMeetingStatusText(meeting);
   const auto = isAutoMeeting(meeting) ? meeting.auto : undefined;
@@ -667,7 +673,8 @@ export function meetingCost(runs: readonly ChatRun[], seats?: readonly Pick<Meet
     entry.runs += 1;
     const turns = turnsByTarget.get(run.target);
     if (turns) {
-      if (typeof run.meta?.round === "number") turns.rounds.add(run.meta.round);
+      if (run.meta?.phase) turns.plain += 1;
+      else if (typeof run.meta?.round === "number") turns.rounds.add(run.meta.round);
       else turns.plain += 1;
     }
     const usage = run.usage;
@@ -784,7 +791,7 @@ export function meetingTranscript(state: ChatClientState): MeetingTranscriptItem
     let group: Extract<MeetingTranscriptItem, { type: "parallel" }> | null = null;
     let groupRound: number | undefined;
     for (const run of orderParallel(runsOfTurn(state, turn.id))) {
-      const runRound = run.meta?.round;
+      const runRound = run.meta?.phase ? undefined : run.meta?.round;
       const together = run.meta?.parallel === true && run.meta.part === "speak" && !pipeline;
       // 같은 동시 차례의 둘째 발언부터는 앞 묶음에 넣는다(구분선은 첫 발언 앞에 이미 놓였다).
       if (together && group && groupRound === runRound) {
@@ -854,9 +861,10 @@ export function groupMeetingDiscussions(items: MeetingTranscriptItem[], finished
  * 한 줄은 발언이 끝난 뒤에만 붙인다(쓰는 중에는 아직 정하지 않았다). 간사의 결정 발언이 아니면 null.
  */
 export function facilitatorDecisionView(run: Pick<ChatRun, "text" | "status" | "meta">): { text: string; next: string | null } | null {
-  if (run.meta?.phase && run.status === "done" && (run.meta.phase === "plan" || run.meta.phase === "review")) {
+  if (run.meta?.phase && run.status === "done" && (run.meta.phase === "plan" || run.meta.phase === "review" || run.meta.phase === "reassign")) {
     try {
       const data = JSON.parse(run.text.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, ""));
+      if (typeof data.seatId === "string") return { text: t("team.reassign") + " · " + data.seatId + " " + (data.reason ?? ""), next: null };
       if (Array.isArray(data.steps)) return { text: data.steps.map((s: { seatId: string; task: string }, i: number) => (i + 1) + ". " + s.seatId + " · " + s.task).join("\n"), next: null };
       if (typeof data.evidence === "string") return { text: [data.evidence, ...(Array.isArray(data.files) ? data.files : [])].join("\n"), next: null };
     } catch { /* Keep the original response visible when it cannot be parsed. */ }
@@ -885,7 +893,7 @@ export function autoMeetingResult(state: ChatClientState): AutoMeetingResult | n
   for (const turn of state.turns) {
     for (const candidate of runsOfTurn(state, turn.id)) {
       // 파일만 맡긴 작성의 화면 글은 "만든 파일" 안내라 결론이 아니다.
-      if (candidate.meta?.part === "conclude" && candidate.status === "done" && (candidate.meta.outputs?.includes("minutes") ?? true)) run = candidate;
+      if (!candidate.meta?.phase && candidate.meta?.part === "conclude" && candidate.status === "done" && (candidate.meta.outputs?.includes("minutes") ?? true)) run = candidate;
     }
   }
   return run ? { run, goal: meeting.auto!.goal, rounds: Math.max(meeting.auto!.ended.rounds, meeting.round) - (meeting.auto!.offset ?? 0) } : null;

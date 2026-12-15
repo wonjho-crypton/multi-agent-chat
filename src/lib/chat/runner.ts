@@ -33,7 +33,7 @@ import { withEstimatedCost, withServiceCost, type ServicePrice } from "./pricing
 import { LocalRequestError, scrub, streamChatCompletion, type LocalConfig, type LocalMessage } from "./openaiCompat.ts";
 import { findService } from "./settings.ts";
 import { MESSAGES, t } from "./i18n/index.ts";
-import { filesOfRun, listWorkFiles } from "./workFiles.ts";
+import { filesOfRun, inventory } from "./workFiles.ts";
 import { UnsupportedLauncherError, WINDOWS_COMMAND_LINE_LIMIT, WINDOWS_RUN_WRAPPER, commandLineLength, extraBinDirs, findBin, isRunnableFile, isWindows, killTree, launchSpec, readPath, storeAppBin, systemBinDirs, type Platform, writePath } from "./platform.ts";
 
 /**
@@ -505,7 +505,7 @@ function recordWorkFiles(db: DatabaseSync, runId: string): void {
     const { round, parallel } = run.meta;
     const mates = parallel ? listRuns(db, run.conversationId).filter((r) => r.id !== run.id && r.turnId === run.turnId && r.meta?.parallel && r.meta.round === round) : [];
     // 모델 서비스는 파일을 만들지 못한다 — 그 답에는 동시 차례에서 남은 파일만 붙는다.
-    const files = filesOfRun(run, listWorkFiles(dir).files, mates, !isServiceId(run.target));
+    const files = filesOfRun(run, inventory(dir), mates, !isServiceId(run.target));
     if (files.length) patchRun(db, runId, { meta: { ...run.meta, files } });
   } catch (error) {
     console.error("[chat] could not record work files", runId, error);

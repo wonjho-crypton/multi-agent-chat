@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { NO_SYMLINK, removeTemp, writeFakeCli } from "./fakeCli.ts";
 import type { ChatSnapshot, ChatWorkFile } from "../src/lib/chat/types.ts";
-import { filesOfRun, isHiddenName, listWorkFiles, mentionsFile, openWorkFile, workFileBaseline, workFileMime } from "../src/lib/chat/workFiles.ts";
+import { inventory, recoveredOutputs, filesOfRun, isHiddenName, listWorkFiles, mentionsFile, openWorkFile, workFileBaseline, workFileMime } from "../src/lib/chat/workFiles.ts";
 import { requestGuard } from "../src/lib/chat/requestGuard.ts";
 
 /** 회의에서 만든 자료: 목록·가려내기, 내려받기 보호, 가짜 도구로 도는 기록. 실제 모델은 부르지 않는다. */
@@ -53,6 +53,20 @@ describe("회의 자료 — 목록과 가려내기", () => {
     const found = listWorkFiles(dir);
     assert.equal(found.files.length, 500);
     assert.equal(found.more, true);
+    const before = workFileBaseline(dir);
+    assert.equal(Object.keys(before).length, 510);
+    fs.mkdirSync(path.join(dir, "zz-final"));
+    fs.writeFileSync(path.join(dir, "zz-final", "short.mp4"), "new");
+    const produced = filesOfRun({ id: "file", text: "", status: "done", startedAt: "1", runtime: { workFiles: before } }, inventory(dir));
+    assert.deepEqual(produced.map(f => f.path), ["zz-final/short.mp4"]);
+    const old = { id: "record", text: "[영상](./zz-final/short.mp4)", status: "done" as const,
+      startedAt: new Date(produced[0].mtime - 500).toISOString(), finishedAt: new Date(produced[0].mtime + 500).toISOString(),
+      meta: { phase: "work" as const, seatName: "작업", seatId: "s1", part: "speak" as const, round: 3, stepNumber: 2 },
+      runtime: { workFiles: before } };
+    assert.deepEqual(recoveredOutputs(old, inventory(dir)), produced);
+    assert.deepEqual(recoveredOutputs({ ...old, status: "error" }, inventory(dir)), []);
+    assert.deepEqual(recoveredOutputs({ ...old, text: "다른 파일" }, inventory(dir)), []);
+    assert.deepEqual(recoveredOutputs({ ...old, finishedAt: old.startedAt }, inventory(dir)), []);
   });
 
   it("답에 적힌 파일 이름: 절대 경로·링크 표기·풀어 쓴 한글도 알아보고, 다른 이름의 뒷부분은 세지 않는다", () => {

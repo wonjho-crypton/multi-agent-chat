@@ -98,10 +98,10 @@ export interface StoredMeeting {
   auto?: MeetingAuto;
 }
 
-export function seatOf(plan: Pick<StoredMeeting, "seats" | "facilitator" | "writer">, seatId: string): MeetingSeat | null {
+export function seatOf(plan: Pick<StoredMeeting, "seats" | "facilitator" | "writer" | "auto" | "team">, seatId: string): MeetingSeat | null {
   if (seatId === FACILITATOR_SEAT_ID) return plan.facilitator.type === "seat" ? plan.facilitator.seat : null;
   if (seatId === WRITER_SEAT_ID) return plan.writer?.seat ?? null;
-  return plan.seats.find((s) => s.id === seatId) ?? null;
+  return plan.seats.find((s) => s.id === seatId) ?? (plan.team ? plan.auto?.workers?.find(s => s.id === seatId) : null) ?? null;
 }
 
 /** 간사가 이끄는 회의의 결론을 쓸 자리: 자동 회의에서 작성자를 정해 두었으면 그 자리, 아니면 간사. */
@@ -120,7 +120,7 @@ export function beginAgentCycle(plan: StoredMeeting, offset: number, facilitator
   const next: StoredMeeting = {
     ...plan, state: "running", rounds: offset + (on ? maxRounds : 1),
     cursor: { round: offset + 1, index: 0 },
-    auto: { goal, ...(plan.auto.execute && !offset && on ? { execute: true } : {}), ...(rules ? { rules } : {}), maxRounds, on, ...(offset ? { offset } : {}),
+    auto: { goal, ...(plan.auto.execute && !offset && on ? { execute: true, workers: plan.auto.workers } : {}), ...(rules ? { rules } : {}), maxRounds, on, ...(offset ? { offset } : {}),
       ...(active.length === 1 ? { direct: active[0].id } : {}) },
   };
   delete next.team;
@@ -145,7 +145,7 @@ export function settle(input: StoredMeeting): { plan: StoredMeeting; step: Meeti
     const seatId = teamSeat(input.team);
     const seat = seatOf(input, seatId);
     if (!seat || seat.off) return { plan: { ...input, state: "error", note: t("team.badPlan") }, step: null };
-    return { plan: input, step: { seatId, part: input.team.phase === "review" ? "conclude" : "speak", round: input.rounds } };
+    return { plan: input, step: { seatId, part: input.team.phase === "review" ? "conclude" : "speak", round: 0 } };
   }
   const plan: StoredMeeting = { ...input, cursor: { ...input.cursor } };
   // 진행 중 간사를 쉬게 하면 이미 시작한 발언까지만 마치고 남은 참석자가 한 번씩 답한다.
@@ -723,11 +723,12 @@ function meetingPrompt(input: {
     [`${t("prompt.topic", { topic: plan.topic })}${input.topicExtra ? `\n${input.topicExtra}` : ""}`, auto ? t("prompt.goal", { goal: auto.goal }) : null, running?.rules ? t("prompt.rules", { rules: running.rules }) : null].filter(Boolean).join("\n"),
     `${t("prompt.participants")}\n${(direct ? [] : plan.seats).map((s) => seatLine(s, step.part === "conclude" && s.id === step.seatId)).join("\n")}\n${progress}`,
   ];
-  if (tools && plan.workDir) blocks.push(t("prompt.meeting.workDir", { dir: plan.workDir }));
+  if (tools && plan.workDir && !running?.execute) blocks.push(t("prompt.meeting.workDir", { dir: plan.workDir }));
   if (fitted.text) blocks.push(`${t("prompt.transcript")}\n${fitted.text}`);
   if (input.materials) blocks.push(input.materials);
   blocks.push(
     [
+      ...(auto?.changes?.slice(-4) ?? []),
       t("prompt.yourTurn"),
       step.seatId === WRITER_SEAT_ID
         ? t("prompt.you.writer", { name: seat.name })
@@ -743,7 +744,7 @@ function meetingPrompt(input: {
       t(auto && offset > 0 ? "prompt.auto.followup" : "prompt.userNote"),
       t("prompt.length", { limit }),
       ...(running && (step.part === "open" || step.part === "facilitate")
-        ? [t("prompt.auto.coordinate")]
+        ? [t("prompt.auto.coordinate"), ...(running.execute ? [t("team.decide")] : [])]
         : running?.execute ? [t("team.discuss")]
         : workRules(step, tools, making)),
     ].filter(Boolean).join("\n")

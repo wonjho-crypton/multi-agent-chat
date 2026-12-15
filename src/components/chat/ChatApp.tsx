@@ -578,6 +578,15 @@ function ChatScreen({
   // 단계 진행인지는 회의 상태가 와야 안다(대화 목록에는 방식이 없다).
   const isPipeline = isMeeting && isPipelineMeeting(meeting);
   const transcript = useMemo(() => (isMeeting ? meetingTranscript(state) : []), [isMeeting, state]);
+  const [viewDecision, setViewDecision] = useState<string | null>(null);
+  const team = meeting?.team;
+  const showRelay = !!team && viewDecision !== cid;
+  const visibleTranscript = useMemo(() => {
+    if (!team) return transcript;
+    const first = transcript.findIndex(item => item.type === "run" && item.run.meta?.phase);
+    if (first === -1) return showRelay ? [] : transcript;
+    return showRelay ? transcript.slice(first) : transcript.slice(0, first);
+  }, [team, transcript, showRelay]);
   // 끝난 자동 회의는 결론을 먼저 보이고 발언록을 접어 둔다.
   const autoResult = useMemo(() => (isMeeting ? autoMeetingResult(state) : null), [isMeeting, state]);
   const latestBySeat = useMemo(() => (isMeeting ? latestRunBySeat(state) : {}), [isMeeting, state]);
@@ -635,13 +644,15 @@ function ChatScreen({
   // 사용자가 맨 아래 근처에 있을 때만 새 글을 따라 내려간다.
   useEffect(() => {
     const el = scrollRef.current;
-    if (el && stickRef.current && !autoResult) el.scrollTop = el.scrollHeight;
-  }, [state, reconnecting, autoResult]);
+    if (el && stickRef.current && (showRelay || !autoResult)) el.scrollTop = el.scrollHeight;
+  }, [state, reconnecting, autoResult, showRelay]);
 
   // 긴 결론도 논의 단추와 첫 문장부터 읽는다. 다시 그릴 때 읽던 위치를 바꾸지 않는다.
   useEffect(() => {
-    if (autoResult?.run.id && scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [autoResult?.run.id]);
+    if (!scrollRef.current) return;
+    if (showRelay) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    else if (autoResult?.run.id) scrollRef.current.scrollTop = 0;
+  }, [autoResult?.run.id, showRelay]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -1296,7 +1307,19 @@ function ChatScreen({
           </button>
         </header>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {isMeeting && meeting && (
+          {team && (
+            <div className="flex min-w-0 items-center gap-2 border-b px-3 py-1" style={{ borderColor: "var(--chat-border)" }}>
+              {([false, true] as const).map(work => (
+                <button key={String(work)} type="button" aria-pressed={showRelay === work}
+                  className="min-h-11 rounded-lg px-3 text-xs font-semibold transition-colors hover:bg-[var(--chat-surface-muted)] active:opacity-70 focus-visible:outline-2"
+                  style={showRelay === work ? { background: "var(--chat-surface-muted)", color: "var(--chat-accent)" } : { color: "var(--chat-text-secondary)" }}
+                  onClick={() => setViewDecision(work ? null : cid)}>
+                  {t(work ? "team.relayStage" : "team.chair")}{work && team.steps.length ? " · " + team.index + "/" + team.steps.length : ""}
+                </button>
+              ))}
+            </div>
+          )}
+          {isMeeting && meeting && (!team || (meeting.state !== "running" && (!showRelay || meeting.state === "error"))) && (
             // 자리 줄과 아래 입력 줄은 같은 부모의 형제다. key 가 같으면 회의와 보통 대화를 오갈 때 옛 자리 줄이 화면에 남아 겹친다 — 이름을 나눈다.
             <MeetingSeatStrip
               key={`seats:${cid}`}
@@ -1335,7 +1358,7 @@ function ChatScreen({
               ) : (
                 <p role="status" className="text-xs" style={{ color: "var(--chat-text-secondary)" }}>{targetsError ?? t("status.modelsLoading")}</p>
               ))}
-              {isMeeting && <MeetingBody key={autoResult?.run.id ?? "transcript"} items={transcript} result={autoResult} cost={cost} targetInfo={targetInfo} now={now} pipeline={isPipeline} />}
+              {isMeeting && <MeetingBody key={autoResult?.run.id ?? "transcript"} items={visibleTranscript} result={showRelay ? null : autoResult} cost={team ? meetingCost(Object.values(state.runs).filter(r => !!r.meta?.phase === showRelay)) : cost} targetInfo={targetInfo} now={now} pipeline={isPipeline || showRelay} />}
               {!setupOpen && !isMeeting && state.turns.map((turn) => (
                 <TurnView
                   key={turn.id}

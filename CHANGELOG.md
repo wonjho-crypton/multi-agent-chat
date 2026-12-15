@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Discussion and relay work have separate views and assignments. Production does not consume discussion rounds. In facilitator-led meetings, failed models rest and the lead can hand off unfinished work. File checks now include work beyond the first 500 entries.
+- Hermes Agent uses the gateway’s supported tool integration source. No configuration or history migration is required.
+
 - The Home Screen uses the waving mascot. Touch screens put conversations on the left and reserve space for side status bars. Re-add existing shortcuts if the previous icon persists. Chats and settings need no migration.
 
 - Enable a relay when creating an agent meeting. The facilitator assigns work, reviews the files and may request one revision. Existing meetings keep their settings. No migration is required.
@@ -9,6 +12,9 @@
 - Sending a message mid-answer stops unfinished meeting responses and resumes the same seats with the correction. In open meetings, use the separate queue button to ask a later question. Queued questions survive stop and resume. Existing rooms need no migration.
 
 ### 한국어
+
+- 회의 결론과 릴레이 작업을 구분했습니다. 별도 담당자를 정할 수 있으며 제작은 회의 바퀴에 포함되지 않습니다. 에이전트 회의에서 실패한 모델은 쉬고, 미완료 작업은 팀장이 재배정합니다. 파일 목록 500개 이후의 결과물도 확인합니다.
+- Hermes Agent 호출 출처를 게이트웨이가 지원하는 tool로 수정했습니다. 설정과 대화 기록은 그대로 유지됩니다.
 
 - 홈 화면 아이콘에 손을 흔드는 캐릭터를 적용했습니다. 터치 화면에서 대화 목록을 왼쪽에 배치하고 상태 표시줄이 차지하는 공간을 비웠습니다. 이전 아이콘이 남으면 홈 화면에 다시 추가하세요. 대화와 설정은 그대로 유지됩니다.
 
