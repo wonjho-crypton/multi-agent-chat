@@ -3,13 +3,14 @@ import { inventory, recoveredOutputs } from "./workFiles.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { resolveAttachmentIds } from "./attachments.ts";
-import { appendEvent, getConversation, getMeetingPlan, getRun, getTurn, lastEventId, listRunningRuns, listRuns, nowIso, readTx, rowToTurn, touchConversation, tx, type Row } from "./db.ts";
+import { appendEvent, getConversation, getMeetingPlan, getRun, getTurn, lastEventId, listRunningRuns, listRuns, listTurns, nowIso, readTx, rowToTurn, touchConversation, tx, type Row } from "./db.ts";
 import { FACILITATOR_SEAT_ID, WRITER_SEAT_ID, beginAgentCycle, autoSeatName, isAutoSeatName, nameSeats, passedSeatIds, publicMeeting, reorderSeats, seatOf, seatTargetLabel, type StoredMeeting } from "./meetingPlan.ts";
 import { ensureTicker, notifyConversation, stopRun } from "./runner.ts";
 import {
   ChatError,
   advanceMeeting,
   applyFinishedStep,
+  checkTeamRun,
   findCreatingEventId,
   firstLineTitle,
   meetingWorkDir,
@@ -654,6 +655,19 @@ export async function meetingAction(conversationId: string, body: unknown): Prom
     delete next.pendings;
     delete next.failed;
     if (action === "resume") {
+      // A legacy review could exhaust all seats because the attachment preview omitted files.
+      // Only honor the latest completed review of this turn, against the current work directory.
+      if (plan.state === "error" && plan.team?.phase === "review" && plan.workDir) {
+        const last = listRuns(db, conversationId).at(-1);
+        if (last?.status === "done" && last.meta?.phase === "review" && last.meta.seatId === FACILITATOR_SEAT_ID &&
+            last.turnId === listTurns(db, conversationId).at(-1)?.id && !listRunningRuns(db, conversationId).length) {
+          const reviewed = checkTeamRun(db, conversationId, next, last);
+          if (reviewed.state === "done") {
+            writeMeeting(db, conversationId, reviewed);
+            return;
+          }
+        }
+      }
       requireAgent(plan);
       if (plan.auto?.direct && seatOf(plan, plan.auto.direct)?.off) throw new ChatError(409, t("error.seatAgain"));
       if (plan.state !== "stopped" && plan.state !== "error") throw wrongState(t("state.only.stopped"));

@@ -55,7 +55,8 @@ export function beginTeam(plan: StoredMeeting, decision: string): StoredMeeting 
   return { ...plan, state: "running", team: { phase: "plan", steps: [], index: 0, decision: decision.slice(-8000) } };
 }
 
-export function finishTeam(input: StoredMeeting, run: Run, files: ChatWorkFile[]): StoredMeeting {
+export function finishTeam(input: StoredMeeting, run: Run, files: ChatWorkFile[],
+  lookup?: (step: TeamRelay["steps"][number], number: number, missing: ChatWorkFile[]) => ChatWorkFile[]): StoredMeeting {
   const team = { ...input.team! };
   delete team.correction;
   const plan = { ...input };
@@ -104,6 +105,18 @@ export function finishTeam(input: StoredMeeting, run: Run, files: ChatWorkFile[]
   const review = readDecision(run.text);
   if (typeof review.approved !== "boolean" || typeof review.evidence !== "string" || !review.evidence.trim()) return stop(t("team.badReview"));
   const evidence = review.evidence.trim().slice(0, 2000);
+  if (lookup) {
+    // Look up only the requested paths and only in completed production runs for this team.
+    const requested = new Set(review.approved && Array.isArray(review.files) ? review.files : [review.fixFile]);
+    const candidates = files.filter(f => requested.has(f.path));
+    team.steps = team.steps.map((step, i) => {
+      if (!step.produce || !step.runId) return step;
+      const missing = candidates.filter(f => !step.written?.includes(f.path));
+      if (!missing.length) return step;
+      const extra = lookup(step, i + 1, missing).map(f => f.path);
+      return extra.length ? { ...step, written: [...(step.written ?? []), ...extra] } : step;
+    });
+  }
   if (!review.approved) {
     if (team.feedback) return stop(t("team.rejected") + " " + evidence);
     // The last writer may have prepared only a QA report. Send the actual artifact back to its producer.

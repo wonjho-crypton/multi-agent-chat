@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Final reviews check named files beyond the 50-attachment preview against production records. No migration required.
+
 - The lead can send a correction to the producer of a specific file. If a worker and the lead share a model, a failure now replaces both roles. Existing rooms need no migration.
 - Discussion and relay work have separate views and assignments. Production does not consume discussion rounds. In facilitator-led meetings, failed models rest and the lead can hand off unfinished work. File checks now include work beyond the first 500 entries.
 - Hermes Agent uses the gateway’s supported tool integration source. No configuration or history migration is required.
@@ -13,6 +15,8 @@
 - Sending a message mid-answer stops unfinished meeting responses and resumes the same seats with the correction. In open meetings, use the separate queue button to ask a later question. Queued questions survive stop and resume. Existing rooms need no migration.
 
 ### 한국어
+
+- 최종 검토 때 첨부 50개를 넘겨 누락된 파일도 제작 기록과 대조합니다. 기존 대화도 그대로 사용할 수 있습니다.
 
 - 팀장은 보완할 파일을 지정해 해당 제작자에게 수정을 맡길 수 있습니다. 간사와 작업자가 같은 모델이면 실패 시 두 역할을 모두 교체합니다. 기존 회의는 그대로 이어집니다.
 - 회의 결론과 릴레이 작업을 구분했습니다. 별도 담당자를 정할 수 있으며 제작은 회의 바퀴에 포함되지 않습니다. 에이전트 회의에서 실패한 모델은 쉬고, 미완료 작업은 팀장이 재배정합니다. 파일 목록 500개 이후의 결과물도 확인합니다.

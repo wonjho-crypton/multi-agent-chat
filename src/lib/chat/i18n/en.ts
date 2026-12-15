@@ -675,7 +675,7 @@ export const en: Record<MessageKey, string> = {
   "team.reviewPrompt": "As lead, check the requested deliverables and test evidence. Require gameplay checks for games and playback, audio and visual checks for videos. Return approved=false with concrete fixes in evidence for unverified work or a plan alone. Use only relative final file paths from production steps. On rejection, use fixFile to send the main defective file back to its producer. Use one path from steps[].written, or omit fixFile if none applies. Return only one of these two JSON objects.",
   "team.badPlan": "Invalid lead assignment. Check participants and production steps, then resume planning.",
   "team.badReview": "Invalid lead review. Resume to retry the review.",
-  "team.missing": "No matching output file was verified. Paused at this step.",
+  "team.missing": "Check that the relative file paths match outputs from the production steps.",
   "team.rejected": "Review failed.",
   "team.fix": "Address the review and retest the output.",
   "send.correct": "Interrupt now",

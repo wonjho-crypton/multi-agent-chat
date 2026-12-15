@@ -73,7 +73,7 @@ import {
   waitForConversationEvent,
 } from "./runner.ts";
 import type { CliTarget } from "./cliStream.ts";
-import { inventory, listWorkFiles, openWorkFile, workFileBaseline, workFileMime } from "./workFiles.ts";
+import { inventory, verifiedStepOutputs, MAX_RUN_FILES, listWorkFiles, openWorkFile, workFileBaseline, workFileMime } from "./workFiles.ts";
 import { buildLocalMessages, localModels } from "./localTool.ts";
 import { workRoot } from "./paths.ts";
 import type { LocalModelList } from "./openaiCompat.ts";
@@ -875,6 +875,15 @@ function recordOnRun(db: ReturnType<typeof chatDb>, run: RunRow, text: string): 
   appendEvent(db, run.conversationId, run.id, { type: "run.finished", run: publicRun(getRun(db, run.id)!) });
 }
 
+/** Recheck a stored review without dispatching a model or writing another run. */
+export function checkTeamRun(db: ReturnType<typeof chatDb>, conversationId: string, plan: StoredMeeting, run: RunRow) {
+  return finishTeam(plan, run, plan.workDir ? inventory(plan.workDir) : [], (step, number, missing) => {
+    if (!step.runId || (step.written?.length ?? 0) < MAX_RUN_FILES) return [];
+    const source = getRun(db, step.runId);
+    return source?.conversationId === conversationId ? verifiedStepOutputs(source, step, number, missing) : [];
+  });
+}
+
 /**
  * 끝난(done, 답 있음) 발언 하나를 계획에 반영한다(트랜잭션 안). 진행 타이머와 "멈춤"이 같은 길로 쓴다.
  * 자동 회의의 간사 발언은 결정을 읽어 다음을 정하고, 그 밖의 발언은 차례를 넘긴다.
@@ -882,7 +891,7 @@ function recordOnRun(db: ReturnType<typeof chatDb>, run: RunRow, text: string): 
 export function applyFinishedStep(db: ReturnType<typeof chatDb>, conversationId: string, plan: StoredMeeting, step: MeetingStep, run: RunRow): StoredMeeting {
   // 그 발언을 쓰는 동안 새 글이 왔는지는 발언이 붙은 질문으로 안다(시작할 때의 마지막 질문).
   if (plan.team && plan.team.phase !== "done") {
-    const next = finishTeam(plan, run, plan.workDir ? inventory(plan.workDir) : []);
+    const next = checkTeamRun(db, conversationId, plan, run);
     if (next.state !== "error" || !next.note || ![t("team.badPlan"), t("team.missing"), t("team.badReview")].includes(next.note)) return next;
     // One correction for malformed output. A repeated failure goes to a different model.
     recordOnRun(db, run, next.note);

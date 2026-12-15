@@ -1698,6 +1698,38 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     assert.equal(finishTeam(retry, reject, [file]).state, "error");
   });
 
+  it("첨부 50개 밖 최종 파일은 해당 단계의 실제 변경 기록과 지시로 대조한다", async () => {
+    const { beginTeam, finishTeam } = await import("../src/lib/chat/teamRelay.ts");
+    const opened = await meetings.createMeeting({
+      seats: [{ target: "codex" }, { target: "claude" }],
+      facilitator: { type: "seat", seat: { target: "codex" } },
+      auto: { goal: "제작", execute: true }, clientRequestId: rid(),
+    });
+    const start = beginTeam(db.getMeetingPlan(db.chatDb(), opened.conversation.id)!, "제작");
+    const preview = Array.from({ length: 50 }, (_, i) => ({
+      name: i + ".png", path: i + ".png", size: 12, mtime: 1030,
+    }));
+    const script = { name: "script.txt", path: "script.txt", size: 23, mtime: 1080 };
+    const run = { id: rid(), status: "done" as const, text: "완료",
+      startedAt: new Date(1000).toISOString(), finishedAt: new Date(1100).toISOString(),
+      meta: { phase: "work" as const, stepNumber: 1, round: 0, part: "speak" as const, seatId: "s1", seatName: "제작", files: preview },
+      runtime: { workFiles: {} } };
+    const check = { ...start, team: { ...start.team!, phase: "review" as const, index: 1, steps: [
+      { seatId: "s1", name: "제작", task: "script.txt 작성", produce: true, runId: run.id, written: preview.map(f => f.path) },
+    ] } };
+    const approval = { id: rid(), status: "done" as const, text: JSON.stringify({ approved: true, evidence: "검수", files: [script.path] }) };
+    assert.equal(finishTeam(check, approval, [script]).state, "error");
+    const { verifiedStepOutputs } = await import("../src/lib/chat/workFiles.ts");
+    const ok = finishTeam(check, approval, [script], (step, n, missing) => verifiedStepOutputs(run, step, n, missing));
+    assert.equal(ok.state, "done");
+    assert.equal(ok.team!.steps[0].written!.length, 51);
+    const step = check.team.steps[0];
+    assert.deepEqual(verifiedStepOutputs(run, step, 1, [{ ...script, mtime: 999 }]), []);
+    assert.deepEqual(verifiedStepOutputs({ ...run, status: "error" }, step, 1, [script]), []);
+    assert.deepEqual(verifiedStepOutputs({ ...run, runtime: { workFiles: { "script.txt": "23:1080" } } }, step, 1, [script]), []);
+    assert.deepEqual(verifiedStepOutputs(run, step, 2, [script]), []);
+  });
+
   it("검수 보고서를 쓴 모델 대신 보완할 파일의 제작자에게 돌려주고 중복 간사도 쉰다", async () => {
     const { beginTeam, finishTeam, recoverAgent } = await import("../src/lib/chat/teamRelay.ts");
     const opened = await meetings.createMeeting({
@@ -1775,6 +1807,16 @@ describe("회의실 — 진행 흐름(가짜 CLI)", () => {
     const snap = await waitState(id, "done");
     assert.deepEqual(snap.runs.slice(4).map(r => [r.meta?.seatId, r.meta?.phase]), [["f", "plan"], ["s2", "work"], ["s1", "work"], ["f", "review"]]);
     assert.equal(snap.meeting?.team?.phase, "done");
+    // An upgrade can validate an already accepted review after the old preview limit stopped it.
+    const prior = db.getMeetingPlan(db.chatDb(), id)!;
+    const before = calls().length;
+    db.tx(d => db.saveMeetingPlan(d, id, { ...prior, state: "error", team: {
+      ...prior.team!, phase: "review", files: undefined, evidence: undefined,
+    } }));
+    await meetings.meetingAction(id, { action: "resume" });
+    const rechecked = await waitState(id, "done");
+    assert.equal(calls().length, before);
+    assert.deepEqual(rechecked.meeting?.team?.files, ["result.txt"]);
     assert.deepEqual(snap.meeting?.team?.files, ["result.txt"]);
     assert.match(calls()[6].join(" "), /result.txt/);
     assert.match(calls()[7].join(" "), /검토/);

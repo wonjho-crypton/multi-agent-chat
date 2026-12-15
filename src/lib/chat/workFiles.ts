@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { ChatRun, ChatWorkFile } from "./types.ts";
+import type { ChatRun, ChatWorkFile, TeamRelay } from "./types.ts";
 
 /**
  * 회의·단계 진행의 작업 폴더에 있는 자료: 목록, 발언 하나가 만들거나 바꾼 것 가려내기, 내려받기 경로 확인.
@@ -146,6 +146,20 @@ export function filesOfRun(run: FileRun, current: readonly ChatWorkFile[], mates
     .filter((file) => !taken.has(`${nfc(file.path)}|${signature(file)}`))
     .map((file) => ({ ...file, shared: true }));
   return [...mine, ...rest].slice(0, MAX_RUN_FILES);
+}
+
+/** A run's attachment list is a preview. Recover named deliverables beyond that cap using
+ * the producing step's own task, timestamps and initial file signatures, never the reviewer's claim alone. */
+export function verifiedStepOutputs(run: FileRun & Pick<ChatRun, "finishedAt">, step: TeamRelay["steps"][number],
+  stepNumber: number, files: ChatWorkFile[]) {
+  if (run.id !== step.runId || run.meta?.seatId !== step.seatId || run.meta.stepNumber !== stepNumber) return [];
+  const baseline = run.runtime.workFiles;
+  if (!baseline || (run.meta?.files?.length ?? 0) < MAX_RUN_FILES || run.status !== "done" ||
+      run.meta?.phase !== "work" || !run.finishedAt) return [];
+  const start = Date.parse(run.startedAt), finish = Date.parse(run.finishedAt);
+  const names = step.task + "\n" + run.text;
+  return files.filter(f => f.size > 0 && f.mtime >= start && f.mtime <= finish &&
+    baseline[nfc(f.path)] !== signature(f) && mentionsFile(names, f.path));
 }
 
 /** A legacy truncated snapshot cannot establish ownership by absence alone.
