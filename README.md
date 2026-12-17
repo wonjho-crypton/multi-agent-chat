@@ -23,6 +23,7 @@ Supported: Claude Code, Codex, Antigravity, Grok Build, GitHub Copilot, Hermes A
 
 - **Chat**: pick several tools and models above the input box and compare their answers. Each answer shows the model that actually answered, tokens and time.
 - **Meeting**: several tools speak in turn on one topic. You can join, turn seats off, add a participant midway, and ask one of them to write minutes or a Word, Excel or PowerPoint file.
+- **Run a relay after the meeting** to turn the decision into tasks. Assign roles yourself or let the facilitator choose workers, hand off unfinished steps and review the files.
 
 ![A meeting with Claude Code, Codex and a local model, ending in minutes written by Codex](docs/images/meeting.png)
 
@@ -79,7 +80,7 @@ npm run build
 ## Operating systems
 
 - macOS: tested.
-- Windows: the full test suite and a real Codex answer were checked on a Windows 11 PC. Codex installed as the Microsoft Store app is found too. Tools installed with npm (`.cmd` files) are started without going through a shell, and a question too long for the Windows command line is passed to Claude Code and Codex on standard input.
+- Windows: an earlier version passed the full test suite and returned a real Codex response on Windows 11. The new meeting features in v0.4.0 have not yet been tested on a Windows PC. Codex installed as the Microsoft Store app is found too. Tools installed with npm (`.cmd` files) are started without going through a shell, and a question too long for the Windows command line is passed to Claude Code and Codex on standard input.
 - Linux: should work, not tested.
 
 ## Safety in one paragraph

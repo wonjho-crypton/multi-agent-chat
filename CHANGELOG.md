@@ -2,31 +2,27 @@
 
 ## Unreleased
 
-- Final reviews check named files beyond the 50-attachment preview against production records. No migration required.
+## 0.4.0 — 2026-12-17
 
-- The lead can send a correction to the producer of a specific file. If a worker and the lead share a model, a failure now replaces both roles. Existing rooms need no migration.
-- Discussion and relay work have separate views and assignments. Production does not consume discussion rounds. In facilitator-led meetings, failed models rest and the lead can hand off unfinished work. File checks now include work beyond the first 500 entries.
-- Hermes Agent uses the gateway’s supported tool integration source. No configuration or history migration is required.
+- Turn on **Run a relay after the meeting**. Choose separate workers and roles, or let the facilitator assign them. The decision and the work appear in separate tabs. Production and review use no discussion rounds.
+- **Recovery.** If a model fails, it rests and the facilitator can reassign unfinished work. Another model can take over as facilitator. Completed steps stay intact. The meeting pauses if no eligible model remains or a decision or permission is missing.
+- **Review.** The facilitator can return a file to its producer for one revision. The app checks named deliverables against the original work records even when a file falls outside the attachment preview.
+- **Mid-answer instructions.** Interrupt an unfinished response and restart it with your correction. In open meetings, you can also queue questions in order. The queue survives a stop and resume.
+- The Home Screen icon uses the waving mascot. Touch layouts put the conversation list on the left and leave room for the status bar.
+- Hermes Agent uses the gateway’s supported `tool` source.
 
-- The Home Screen uses the waving mascot. Touch screens put conversations on the left and reserve space for side status bars. Re-add existing shortcuts if the previous icon persists. Chats and settings need no migration.
-
-- Enable a relay when creating an agent meeting. The facilitator assigns work, reviews the files and may request one revision. Existing meetings keep their settings. No migration is required.
-
-- Sending a message mid-answer stops unfinished meeting responses and resumes the same seats with the correction. In open meetings, use the separate queue button to ask a later question. Queued questions survive stop and resume. Existing rooms need no migration.
+Existing chats and settings need no migration. If an old shortcut keeps the previous icon, add it to the Home Screen again.
 
 ### 한국어
 
-- 최종 검토 때 첨부 50개를 넘겨 누락된 파일도 제작 기록과 대조합니다. 기존 대화도 그대로 사용할 수 있습니다.
+- 에이전트 회의에서 **회의 후 릴레이 작업까지 실행**을 켜면 간사가 회의 결론을 바탕으로 작업을 배정합니다. 릴레이 담당자와 역할을 따로 지정할 수 있습니다. 같은 방에서 회의 결론과 작업 내역을 탭으로 구분하며, 제작과 검수는 회의 바퀴에 포함되지 않습니다.
+- **실패 복구** 기능이 추가됐습니다. 모델이 실패하면 해당 모델은 쉬고 간사가 미완료 작업을 재배정합니다. 간사도 다른 모델이 대행할 수 있습니다. 완료한 단계는 유지합니다. 대체할 모델이 없거나 사용자 결정 또는 승인이 필요하면 이유를 표시하고 멈춥니다.
+- **결과물 검토** 중 간사가 파일을 지정하면 원래 제작자가 한 번 보완할 수 있습니다. 첨부 목록에서 빠진 파일도 해당 단계의 제작 기록과 대조합니다.
+- **지금 개입**으로 진행 중인 답변을 멈추고 같은 참석자에게 새 지시를 반영해 다시 답하도록 할 수 있습니다. 열린 회의에서는 질문을 차례로 대기시킬 수도 있습니다. 중단 후 재개해도 순서가 유지됩니다.
+- 홈 화면 아이콘에 손을 흔드는 캐릭터를 적용했습니다. 터치 화면에서는 대화 목록을 왼쪽에 배치하고 상태 표시줄 공간을 확보했습니다.
+- Hermes Agent는 게이트웨이가 지원하는 `tool` 출처로 연결합니다.
 
-- 팀장은 보완할 파일을 지정해 해당 제작자에게 수정을 맡길 수 있습니다. 간사와 작업자가 같은 모델이면 실패 시 두 역할을 모두 교체합니다. 기존 회의는 그대로 이어집니다.
-- 회의 결론과 릴레이 작업을 구분했습니다. 별도 담당자를 정할 수 있으며 제작은 회의 바퀴에 포함되지 않습니다. 에이전트 회의에서 실패한 모델은 쉬고, 미완료 작업은 팀장이 재배정합니다. 파일 목록 500개 이후의 결과물도 확인합니다.
-- Hermes Agent 호출 출처를 게이트웨이가 지원하는 tool로 수정했습니다. 설정과 대화 기록은 그대로 유지됩니다.
-
-- 홈 화면 아이콘에 손을 흔드는 캐릭터를 적용했습니다. 터치 화면에서 대화 목록을 왼쪽에 배치하고 상태 표시줄이 차지하는 공간을 비웠습니다. 이전 아이콘이 남으면 홈 화면에 다시 추가하세요. 대화와 설정은 그대로 유지됩니다.
-
-- 에이전트 회의에서 릴레이 실행을 선택하면 간사가 팀장으로서 결론을 작업으로 나누고 결과 파일을 검토합니다. 보완은 한 번까지 자동으로 진행합니다. 기존 회의 설정과 기록은 유지됩니다.
-
-- 회의 중 지시를 보내면 작성 중인 답변을 멈추고 해당 참석자가 새 지시를 반영해 이어갑니다. 열린 회의에서 별도 질문은 답변 후 순서대로 보낼 수 있습니다. 대기 질문은 중단 후 재개해도 유지됩니다. 기존 회의는 별도 이전이 필요 없습니다.
+기존 대화와 설정은 그대로 유지됩니다. 홈 화면에 이전 아이콘이 남아 있으면 다시 추가하세요.
 
 ## 0.3.0 — 2026-12-14
 
